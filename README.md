@@ -4,11 +4,13 @@
 
 拖着一个箱子从南头古城站走上来，手机里两千六百块。找床位、吃饭、跑外卖、面试上班、换房子，慢慢在这座城市站稳。
 
+**[在线试玩](https://zedingzhang.github.io/shenzhen-online/)**：电脑上用 Chrome 或 Edge 打开，需要键盘鼠标，首次加载约 9 MB。
+
 ![开场](docs/start.jpg)
 
 ## 运行
 
-需要 Node 20 以上和一块支持 WebGL2 的显卡。
+需要 Node 22.12 以上和一块支持 WebGL2 的显卡。
 
 ```powershell
 npm install
@@ -18,7 +20,7 @@ npm install
 npm run dev
 ```
 
-打开 http://localhost:5188 。推荐 Chrome 或 Edge。`npm run build` 输出静态文件到 `dist/`，放到任意静态服务器都能玩，不需要后端。
+打开 http://localhost:5188 。推荐 Chrome 或 Edge。`npm run build` 输出静态文件到 `dist/`，放到任意静态服务器都能玩，不需要后端。推送到 `main` 会自动构建并更新在线试玩。
 
 ## 操作
 
