@@ -76,6 +76,10 @@ src/audio/    程序合成的音效和音乐
 - 少数在地图上从楼里穿过去的小路走不通，导航会尽量绕开。
 - 只支持键盘鼠标，没有做触屏。
 
-## 数据与许可
+## 许可
 
-地图数据 © [OpenStreetMap](https://www.openstreetmap.org/copyright) 贡献者，依据 ODbL 提供；`public/map/` 是它的衍生数据库，再分发时同样适用 ODbL。地形来自 Terrain Tiles（SRTM 等）。本作与地图上出现的任何机构、商家无关。
+**代码、美术和文案：禁止商用。** 采用 [PolyForm Noncommercial 1.0.0](LICENSE.md)：可以出于非商业目的使用、修改和分享，分享时要附上许可证和版权声明；任何商业用途都需要先取得作者授权。因为限制了商用，它不属于 OSI 定义的开源许可证。
+
+**地图数据：不受上面的限制。** `public/map/` 是从 [OpenStreetMap](https://www.openstreetmap.org/copyright) 编译的衍生数据库，© OpenStreetMap 贡献者，依据 ODbL 提供，再分发时同样适用 ODbL。地形来自 Terrain Tiles（SRTM 等）。详见 [public/map/LICENSE.md](public/map/LICENSE.md)。
+
+第三方依赖（Three.js 等）各自适用它们自己的许可证。本作与地图上出现的任何机构、商家无关。
