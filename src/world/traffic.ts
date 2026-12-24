@@ -1,0 +1,72 @@
+// 车流：在玩家周围的道路上生成车辆，按车道行驶、跟车、等红灯、在路口随机转向。
+import * as THREE from 'three';
+import type { City, Road } from './city';
+import { carSpeed, type At, type Edge, type Nav } from './nav';
+import { CAR_SIZE, CarPool, PAINTS, type CarType } from './vehicles';
+import { signal } from './props';
+import { clamp, damp, wrapPi } from '../util/math';
+
+export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: number; lane: number; off: number; s: number; x: number; z: number; y: number; yaw: number; pitch: number; v: number; cap: number; stuck: number; seed: number; hs: number; pedal: number; honk: number }
+/** 其他会挡路的对象：玩家、行人 */
+export interface Block { x: number; z: number; y: number; r: number; vx: number; vz: number; car?: Car; me?: boolean }
+const HL = (t: CarType) => CAR_SIZE[t][0], HW = (t: CarType) => CAR_SIZE[t][1];
+const CELL = 14, key = (x: number, z: number) => Math.floor(x / CELL) * 100003 + Math.floor(z / CELL);
+
+export class Traffic {
+  cars: Car[] = []; pool: CarPool; private n = 0; private grid = new Map<number, Block[]>(); private cand: Edge[] = []; private candT = 0; private q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; private spawnT = 0; density = 1; onHonk: (c: Car) => void = () => {}; private fr = new THREE.Frustum(); private pm = new THREE.Matrix4(); private sp = new THREE.Sphere(new THREE.Vector3(), 4);
+  constructor(private city: City, private nav: Nav, readonly max = 160) {
+    const E0 = nav.edges[0]; for (let i = 0; i < max; i++) { const r = Math.sin(i * 91.7) * 1e4, k = r - Math.floor(r), type: CarType = k < 0.4 ? 'sedan' : k < 0.62 ? 'suv' : k < 0.72 ? 'taxi' : k < 0.76 ? 'bus' : k < 0.82 ? 'van' : 'scooter'; this.cars.push({ on: false, type, color: type === 'taxi' ? 0x2f86d8 : type === 'bus' ? [0x2a9d6a, 0x3a7fc4, 0xe8edf0][i % 3] : type === 'scooter' ? [0xf2c230, 0x2a8fe0, 0xf4f4f4, 0x2b2f36][i % 4] : PAINTS[(i * 7) % PAINTS.length], e: E0, dir: 1, lane: 0, off: 0, s: 0, x: 0, z: 0, y: 0, yaw: 0, pitch: 0, v: 0, cap: 0.86 + ((i * 37) % 30) / 100, stuck: 0, seed: i, hs: 0, pedal: 0, honk: 0 }); }
+    this.pool = new CarPool(['sedan', 'suv', 'taxi', 'bus', 'van', 'scooter'], 90);
+  }
+  setMax(n: number) { this.n = Math.min(n, this.max); for (let i = this.n; i < this.max; i++) this.cars[i].on = false; }
+  clear() { for (const c of this.cars) c.on = false; this.candT = 0; }
+  /** 某方向的车道中心离路中线的距离（右为正） */
+  private laneOff(r: Road, lane: number, sc: boolean) { if (r.oneway) { const n = Math.max(1, r.lanes); return sc ? r.w / 2 - 1 : -r.w / 2 + 0.4 + ((r.w - 0.8) * (Math.min(lane, n - 1) + 0.5)) / n; } const n = Math.max(1, Math.floor(r.lanes / 2)); return sc ? r.w / 2 - 0.9 : ((r.w / 2 - 0.4) * (Math.min(lane, n - 1) + 0.5)) / n; }
+  private lanes(r: Road) { return r.oneway ? Math.max(1, r.lanes) : Math.max(1, Math.floor(r.lanes / 2)); }
+  private usable(r: Road, t: CarType) { return r.kind <= 7 || (r.kind >= 9 && r.kind <= 13) ? !(t === 'scooter' && (r.kind === 0 || r.kind === 9)) && !(t === 'bus' && r.kind > 4) : false; }
+  private yAt(q: At, x: number, z: number) { return Number.isNaN(q.y) ? this.city.ground(x, z) : q.y; }
+
+  private spawn(px: number, pz: number, cam: THREE.Camera, near: boolean) {
+    const c = this.cars.slice(0, this.n).find((k) => !k.on); if (!c || !this.cand.length) return; const e = this.cand[Math.floor(Math.random() * this.cand.length)], r = e.r; if (!this.usable(r, c.type) || r.len < 25) return; const dir = r.oneway || Math.random() < 0.5 ? 1 : -1, s = e.s0 + Math.random() * e.len, lane = Math.floor(Math.random() * this.lanes(r)), off = this.laneOff(r, lane, c.type === 'scooter'), q = this.nav.pose(r, s, dir, off, this.q), d = Math.hypot(q.x - px, q.z - pz);
+    if (d > 250 || d < (near ? 22 : 70)) return; const y = this.yAt(q, q.x, q.z); this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 170 && this.fr.intersectsSphere(this.sp) && Math.random() < 0.9) return; void cam; for (const b of this.around(q.x, q.z, 1)) if (Math.hypot(b.x - q.x, b.z - q.z) < 11) return;
+    Object.assign(c, { on: true, e, dir, lane, off, s, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), pitch: 0, v: carSpeed(r) * 0.5, stuck: 0, hs: s }); this.put({ x: c.x, z: c.z, y, r: 1, vx: 0, vz: 0, car: c });
+  }
+  private put(b: Block) { const k = key(b.x, b.z), a = this.grid.get(k); if (a) a.push(b); else this.grid.set(k, [b]); }
+  private around(x: number, z: number, n: number): Block[] { const o: Block[] = []; for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) { const a = this.grid.get(key(x + i * CELL, z + j * CELL)); if (a) o.push(...a); } return o; }
+  /** 选下一条边：优先直行和同级道路 */
+  private turn(c: Car): boolean {
+    const node = c.dir > 0 ? c.e.n1 : c.e.n0, r = c.e.r, h = this.nav.pose(r, c.dir > 0 ? c.e.s1 : c.e.s0, c.dir, 0, this.q), hx = h.ux, hz = h.uz; let tot = 0; const o: [Edge, number, number][] = [];
+    for (const id of this.nav.at(node)) { const e = this.nav.edges[id]; if (e === c.e || !this.usable(e.r, c.type)) continue; const d = e.n0 === node ? 1 : -1; if (e.r.oneway && d < 0) continue; const q = this.nav.pose(e.r, d > 0 ? e.s0 + Math.min(4, e.len / 2) : e.s1 - Math.min(4, e.len / 2), d, 0, this.q), dot = q.ux * hx + q.uz * hz; if (dot < -0.75) continue; const w = (dot > 0.85 ? 5 : dot > 0.3 ? 1.6 : 1) * (e.r.kind <= 4 ? 2 : e.r.kind <= 6 ? 0.8 : e.r.kind === 7 ? 0.15 : 1) * (e.r === r ? 1.6 : 1); tot += w; o.push([e, d, w]); }
+    if (!o.length) { if (r.oneway) return false; c.dir *= -1; c.off = this.laneOff(r, c.lane, c.type === 'scooter'); return true; } let k = Math.random() * tot; for (const [e, d, w] of o) if ((k -= w) <= 0 || e === o[o.length - 1][0]) { c.e = e; c.dir = d; c.s = d > 0 ? e.s0 : e.s1; const n = this.lanes(e.r); c.lane = Math.min(c.lane, n - 1); if (Math.random() < 0.15) c.lane = Math.floor(Math.random() * n); return true; } return true;
+  }
+
+  update(dt: number, clock: number, px: number, pz: number, cam: THREE.Camera, blocks: Block[]) {
+    this.candT -= dt; if (this.candT <= 0) { this.candT = 1.2; this.cand = []; for (const id of this.city.roadsIn(px - 230, pz - 230, px + 230, pz + 230)) { const r = this.city.roads[id]; if (r.kind > 13 || r.kind === 8) continue; const w = r.kind <= 1 ? 4 : r.kind <= 3 ? 4 : r.kind === 4 ? 3 : 1; for (const e of this.nav.edgesOf(id)) for (let k = Math.ceil((e.len / 40) * w); k > 0; k--) this.cand.push(e); } }
+    this.grid.clear(); for (const b of blocks) this.put(b); let live = 0; for (const c of this.cars) if (c.on) { live++; const hl = HL(c.type); for (const d of c.type === 'bus' ? [-3.6, 0, 3.6] : [0]) this.put({ x: c.x + Math.sin(c.yaw) * d, z: c.z + Math.cos(c.yaw) * d, y: c.y, r: Math.min(hl, 2.4), vx: Math.sin(c.yaw) * c.v, vz: Math.cos(c.yaw) * c.v, car: c }); }
+    this.fr.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); const want = Math.round(Math.min(this.n * this.density, this.cand.length * 0.32)); this.spawnT -= dt; const near = live < want * 0.25; for (let i = near ? 14 : 3; i > 0 && live < want; i--) { this.spawn(px, pz, cam, near); }
+    for (const c of this.cars) if (c.on) this.drive(c, dt, clock, px, pz);
+    this.pool.begin(); for (const c of this.cars) if (c.on) this.pool.add(c.type, c.x, c.y, c.z, c.yaw, c.pitch, c.color); this.pool.end();
+  }
+  private drive(c: Car, dt: number, clock: number, px: number, pz: number) {
+    const d0 = Math.hypot(c.x - px, c.z - pz); if (d0 > 300) { c.on = false; return; } const r = c.e.r, sc = c.type === 'scooter', hl = HL(c.type), hw = HW(c.type), ux = Math.sin(c.yaw), uz = Math.cos(c.yaw); let top = Math.min(carSpeed(r) * c.cap, sc ? 7.5 : 24); if (c.type === 'bus') top = Math.min(top, 12);
+    // 转弯减速
+    const look = 4.5 + c.v * 0.55 + (c.type === 'bus' ? 3 : 0);
+    // 红灯：停止线在前方且还没越线
+    let gap = Infinity; if (!sc || c.seed % 3) for (const [at, dir] of this.nav.stops(r)) if (dir === c.dir) { const g = (at - c.hs) * c.dir - hl; if (g > -1.2 && g < 45) { const q = this.nav.pose(r, at, dir, 0, this.q), sg = signal(Math.abs(q.ux) > Math.abs(q.uz) ? 0 : 1, clock); if (sg === 'r' || (sg === 'y' && g > c.v * 1.1)) gap = Math.min(gap, Math.max(0, g)); } }
+    // 跟车与避让
+    let lead = Infinity, lv = 0, me = false; const squeeze = c.stuck > 9 ? 0.55 : 1, rng = Math.min(3, 1 + Math.floor((c.v * 1.7) / CELL)); for (const b of this.around(c.x + ux * c.v * 0.6, c.z + uz * c.v * 0.6, rng)) { if (b.car === c || Math.abs(b.y - c.y) > 2.6) continue; const dx = b.x - c.x, dz = b.z - c.z, f = dx * ux + dz * uz, l = Math.abs(dx * uz - dz * ux); if (f <= 0.3) continue; const br = b.car ? HW(b.car.type) : b.r, along = b.vx * ux + b.vz * uz; let w = (hw + br + 0.22) * squeeze; if (b.car) { const cd = Math.cos(b.car.yaw - c.yaw); if (cd < -0.6) { if (l > hw + br * 0.7) continue; } else if (Math.abs(cd) < 0.7) w += 0.9; if (c.stuck > 6 && c.seed < b.car.seed && Math.abs(cd) < 0.8) continue; } if (l > w + f * 0.02) continue; const g = f - hl - (b.car ? HL(b.car.type) * Math.max(0.42, Math.abs(Math.cos(b.car.yaw - c.yaw))) : b.r); if (g < lead) { lead = g; lv = Math.max(0, along); me = !!b.me; } }
+    let v = top; const A = 3.4; if (gap < 60) v = Math.min(v, Math.sqrt(2 * A * Math.max(0, gap - 0.6))); if (lead < 60) v = Math.min(v, lv + Math.sqrt(2 * A * Math.max(0, lead - 1.9)) * (lv > 0.5 ? 0.75 : 1)); if (lead < 1.2) v = 0;
+    // 沿车道追一个前方目标点
+    let q = this.nav.pose(r, c.s, c.dir, c.off, this.q), guard = 0; const tgt = this.laneOff(r, c.lane, sc); c.off = damp(c.off, tgt, 1.6, dt); while (Math.hypot(q.x - c.x, q.z - c.z) < look && guard++ < 24) { c.s += c.dir * 0.8; if (c.dir > 0 ? c.s >= c.e.s1 : c.s <= c.e.s0) { const old = c.e.r; if (!this.turn(c)) { c.on = false; return; } if (c.e.r !== old) c.off = this.laneOff(c.e.r, c.lane, sc); } q = this.nav.pose(c.e.r, c.s, c.dir, c.off, this.q); }
+    const want = Math.atan2(q.x - c.x, q.z - c.z), dy = wrapPi(want - c.yaw), D = Math.hypot(q.x - c.x, q.z - c.z); v = Math.min(v, top * clamp(1.25 - Math.abs(dy) * 1.5, 0.24, 1) + 0.8);
+    c.v = v > c.v ? Math.min(v, c.v + (sc ? 2.6 : c.type === 'bus' ? 1.2 : 2.3) * dt) : Math.max(v, c.v - (c.v > 0.2 && lead < 3 ? 11 : 5.5) * dt); c.yaw += clamp((2 * Math.sin(dy) * c.v) / Math.max(3, D), -1.6, 1.6) * dt; c.x += Math.sin(c.yaw) * c.v * dt; c.z += Math.cos(c.yaw) * c.v * dt; c.pedal += c.v * dt;
+    // 自己在路上的里程（目标点往回推）
+    c.hs = c.s - c.dir * D; const p = Number.isNaN(q.y) ? this.city.ground(c.x, c.z) : this.deckY(c, q.y), nx = c.x + Math.sin(c.yaw) * hl * 0.6, nz = c.z + Math.cos(c.yaw) * hl * 0.6, py = Number.isNaN(q.y) ? this.city.ground(nx, nz) : p + ((q.y - p) * hl * 0.6) / Math.max(D, 3); c.y = Math.abs(p - c.y) > 3 ? p : damp(c.y, p, 14, dt); c.pitch = damp(c.pitch, -Math.atan2(py - p, hl * 0.6), 8, dt);
+    if (c.v < 0.35) { if (gap > 6) c.stuck += dt; if (me && lead < 2.5 && c.honk <= 0 && c.stuck > 1.4) { c.honk = 6 + Math.random() * 5; this.onHonk(c); } } else c.stuck = Math.max(0, c.stuck - dt * 3); c.honk -= dt; if (c.stuck > 22 && d0 > 45) c.on = false; if (c.stuck > 50) c.on = false;
+  }
+  private deckY(c: Car, fallback: number) { const d = this.city.deckAt(c.x, c.z, c.y); if (!d) return Math.abs(fallback - c.y) > 2.5 ? c.y : fallback; const ux = (d.bx - d.ax) / d.L, uz = (d.bz - d.az) / d.L, t = clamp(((c.x - d.ax) * ux + (c.z - d.az) * uz) / d.L); return d.ay + (d.by - d.ay) * t + 0.02; }
+  /** 把圆推出所有车；返回碰到的车与相对速度 */
+  push(p: { x: number; z: number }, y: number, r: number): Car | null {
+    let hit: Car | null = null; for (const b of this.around(p.x, p.z, 1)) { const c = b.car; if (!c || !c.on || Math.abs(c.y - y) > 2) continue; const ux = Math.sin(c.yaw), uz = Math.cos(c.yaw), dx = p.x - c.x, dz = p.z - c.z, f = dx * ux + dz * uz, l = dx * uz - dz * ux, hl = HL(c.type) + r, hw = HW(c.type) + r; if (Math.abs(f) >= hl || Math.abs(l) >= hw) continue; const a = hl - Math.abs(f), e = hw - Math.abs(l); if (a < e) { const s = Math.sign(f) || 1; p.x += ux * s * a; p.z += uz * s * a; } else { const s = Math.sign(l) || 1; p.x += uz * s * e; p.z -= ux * s * e; } hit = c; } return hit;
+  }
+}

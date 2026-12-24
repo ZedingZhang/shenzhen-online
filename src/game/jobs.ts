@@ -1,0 +1,83 @@
+// 三份工作与志愿服务：外卖骑手、网约车、程序员。
+import type { Game } from './game';
+import { Style, type Poi } from '../world/city';
+import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
+import { Ride } from '../actors/player';
+import { BUGS, CHAT, PAY, PERF, PLACES, RANK, type Quiz } from './data';
+import { add, isWork, weatherOf } from './state';
+import { makeRng, pick, shuffle } from '../util/math';
+
+export interface Offer { from: string; to: string; ax: number; az: number; bx: number; bz: number; km: number; fee: number; limit: number }
+interface Active { kind: 'food' | 'ride'; o: Offer; stage: 0 | 1; left: number; total: number; bumps: number; chatT: number; rider: Human | null }
+const TOUR: Quiz[] = [{ q: '有游客问：“坐地铁去世界之窗，坐几号线？”', o: ['1 号线或 2 号线', '9 号线', '5 号线', '只能打车'], a: 0 }, { q: '“对面那片山和楼是哪里？”', o: ['珠海', '香港', '广州', '东莞'], a: 1 }, { q: '“那栋像竹笋的楼有多高？”', o: ['约 200 米', '约 600 米', '约 390 米', '约 100 米'], a: 2 }, { q: '“南山区是因为什么得名的？”', o: ['大南山', '一家公司', '一条河', '一座桥'], a: 0 }, { q: '“冬天来深圳湾看什么鸟最出名？”', o: ['孔雀', '企鹅', '黑脸琵鹭', '丹顶鹤'], a: 2 }, { q: '“海上世界那条船叫什么？”', o: ['泰坦尼克号', '明华轮', '辽宁舰', '雪龙号'], a: 1 }, { q: '“南头古城最早在哪个朝代设郡？”', o: ['清', '明', '唐', '东晋'], a: 3 }];
+
+export class Jobs {
+  active: Active | null = null; offers: Offer[] = []; private at = 0; private kind: 'food' | 'ride' = 'food';
+  constructor(private g: Game) {}
+  /** 给出三张附近的单子 */
+  list(kind: 'food' | 'ride'): Offer[] {
+    const g = this.g, p = g.player.pos, now = g.s.day * 24 + g.s.hour; if (this.kind === kind && this.offers.length && now - this.at < 0.5) return this.offers; this.kind = kind; this.at = now; const C = g.world.city, o: Offer[] = [], h = g.s.hour, peak = (h > 11 && h < 13.5) || (h > 17 && h < 20.5), rain = weatherOf(g.s.day, h) === 'rain';
+    const food = kind === 'food' ? C.pois.filter((q) => (q.kind === 'food' || q.kind === 'fast' || q.kind === 'cafe') && Math.hypot(q.dx - p.x, q.dz - p.z) < 1300 && C.inDistrict(q.dx, q.dz)) : []; let guard = 0;
+    while (o.length < 3 && guard++ < 60) {
+      if (kind === 'food') { if (!food.length) break; const a: Poi = pick(food), d = this.drop(a.dx, a.dz, 350, 1500); if (!d) continue; const nr = C.nearestRoad(a.dx + a.nx * 3, a.dz + a.nz * 3, 45, (q) => q.kind < 20); if (!nr || C.ray(a.dx + a.nx * 0.8, C.ground(a.dx, a.dz) + 1.2, a.dz + a.nz * 0.8, nr.x, C.ground(nr.x, nr.z) + 1.2, nr.z) < 0.98) continue; const r = g.nav.route(a.dx + a.nx, a.dz + a.nz, d.x, d.z, 'bike').len, first = g.nav.route(p.x, p.z, a.dx + a.nx, a.dz + a.nz, 'bike').len; if (r > 3600 || first > 2600) continue; o.push({ from: a.name || '小饭馆', to: d.name, ax: a.dx + a.nx, az: a.dz + a.nz, bx: d.x, bz: d.z, km: r / 1000, fee: Math.round((6 + (r / 1000) * 3.4 + (first / 1000) * 1.2) * (peak ? 1.25 : 1) * (rain ? 1.4 : 1) * 10) / 10, limit: Math.round((r + first) / 6.2 + 80) }); }
+      else { const a = this.curb(p.x, p.z, 180, 900); if (!a) continue; const b = this.curb(a.x, a.z, 900, 4200); if (!b) continue; const r = g.nav.route(a.x, a.z, b.x, b.z, 'car').len, first = g.nav.route(p.x, p.z, a.x, a.z, 'car').len; if (r > 9000 || r < 700 || first > 2600) continue; o.push({ from: a.name, to: b.name, ax: a.x, az: a.z, bx: b.x, bz: b.z, km: r / 1000, fee: Math.round((11 + (r / 1000) * 3.6) * (peak ? 1.3 : 1) * (h > 23 || h < 6 ? 1.4 : 1) * (rain ? 1.25 : 1)), limit: Math.round((r + first) / 9 + 100) }); }
+    } this.offers = o; return o;
+  }
+  private drop(x: number, z: number, r0: number, r1: number) { const C = this.g.world.city; for (let i = 0; i < 14; i++) { const a = Math.random() * 6.28, r = r0 + Math.random() * (r1 - r0), X = x + Math.cos(a) * r, Z = z + Math.sin(a) * r, L = C.buildingsIn(X - 45, Z - 45, X + 45, Z + 45).filter((b) => b.min < 1 && b.area > 90 && [Style.Tower, Style.Slab, Style.Village, Style.Office, Style.Glass].includes(b.style)); if (!L.length) continue; const b = pick(L), d = C.doorOf(b.cx, b.cz); if (!d || !C.inDistrict(d.dx, d.dz)) continue; const n = C.nearestRoad(d.dx + d.nx * 4, d.dz + d.nz * 4, 45, (q) => q.kind < 20); if (!n || C.ray(d.dx + d.nx * 0.8, C.ground(d.dx, d.dz) + 1.2, d.dz + d.nz * 0.8, n.x, C.ground(n.x, n.z) + 1.2, n.z) < 0.98) continue; const px = d.dx + d.nx * 1.2, pz = d.dz + d.nz * 1.2, no = 1 + Math.floor(Math.random() * 30); return { x: px, z: pz, name: b.name || `${C.label(px, pz).split(' · ')[0]} ${no} 栋` }; } return null; }
+  /** 路边可以停车上下客的一点 */
+  private curb(x: number, z: number, r0: number, r1: number) { const C = this.g.world.city; for (let i = 0; i < 16; i++) { const a = Math.random() * 6.28, r = r0 + Math.random() * (r1 - r0), q = C.nearestRoad(x + Math.cos(a) * r, z + Math.sin(a) * r, 120, (e) => e.kind >= 2 && e.kind <= 6 && !e.raised && e.len > 60); if (!q || !C.inDistrict(q.x, q.z)) continue; const off = q.r.w / 2 - 1.1, X = q.x - q.uz * off, Z = q.z + q.ux * off; if (C.insideBuilding(X, Z, 1)) continue; const l = C.label(X, Z); return { x: X, z: Z, name: q.r.name || l.split(' · ')[0] || '路边' }; } return null; }
+
+  accept(kind: 'food' | 'ride', o: Offer) {
+    const g = this.g; this.offers = []; this.active = { kind, o, stage: 0, left: o.limit, total: o.limit, bumps: 0, chatT: 14, rider: null }; g.setDest({ x: o.ax, z: o.az, name: o.from }); g.audio.good(); g.ui.toast(kind === 'food' ? `接单成功，先去取餐：${o.from}` : `接单成功，去接乘客：${o.from}`, 'good');
+    if (kind === 'ride') { const C = g.world.city, l = randomLook(makeRng(Math.floor(Math.random() * 1e6))), h = new Human(buildHumanGeometry(l), l.height), q = C.nearestRoad(o.ax, o.az, 30), k = q ? 3.1 : 0, x = o.ax - (q?.uz ?? 0) * k, z = o.az + (q?.ux ?? 0) * k; h.group.position.set(x, C.ground(x, z) + 0.15, z); h.group.rotation.y = q ? Math.atan2(q.uz, -q.ux) : 0; g.world.scene.add(h.group); this.active.rider = h; }
+  }
+  cancel(silent = false) { const a = this.active; if (!a) return; if (a.rider) this.g.world.scene.remove(a.rider.group); this.active = null; this.g.ui.job(null); this.g.questTarget(); if (!silent) { add(this.g.s, 'mood', -4); this.g.ui.toast('订单已取消', 'bad'); } }
+  bump(v: number) { const g = this.g, fix = Math.round(v * v * 0.5); if (v > 7 && g.player.driving) { g.s.money = Math.max(0, g.s.money - fix); g.ui.toast(`碰擦了一下，维修费 ¥${fix}`, 'bad'); } if (this.active?.kind === 'ride' && this.active.stage === 1) { this.active.bumps++; g.ui.caption('乘客', pick(['“哎哟！师傅稳一点！”', '“我还不想这么快见到同事……”', '“安全带系好了，没事，没事。”']), 3); } }
+  /** 走到取送点时可以做的事 */
+  act(): { text: string; run: () => Promise<void> } | null {
+    const a = this.active; if (!a) return null; const g = this.g, p = g.player, x = a.stage ? a.o.bx : a.o.ax, z = a.stage ? a.o.bz : a.o.az, d = Math.hypot(p.pos.x - x, p.pos.z - z); if (a.kind === 'food') { if (d > 7 || Math.abs(p.speed) > 6) return null; return a.stage ? { text: '送达', run: () => this.done() } : { text: `取餐  ${a.o.from}`, run: async () => { await g.ui.fade('“您的餐齐了，慢走”', () => { g.pass(3); }, 300); a.stage = 1; g.setDest({ x: a.o.bx, z: a.o.bz, name: a.o.to }); g.audio.good(); } }; }
+    if (!p.driving || d > 11 || Math.abs(p.speed) > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { g.world.scene.remove(a.rider.group); a.rider = null; } a.stage = 1; g.setDest({ x: a.o.bx, z: a.o.bz, name: a.o.to }); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
+  }
+  private async done() {
+    const g = this.g, a = this.active!, s = g.s, late = a.left < 0; this.active = null; g.ui.job(null);
+    if (a.kind === 'food') { const pay = late ? Math.round(a.o.fee * 0.55 * 10) / 10 : a.o.fee, tip = !late && a.left > a.total * 0.3 && Math.random() < 0.45 ? pick([2, 3, 5]) : 0; s.rider.n++; if (!late) s.rider.good++; add(s, 'energy', -2.2); add(s, 'mood', late ? -5 : 2); g.money(pay + tip, late ? '配送费（超时扣款）' : tip ? `配送费，含打赏 ¥${tip}` : '配送费'); if (!late && Math.random() < 0.4) g.ui.caption('顾客', pick(['“辛苦了，路上慢点。”', '“放门口就好，谢谢！”', '“这么快？还是烫的。”', '“下这么大雨还送来，谢谢啊。”'].slice(0, s.day && weatherOf(s.day, s.hour) === 'rain' ? 4 : 3)), 3); }
+    else { const star = Math.max(1, 5 - a.bumps * 0.8 - (late ? 1 : 0)), tip = star >= 5 && Math.random() < 0.35 ? pick([5, 8, 10]) : 0; s.driver.rate = Math.round(((s.driver.rate * Math.min(20, s.driver.n) + star) / (Math.min(20, s.driver.n) + 1)) * 100) / 100; s.driver.n++; add(s, 'energy', -3); g.money(Math.round(a.o.fee * (star >= 4 ? 1 : 0.85)) + tip, `车费 · 评分 ${star.toFixed(1)}`); }
+    g.questTarget(); g.check();
+  }
+  update(dt: number) {
+    const a = this.active; if (!a) return; const g = this.g; a.left -= dt; if (a.rider) { const p = g.player.pos, h = a.rider, dx = p.x - h.group.position.x, dz = p.z - h.group.position.z; h.group.visible = Math.hypot(dx, dz) < 160; h.action = Math.hypot(dx, dz) < 40 ? 'wave' : 'phone'; h.update(dt, 0); } if (a.kind === 'ride' && a.stage === 1) { a.chatT -= dt; if (a.chatT <= 0) { a.chatT = 26 + Math.random() * 16; g.ui.caption('乘客', pick(CHAT), 6); } }
+    const m = Math.max(0, Math.ceil(a.left)); g.ui.job({ title: a.kind === 'food' ? (a.stage ? `送往 ${a.o.to}` : `取餐 ${a.o.from}`) : a.stage ? `前往 ${a.o.to}` : `去接乘客 ${a.o.from}`, text: a.left > 0 ? `¥${a.o.fee} · 剩 ${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}` : `¥${a.o.fee} · 已超时`, k: Math.max(0, a.left / a.total), hot: a.left < a.total * 0.2 });
+  }
+
+  // ---------------------------------------------------------------- 租车
+  /** 把车停到玩家附近的路边 */
+  deliver(kind: 'scooter' | 'car') {
+    const g = this.g, C = g.world.city, p = g.player.pos, old = g[kind]; if (old && g.player.ride === old) return; if (old) g.world.scene.remove(old.group); let at = { x: p.x + Math.sin(g.cam.yaw) * 3, z: p.z + Math.cos(g.cam.yaw) * 3, yaw: g.cam.yaw }; const q = C.nearestRoad(p.x, p.z, kind === 'car' ? 160 : 22, (r) => (kind === 'car' ? r.kind >= 2 && r.kind <= 8 : r.kind < 20)); if (q) { const off = kind === 'car' ? q.r.w / 2 - 1.05 : q.r.kind < 15 ? q.r.w / 2 + 0.7 : 0; at = { x: q.x - q.uz * off, z: q.z + q.ux * off, yaw: Math.atan2(q.ux, q.uz) }; } const f = { x: at.x, z: at.z }; C.resolve(f, C.ground(f.x, f.z), 1); g.world.solids.push(f, C.ground(f.x, f.z), kind === 'car' ? 1.2 : 0.4); at.x = f.x; at.z = f.z; g[kind] = g.park(new Ride(kind, kind === 'car' ? 'sedan' : 'scooter', kind === 'car' ? g.s.car!.color : 0xf2c230), at); g.setDest({ x: at.x, z: at.z, name: kind === 'car' ? '你租的车' : '你的电动车' });
+  }
+  rent(kind: 'scooter' | 'car', buy = false): boolean { const g = this.g, s = g.s; if (kind === 'scooter') { if (!g.pay(buy ? 2800 : 35, buy ? '买下一辆电动车' : '电动车日租')) return false; s.scooter = { own: buy || !!s.scooter?.own, until: s.day, at: null }; } else { if (!g.pay(180, '新能源车日租')) return false; s.car = { until: s.day, at: null, color: pick([0xf4f5f6, 0x7ea6c4, 0x2f5147, 0x8f959b]) }; } this.deliver(kind); g.save(); return true; }
+  async talkAqiang() {
+    const g = this.g, s = g.s; if (!s.flags.aqiang) { await g.ui.talk('阿强', ['新来的？看你盯着我的车半天了。', '跑外卖不难：手机点“接单”，挑顺路的，先取后送，别超时。', '车可以租，三十五一天，手机上点一下就送到路边。中午和晚饭点单价高，下雨更高，但也更滑。'], [{ text: '我试两单' }]); s.flags.aqiang = s.day; s.flags.aqiangN = s.rider.n; if (!s.scooter) { await g.ui.talk('阿强', ['头一天别租了，我这辆备用的先借你骑，今天骑完放路边就行。']); s.scooter = { own: false, until: s.day, at: null }; this.deliver('scooter'); } g.audio.good(); g.ui.toast('Tab 打开手机，在“接单”里挑一单'); g.check(); return; }
+    await g.ui.talk('阿强', [s.rider.n > 30 ? [`${s.rider.n} 单了？你现在比我还熟路。`] : s.rider.n >= 2 ? ['上手挺快。记住，红灯该停就停，一单几块钱，命就一条。'] : ['先接一单跑起来，跑着跑着路就熟了。']][0]);
+  }
+  async talkLin() { const g = this.g, s = g.s; if (!s.office) { await g.ui.talk('小林', ['你是来面试的吧？进门左转，面试官人很好，就是爱问边界条件。', '问到不会的就说不会，别硬编，他听得出来。']); return; } await g.ui.talk('小林', [pick(['中午一起去吃猪脚饭？排队的都是骑手，那就对了。', '今天需求评审，记得带上水，会很长。', '我租在桃园，走路二十分钟，便宜的是房租，贵的是鞋。', '周五别发布。周五千万别发布。'])]); add(s, 'mood', 2); }
+
+  // ---------------------------------------------------------------- 上班
+  async office() {
+    const g = this.g, s = g.s, ui = g.ui, h = s.hour; if (this.active) { ui.toast('先把手上的单送完'); return; } if (!isWork(s.day)) { ui.toast('周末，公司没开门'); return; }
+    if (!s.office) {
+      if (h < 9 || h > 18) { ui.toast('面试时间：工作日 9:00 到 18:00'); return; } if (s.flags.fail === s.day) { ui.toast('今天已经面过了，明天再来'); return; } await ui.talk('面试官', ['坐。简历我看过了，不问八股，看三段代码，说说哪里不对。', '一题二十五秒，答错不要紧，说说思路就行。']); let ok = 0; for (const [i, q] of this.bugs(3).entries()) if (await this.ask(`面试 ${i + 1} / 3`, q, 25)) ok++; g.pass(60);
+      if (ok < 1) { s.flags.fail = s.day; add(s, 'mood', -8); await ui.talk('面试官', ['今天状态不太好？没关系，回去看看，明天可以再来一次。']); return; } s.office = { level: ok >= 3 ? 1 : 0, perf: 0, days: 0, last: 0 }; await ui.talk('面试官', [ok >= 3 ? '三题全对。直接按初级工程师定级，明天能来吗？' : '基础还行，先从实习生做起，转正看表现。', '上班时间十点，十一点前打卡都不算迟到。欢迎加入鹏汐。']); g.audio.quest(); g.check(); return;
+    }
+    const o = s.office; if (o.last === s.day) { ui.toast('今天已经下班了，明天见'); return; } if (h < 8.5) { ui.toast('还没开门，8:30 以后来'); return; } if (h > 11) { ui.toast('过了 11 点，今天算旷工了。明天早点'); return; } if (g.player.ride) g.leaveRide(); o.last = s.day; let score = 0; await ui.fade(`${PLACES.office.name} · 上午`, () => g.pass(Math.max(0, (11 - s.hour) * 60)), 400);
+    for (const [i, q] of this.bugs(2).entries()) { if (await this.ask(`工单 ${i + 1} / 2 · ${RANK[o.level]}`, q, 22 - o.level * 2)) score++; } await ui.fade('午饭：公司食堂，菜不错，饭要自己盛', () => { g.pass(Math.max(0, (14 - s.hour) * 60)); add(s, 'sat', 48); }, 500);
+    const ev = pick([{ w: '产品经理', t: ['有个小需求，客户明天要看。真的很小，就加一个按钮。'], o: [['先问清楚这个按钮按下去会发生什么', 1, 0, '一问才知道，按钮背后是一整套新流程。排到了下周。'], ['行，我来做', 1.4, -9, '按钮确实不大，后面的接口写到了傍晚。'], ['今天排满了', 0, 3, '产品找了隔壁组，隔壁组也说排满了。']] }, { w: '小林', t: ['线上报警了，我一个人看不过来，能搭把手吗？'], o: [['一起看日志', 1.5, 2, '是一个只加不删的缓存。两个人二十分钟就定位了。'], ['先把手上的活干完', 0.3, -2, '小林自己扛到四点，晚上请他喝了杯奶茶。']] }, { w: '主管', t: ['下午的评审你来讲吧，就讲你做的那块。'], o: [['讲', 1.6, -3, '前两分钟有点抖，后来就顺了。有人问了个好问题，你答上来了。'], ['这次先不讲', 0.2, 1, '你坐在第二排，把别人的讲法记了下来。']] }]), r = await ui.talk(ev.w, ev.t, ev.o.map((x) => ({ text: x[0] as string }))), c = ev.o[r]; score += c[1] as number; add(s, 'mood', c[2] as number); await ui.talk('', [c[3] as string]);
+    await ui.fade('下午', () => g.pass(Math.max(0, (18.6 - s.hour) * 60)), 350); const late = await ui.talk('', ['六点半。窗外天色暗下来，一半的人还坐着。'], [{ text: '收拾东西，下班' }, { text: '再干两小时', note: `加班费 ¥${Math.round(PAY[o.level] * 0.35)}` }]); let pay = PAY[o.level]; if (late === 1) { await ui.fade('九点。食堂的夜宵是绿豆沙', () => { g.pass(150); add(s, 'sat', 14); }, 400); score += 0.8; pay = Math.round(pay * 1.35); add(s, 'mood', -7); add(s, 'energy', -8); } add(s, 'energy', -14); o.days++; o.perf += score / 2.4; g.money(pay, `${RANK[o.level]}日薪`);
+    if (o.level < PERF.length && o.perf >= PERF[o.level]) { o.level++; await ui.talk('主管', ['有个好消息，你的晋升过了。', `从今天起就是${RANK[o.level]}，日薪 ¥${PAY[o.level]}。请大家喝奶茶是传统，不强制。`]); g.audio.quest(); } await g.goTo(g.officeDoor.x + g.officeDoor.nx * 2, g.officeDoor.z + g.officeDoor.nz * 2, Math.atan2(g.officeDoor.nx, g.officeDoor.nz)); g.save(); g.check();
+  }
+  private seen: Quiz[] = [];
+  /** 抽题，最近做过的先不出 */
+  private bugs(n: number) { const o = shuffle(BUGS.filter((q) => !this.seen.includes(q))).slice(0, n); this.seen = [...this.seen, ...o].slice(-9); return o; }
+  /** 选项打乱后出题 */
+  private ask(title: string, q: Quiz, sec: number) { const o = shuffle(q.o.map((t, i) => ({ t, ok: i === q.a }))); return this.g.ui.quiz(title, q.q, o.map((x) => x.t), o.findIndex((x) => x.ok), sec); }
+  async volunteer() { const g = this.g, s = g.s; if (s.volunteer.last === s.day) { await g.ui.talk('志愿者小何', ['今天的服务时长已经记上啦，明天还来吗？']); return; } const r = await g.ui.talk('志愿者小何', ['你好！今天游客多，我们在做问路服务，缺一个人手。', '大概两个小时，会记志愿时长，入户积分也认。'], [{ text: '我来帮忙', note: '约 2 小时' }, { text: '下次吧' }]); if (r) return; let ok = 0; for (const [i, q] of shuffle(TOUR).slice(0, 3).entries()) if (await this.ask(`问路 ${i + 1} / 3`, q, 15)) ok++; await g.ui.fade('红马甲在太阳底下有点晃眼', () => { g.pass(120); }, 500); s.volunteer.n++; s.volunteer.last = s.day; add(s, 'mood', 6 + ok * 3); g.audio.good(); await g.ui.talk('志愿者小何', [ok === 3 ? '三个全答对，你比我还熟！' : '辛苦啦，水在那边，自己拿。', `累计 ${s.volunteer.n} 次志愿服务，已经登记。`]); g.check(); }
+}

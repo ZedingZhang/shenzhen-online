@@ -1,0 +1,24 @@
+// 存档与数值。
+import type { Look } from '../actors/humanoid';
+import { clamp } from '../util/math';
+export interface Parked { x: number; z: number; yaw: number }
+export interface Save {
+  v: 1; name: string; look: Look; day: number; hour: number; x: number; z: number; yaw: number; money: number; sat: number; energy: number; mood: number; home: string | null; quest: number;
+  scooter: null | { own: boolean; until: number; at: Parked | null }; car: null | { until: number; at: Parked | null; color: number };
+  office: null | { level: number; perf: number; days: number; last: number }; rider: { n: number; good: number; on: number }; driver: { n: number; rate: number }; sights: Record<string, { day: number; hour: number; img: string }>; volunteer: { n: number; last: number }; flags: Record<string, number>; metro: number; meals: number; log: string[];
+}
+const KEY = 'laishen-save-1';
+export const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+export const weekday = (day: number) => day % 7; // 第 1 天是周一
+export const isWork = (day: number) => weekday(day) >= 1 && weekday(day) <= 5;
+export const hhmm = (h: number) => { const m = Math.floor(((h % 24) + 24) % 24 * 60 + 1e-6); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+export const newSave = (name: string, look: Look): Save => ({ v: 1, name, look, day: 1, hour: 9.2, x: 0, z: 0, yaw: 0, money: 2600, sat: 62, energy: 78, mood: 70, home: null, quest: 0, scooter: null, car: null, office: null, rider: { n: 0, good: 0, on: 0 }, driver: { n: 0, rate: 5 }, sights: {}, volunteer: { n: 0, last: 0 }, flags: {}, metro: 0, meals: 0, log: [] });
+export function load(): Save | null { try { const s = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Save | null; return s && s.v === 1 && typeof s.day === 'number' && s.look ? s : null; } catch { return null; } }
+/** 空间不足时丢掉照片再试一次 */
+export function store(s: Save): boolean { try { localStorage.setItem(KEY, JSON.stringify(s)); return true; } catch { try { const t = { ...s, sights: Object.fromEntries(Object.entries(s.sights).map(([k, v]) => [k, { ...v, img: '' }])) }; localStorage.setItem(KEY, JSON.stringify(t)); return true; } catch { return false; } } }
+export const add = (s: Save, k: 'sat' | 'energy' | 'mood', v: number) => { s[k] = clamp(s[k] + v, 0, 100); };
+/** 入户积分明细 */
+export function points(s: Save): [string, number][] { return [['在岗天数', Math.min(40, (s.office?.days ?? 0) * 4)], ['跑单与出车', Math.min(24, Math.floor((s.rider.n + s.driver.n) * 0.8))], ['城市打卡', Math.min(24, Object.keys(s.sights).length * 2)], ['志愿服务', Math.min(24, s.volunteer.n * 8)], ['稳定居所', s.home && s.home !== 'hostel' ? 10 : 0], ['储蓄', Math.min(12, Math.floor(s.money / 2500))]]; }
+/** 当天天气：上午、下午、晚上各一段 */
+export function weatherOf(day: number, hour: number): 'sunny' | 'cloudy' | 'rain' { if (day <= 1) return 'sunny'; const k = Math.floor(hour / 8), v = Math.sin(day * 78.233 + k * 12.9898) * 43758.5453, r = v - Math.floor(v); return r < 0.56 ? 'sunny' : r < 0.8 ? 'cloudy' : 'rain'; }
+export const tempOf = (day: number, hour: number) => Math.round(22 + Math.sin(((hour - 9) / 24) * Math.PI * 2) * 4 + Math.sin(day * 1.7) * 2 - (weatherOf(day, hour) === 'rain' ? 2 : 0));
