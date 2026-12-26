@@ -6,9 +6,11 @@ import type { Block, Traffic } from './traffic';
 import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
 import { CLIP, CrowdMesh } from '../actors/crowdmesh';
 import { strideOf } from '../actors/humanoid';
-import { damp, dampAngle, hash2, makeRng } from '../util/math';
+import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
+import { FootPath } from './footPath';
+import { Solids } from './solids';
 
-interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number }
+interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; path: [number,number][] }
 const LOOKS = 14, CAPS = 260, UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a];
 export interface PedModel {
   near: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; height: number;
@@ -29,13 +31,17 @@ export async function preparePeople(): Promise<PedModel[]> {
 }
 
 export class Peds {
-  group = new THREE.Group(); list: Ped[] = []; private n = 0; private mesh: CrowdMesh; private geos: THREE.BufferGeometry[] = []; private hs: number[] = []; private rigs: { h: Human; p: Ped | null }[] = []; private cand: Edge[] = []; private candT = 0; private bindT = 0; private q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; density = 1; rain = false; private f = 0; private fr = new THREE.Frustum(); private pm = new THREE.Matrix4(); private sp = new THREE.Sphere(new THREE.Vector3(), 1.5);
-  constructor(private city: City, private nav: Nav, people: PedModel[], readonly max = 190, rigs = 12) {
+  group = new THREE.Group(); list: Ped[] = []; private n = 0; private mesh: CrowdMesh; private geos: THREE.BufferGeometry[] = []; private hs: number[] = []; private rigs: { h: Human; p: Ped | null }[] = []; private cand: Edge[] = []; private candT = 0; private bindT = 0; private q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; density = 1; rain = false; private fr = new THREE.Frustum(); private pm = new THREE.Matrix4(); private sp = new THREE.Sphere(new THREE.Vector3(), 1.5);
+  private paths: FootPath;
+  private searches = 0;
+  private probe = { x:0, z:0 };
+  constructor(private city: City, private nav: Nav, people: PedModel[], readonly max = 190, rigs = 12, private solids = new Solids(city)) {
+    this.paths = new FootPath(city,solids);
     const mid = people.map(p => p.mid), far = people.map(p => p.far);
     this.geos = people.map(p => p.near);
     this.hs = people.map(p => p.height);
     this.mesh = new CrowdMesh(mid, far, mid.map(() => Math.ceil(CAPS / LOOKS) + 6), CAPS, this.geos[0]); this.group.add(this.mesh.group); for (let i = 0; i < rigs; i++) { const h = new Human(this.geos[i % LOOKS], 1); h.group.visible = false; this.group.add(h.group); this.rigs.push({ h, p: null }); }
-    for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0 }); }
+    for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0, scan: 0, path: [] }); }
   }
   private rigCount = 0;
   setMax(n: number, rigs = this.rigs.length) {
@@ -53,15 +59,161 @@ export class Peds {
   private ok(r: Road) { return r.kind >= CAR_KINDS ? r.kind < 21 && r.kind !== K.steps : r.kind >= 2 && r.kind <= 7; }
   private offset(p: Ped, r: Road) { return r.kind >= CAR_KINDS ? p.lat * Math.max(0.2, r.w / 2 - 0.45) : r.kind === K.living ? p.side * (r.w / 2 - 0.5) : p.side * (r.w / 2 + (r.kind <= 3 ? 3 : r.kind === 4 ? 2.3 : 1.7) + p.lat * (r.kind <= 4 ? 0.55 : 0.25)); }
   private spawn(px: number, pz: number, near: boolean) {
-    const p = this.list.slice(0, this.n).find((k) => !k.on); if (!p || !this.cand.length) return; const e = this.cand[Math.floor(Math.random() * this.cand.length)]; if (e.len < 2) return; p.side = Math.random() < 0.5 ? 1 : -1; p.lat = Math.random() * 2 - 1; const dir = Math.random() < 0.5 ? 1 : -1, t = e.s0 + Math.random() * e.len, off = this.offset(p, e.r) * (e.r.kind < CAR_KINDS ? dir : 1), q = this.nav.pose(e.r, t, dir, off, this.q), d = Math.hypot(q.x - px, q.z - pz); if (d > 130 || d < (near ? 7 : 28)) return;
-    const y = Number.isNaN(q.y) ? this.city.heightAt(q.x, q.z, this.city.ground(q.x, q.z) + 0.3) : q.y; this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 75 && this.fr.intersectsSphere(this.sp)) return; const s = this.city.surface(q.x, q.z); if (s === Surf.Water || s === Surf.Sea || (s === Surf.Road && e.r.kind < CAR_KINDS && e.r.kind !== K.living) || this.city.insideBuilding(q.x, q.z, 0)) return;
+    const p = this.list.slice(0, this.n).find((k) => !k.on); if (!p || !this.cand.length) return; const e = this.cand[Math.floor(Math.random() * this.cand.length)]; p.side = Math.random() < 0.5 ? 1 : -1; p.lat = Math.random() * 2 - 1; const dir = Math.random() < 0.5 ? 1 : -1, t = e.s0 + Math.random() * e.len, off = this.offset(p, e.r) * (e.r.kind < CAR_KINDS ? dir : 1), q = this.nav.pose(e.r, t, dir, off, this.q), d = Math.hypot(q.x - px, q.z - pz); if (d > 130 || d < (near ? 7 : 28)) return;
+    const y = Number.isNaN(q.y) ? this.city.heightAt(q.x, q.z, this.city.ground(q.x, q.z) + 0.3) : q.y; this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 75 && this.fr.intersectsSphere(this.sp)) return; const s = this.city.surface(q.x, q.z); if (s === Surf.Water || s === Surf.Sea || (s === Surf.Road && e.r.kind < CAR_KINDS && e.r.kind !== K.living) || this.blocked(q.x,q.z,y,.34)) return;
+    p.path.length = 0;
+    p.scan = 0;
     if (e.r.kind < CAR_KINDS) p.side *= dir; Object.assign(p, { on: true, e, dir, t, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), v: 1, wait: 0 });
   }
-  /** 走到节点后换路；沿车行道走的保持在同一侧 */
-  private turn(p: Ped) { const node = p.dir > 0 ? p.e.n1 : p.e.n0, o = this.nav.at(node).map((i) => this.nav.edges[i]).filter((e) => e !== p.e && this.ok(e.r)); if (!o.length || Math.random() < 0.04) { p.dir *= -1; if (p.e.r.kind < CAR_KINDS) p.side *= -1; return; } const e = o[Math.floor(Math.random() * o.length)]; p.dir = e.n0 === node ? 1 : -1; p.e = e; p.t = p.dir > 0 ? e.s0 : e.s1; }
+  private blocked(x: number, z: number, y: number, radius: number) {
+    const q = this.probe;
+    q.x = x; q.z = z;
+    return this.city.resolve(q,y,radius) || this.solids.push(q,y,radius);
+  }
+
+  private exits(e: Edge, node: number) {
+    return this.nav.at(node).map(i => this.nav.edges[i]).filter(next => next !== e && this.ok(next.r));
+  }
+
+  private reverse(p: Ped) {
+    p.dir *= -1;
+    if (p.e.r.kind < CAR_KINDS) p.side *= -1;
+    else p.lat *= -1;
+  }
+
+  private backtrack(p: Ped) {
+    this.reverse(p);
+    p.t = clamp(p.t+p.dir*3.6,p.e.s0,p.e.s1);
+    p.wait = 0;
+    p.path.length = 0;
+  }
+
+  /** 走到节点后换路；掉头时保持在原来一侧。 */
+  private turn(p: Ped) {
+    const node = p.dir > 0 ? p.e.n1 : p.e.n0;
+    const options = this.exits(p.e,node);
+    if (!options.length || Math.random() < .04) {
+      p.t = p.dir > 0 ? p.e.s1 : p.e.s0;
+      this.reverse(p);
+      return;
+    }
+    const e = options[Math.floor(Math.random() * options.length)];
+    p.dir = e.n0 === node ? 1 : -1;
+    p.e = e;
+    p.t = p.dir > 0 ? e.s0 : e.s1;
+  }
+
+  private target(p: Ped) {
+    // 绕行时走完拐点再回到道路图，不能沿用普通路点 1.6 米的提前量切过墙角。
+    while (p.path.length) {
+      const [x,z] = p.path[0];
+      if (Math.hypot(x-p.x,z-p.z) > .12) {
+        this.q.x = x; this.q.z = z;
+        return this.q;
+      }
+      p.path.shift();
+    }
+    for (let i=0; ; i++) {
+      const q = this.nav.pose(p.e.r,p.t,p.dir,this.offset(p,p.e.r),this.q);
+      if (i === 10 || Math.hypot(q.x-p.x,q.z-p.z) >= 1.6) return q;
+      p.t += p.dir * .4;
+      if (p.dir > 0 ? p.t >= p.e.s1 : p.t <= p.e.s0) this.turn(p);
+    }
+  }
+
+  private reroute(p: Ped) {
+    const { e, dir } = p, off = this.offset(p,e.r), C = this.city;
+    const sidewalk = e.r.kind < CAR_KINDS && e.r.kind !== K.living && C.surface(p.x,p.z) !== Surf.Road;
+    p.wait = 0;
+    p.path.length = 0;
+    // 原目标可能就在楼里，先沿同一侧找一个能重新接回的路点，只做一次短距离搜索。
+    for (const step of [2,4,7,10,14,18]) {
+      const t = clamp(p.t+dir*step,e.s0,e.s1);
+      const q = this.nav.pose(e.r,t,dir,off,this.q);
+      if (Math.hypot(q.x-p.x,q.z-p.z) < 1 || C.wet(q.x,q.z) ||
+          (sidewalk && C.surface(q.x,q.z) === Surf.Road) || this.blocked(q.x,q.z,C.ground(q.x,q.z),.43)) {
+        if (t === e.s0 || t === e.s1) {
+          this.turn(p);
+          return;
+        }
+        continue;
+      }
+      const path = this.paths.bypass(p.x,p.z,[q.x,q.z],sidewalk);
+      if (!path) break;
+      p.path = path;
+      p.t = t;
+      return;
+    }
+    // 死胡同就沿来路返回，不能把目标留在障碍另一侧。
+    this.backtrack(p);
+  }
+
+  private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number) {
+    let q = this.target(p);
+    const C = this.city;
+    p.scan -= dt;
+    if (this.searches > 0 && (p.wait > .3 || (p.scan <= 0 && !p.path.length))) {
+      p.scan = .4 + p.k*.012;
+      if (Math.abs(p.y-C.ground(p.x,p.z)) < .6 &&
+          (p.wait > .3 || !this.paths.clear(p.x,p.z,[q.x,q.z],.38))) {
+        this.searches--;
+        this.reroute(p);
+        q = this.target(p);
+      } else if (p.wait > .3) {
+        // 在高架上不能借地面的路线绕行。
+        this.backtrack(p);
+        q = this.target(p);
+      }
+    }
+    const dx = q.x-p.x, dz = q.z-p.z, D = Math.hypot(dx,dz);
+    if (!p.path.length && D > 14) { this.off(p); return; }
+    let pace = p.pace * (this.rain ? 1.35 : 1);
+    let ax = dx/(D||1), az = dz/(D||1);
+    const mx = px-p.x, mz = pz-p.z, md = p.d;
+    if (md < radius+1.3 && Math.abs(p.y-py) < 2 && mx*ax + mz*az > 0) {
+      const side = mx*az - mz*ax > 0 ? -1 : 1;
+      ax += az * side * .9;
+      az -= dx/(D||1) * side * .9;
+      if (md < radius+.5) pace *= .3;
+    }
+    p.yaw = dampAngle(p.yaw,Math.atan2(ax,az),10,dt);
+    // 急转弯先转身，移动量不越过下一个拐点。
+    const ux = Math.sin(p.yaw), uz = Math.cos(p.yaw);
+    const step = Math.min(D,damp(p.v,pace,5,dt)*dt) * clamp(ux*ax+uz*az);
+    const o = this.probe;
+    o.x = p.x + ux*step;
+    o.z = p.z + uz*step;
+    if (md < radius+.35 && Math.abs(p.y-py) < 1.5) {
+      const push = Math.min(radius+.35-md,1.2*dt)/(md||1);
+      o.x -= mx*push; o.z -= mz*push;
+    }
+    // 先求解碰撞，再按实际位移驱动脚步和车流避让，近景骨骼与远景实例使用同一速度。
+    C.resolve(o,p.y,.3);
+    if (this.solids.push(o,p.y,.3)) C.resolve(o,p.y,.3);
+    const moved = Math.hypot(o.x-p.x,o.z-p.z);
+    const progress = D-Math.hypot(q.x-o.x,q.z-o.z);
+    p.wait = progress < dt*.14 ? p.wait+dt : 0;
+    p.v = dt > 0 ? Math.min(moved/dt,pace) : 0;
+    p.x = o.x; p.z = o.z;
+  }
 
   update(dt: number, px: number, py: number, pz: number, cam: THREE.Camera, traffic: Traffic, me: { r: number; v: number }): Block[] {
-    this.f++; this.candT -= dt; if (this.candT <= 0) { this.candT = 1.5; this.cand = []; for (const id of this.city.roadsIn(px - 110, pz - 110, px + 110, pz + 110)) { const r = this.city.roads[id]; if (!this.ok(r)) continue; const w = r.kind === K.pedestrian ? 3 : r.kind >= CAR_KINDS ? 1.3 : r.kind <= 4 ? 1.8 : 1.2; for (const e of this.nav.edgesOf(id)) for (let k = Math.ceil((e.len / 22) * w); k > 0; k--) this.cand.push(e); } }
+    this.searches = 2;
+    this.candT -= dt;
+    if (this.candT <= 0) {
+      this.candT = 1.5;
+      this.cand.length = 0;
+      for (const id of this.city.roadsIn(px-110,pz-110,px+110,pz+110)) {
+        const r = this.city.roads[id];
+        if (!this.ok(r)) continue;
+        const w = r.kind === K.pedestrian ? 3 : r.kind >= CAR_KINDS ? 1.3 : r.kind <= 4 ? 1.8 : 1.2;
+        for (const e of this.nav.edgesOf(id)) {
+          // 若短步道两头都无路可接，生成的人只会在几步内反复转身。
+          if (e.len < 2 || (e.len < 7 && !this.exits(e,e.n0).length && !this.exits(e,e.n1).length)) continue;
+          for (let k = Math.ceil(e.len/22*w); k>0; k--) this.cand.push(e);
+        }
+      }
+    }
     this.fr.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); let live = 0; for (const p of this.list) if (p.on) live++; const want = Math.min(this.n * this.density, this.cand.length * 0.75), near = live < want * 0.3; for (let i = near ? 16 : 3; i > 0 && live < want; i--) this.spawn(px, pz, near);
     // 同一帧先分配骨骼，再填充远处人群。切换时不会同时显示两个模型或缺失一帧。
     this.bindT -= dt;
@@ -72,10 +224,13 @@ export class Peds {
     }
     const blocks: Block[] = []; const M = this.mesh; M.begin();
     for (const p of this.list) {
-      if (!p.on) continue; p.d = Math.hypot(p.x - px, p.z - pz); if (p.d > 150) { this.off(p); continue; } let q = this.nav.pose(p.e.r, p.t, p.dir, this.offset(p, p.e.r), this.q), g = 0; while (Math.hypot(q.x - p.x, q.z - p.z) < 1.6 && g++ < 10) { p.t += p.dir * 0.4; if (p.dir > 0 ? p.t >= p.e.s1 : p.t <= p.e.s0) this.turn(p); q = this.nav.pose(p.e.r, p.t, p.dir, this.offset(p, p.e.r), this.q); }
-      const dx = q.x - p.x, dz = q.z - p.z, D = Math.hypot(dx, dz); if (D > 14) { this.off(p); continue; } let v = p.pace * (this.rain ? 1.35 : 1); // 玩家挡在前面就绕开半步
-      const mx = px - p.x, mz = pz - p.z, md = p.d; let ax = dx / (D || 1), az = dz / (D || 1); if (md < me.r + 1.3 && Math.abs(p.y - py) < 2 && mx * ax + mz * az > 0) { const s = mx * az - mz * ax > 0 ? -1 : 1; ax += az * s * 0.9; az -= dx * s * 0.4; if (md < me.r + 0.5) v *= 0.3; } p.v = damp(p.v, v, 5, dt); p.yaw = dampAngle(p.yaw, Math.atan2(ax, az), 7, dt); const o = { x: p.x + Math.sin(p.yaw) * p.v * dt, z: p.z + Math.cos(p.yaw) * p.v * dt }; if ((this.f + p.k) % 3 === 0) { this.city.resolve(o, p.y, 0.3); if (md < me.r + 0.35 && Math.abs(p.y - py) < 1.5) { o.x -= (mx / (md || 1)) * 0.06; o.z -= (mz / (md || 1)) * 0.06; } } p.x = o.x; p.z = o.z;
-      const h = this.city.heightAt(p.x, p.z, p.y); p.y = Math.abs(h - p.y) > 1.6 ? h : damp(p.y, h, 14, dt); p.phase += (p.v / strideOf(p.v)) * Math.PI * 2 * dt; if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: 0.35, vx: Math.sin(p.yaw) * p.v, vz: Math.cos(p.yaw) * p.v });
+      if (!p.on) continue;
+      p.d = Math.hypot(p.x-px,p.z-pz);
+      if (p.d > 150) { this.off(p); continue; }
+      const x = p.x, z = p.z;
+      this.move(p,dt,px,py,pz,me.r);
+      if (!p.on) continue;
+      const h = this.city.heightAt(p.x, p.z, p.y); p.y = Math.abs(h - p.y) > 1.6 ? h : damp(p.y, h, 14, dt); p.phase += (p.v / strideOf(p.v)) * Math.PI * 2 * dt; if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: 0.35, vx: dt ? (p.x-x)/dt : 0, vz: dt ? (p.z-z)/dt : 0 });
       if (p.d > 47) {
         this.sp.center.set(p.x, p.y+1, p.z);
         if (!this.fr.intersectsSphere(this.sp)) continue;

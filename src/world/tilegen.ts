@@ -191,6 +191,9 @@ function canopyPosts(city: City, b: Building, ox: number, oz: number,
 /** 近处建筑的补充：阳台凸窗、女儿墙、机房、水箱、空调、店招 */
 function dressBuildings(city: City, list: Building[], ox: number, oz: number, raster: Uint8Array, relief: Out, bits: Out, signs: number[], ac: number[]) {
   const S = (x: number, z: number): Surf => { const i = Math.floor(x), j = Math.floor(z); return i < 0 || j < 0 || i >= BRES || j >= BRES ? Surf.Base : raster[j * BRES + i]; };
+  // 建筑基准面取最低的墙角，坡道上按外挑部件两端和中心的实际路面留出行人净空。
+  const headroom = (x:number,z:number,ux:number,uz:number,half:number) => CURB + 2.3 + Math.max(
+    city.ground(x-ux*half,z-uz*half),city.ground(x,z),city.ground(x+ux*half,z+uz*half));
   for (const b of list) {
     if (b.style === Style.Canopy || b.style === Style.Tank) continue;
     const rnd = makeRng(b.id * 7 + 3), y1 = b.base + b.h, res = b.style === Style.Tower || b.style === Style.Slab || b.style === Style.Village;
@@ -205,13 +208,49 @@ function dressBuildings(city: City, list: Building[], ox: number, oz: number, ra
     b.rings.forEach((r, h) => { if (h) return; edges(r, false, (ax, az, bx, bz, nx, nz, L) => {
       const ux = (bx - ax) / L, uz = (bz - az) / L;
       // 住宅：等间距外挑阳台，整条拉通，立面着色器画出逐层栏板
-      if ((b.style === Style.Tower || b.style === Style.Slab) && L > 7 && b.h > 12) { const n = Math.max(1, Math.floor(L / 8.4)), st = L / n, w = Math.min(4.2, st * 0.5), d = 1.25, v0 = b.style === Style.Tower ? 4.6 : 3.1; for (let i = 0; i < n; i++) { const s = (i + 0.5) * st - w / 2, px = ax + ux * s - ox, pz = az + uz * s - oz, qx = px + ux * w, qz = pz + uz * w, fx = nx * d, fz = nz * d, fa: [number, number, number, number] = [12, b.seed, b.h, w], fs: [number, number, number, number] = [12, b.seed, b.h, d]; const top = b.h - 0.6, y0 = b.base + v0, ye = b.base + top; wallQuad(relief, px + fx, pz + fz, qx + fx, qz + fz, y0, ye, nx, nz, w, v0, fa); wallQuad(relief, px, pz, px + fx, pz + fz, y0, ye, -ux, -uz, d, v0, fs); wallQuad(relief, qx + fx, qz + fz, qx, qz, y0, ye, ux, uz, d, v0, fs); const k = bits.count; for (const [x, z] of [[px, pz], [px + fx, pz + fz], [qx + fx, qz + fz], [qx, qz]]) { bits.v(x, ye, z, 0, 1, 0); bits.ex.col.push(...WHITE); } bits.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); for (const [x, z] of [[px, pz], [px + fx, pz + fz], [qx + fx, qz + fz], [qx, qz]]) { bits.v(x, y0, z, 0, -1, 0); bits.ex.col.push(...GREY); } bits.idx.push(k + 4, k + 6, k + 5, k + 4, k + 7, k + 6); } }
-      // 城中村与老楼：外墙挂机和防盗窗
-      if ((b.style === Style.Village || b.style === Style.Slab) && L > 3) { const fl = Math.min(9, Math.floor((b.h - 3) / 3.05)), n = Math.floor(L / 3.2); for (let f = 0; f < fl; f++) for (let i = 0; i < n; i++) { if (rnd() > 0.34) continue; const s = ((i + 0.5) * L) / n + 1.05; if (s > L - 0.5) continue; ac.push(ax + ux * s + nx * 0.2 - ox, b.base + 3.45 + f * 3.05, az + uz * s + nz * 0.2 - oz, Math.atan2(nx, nz), 0); } }
+      if ((b.style === Style.Tower || b.style === Style.Slab) && L > 7 && b.h > 12) { const n = Math.max(1, Math.floor(L / 8.4)), st = L / n, w = Math.min(4.2, st * 0.5), d = 1.25, bottom = b.style === Style.Tower ? 4.6 : 3.1; for (let i = 0; i < n; i++) { const s = (i + 0.5) * st - w / 2, px = ax + ux * s - ox, pz = az + uz * s - oz, qx = px + ux * w, qz = pz + uz * w, fx = nx * d, fz = nz * d, fa: [number, number, number, number] = [12, b.seed, b.h, w], fs: [number, number, number, number] = [12, b.seed, b.h, d]; const top = b.h - 0.6, ye = b.base + top;
+        const x = ax + ux * (s+w/2), z = az + uz * (s+w/2);
+        const y0 = Math.max(b.base+bottom,headroom(x,z,ux,uz,w/2),headroom(x+fx,z+fz,ux,uz,w/2)), v0 = y0-b.base;
+        if (y0 >= ye) continue;
+        wallQuad(relief, px + fx, pz + fz, qx + fx, qz + fz, y0, ye, nx, nz, w, v0, fa); wallQuad(relief, px, pz, px + fx, pz + fz, y0, ye, -ux, -uz, d, v0, fs); wallQuad(relief, qx + fx, qz + fz, qx, qz, y0, ye, ux, uz, d, v0, fs); const k = bits.count; for (const [x, z] of [[px, pz], [px + fx, pz + fz], [qx + fx, qz + fz], [qx, qz]]) { bits.v(x, ye, z, 0, 1, 0); bits.ex.col.push(...WHITE); } bits.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); for (const [x, z] of [[px, pz], [px + fx, pz + fz], [qx + fx, qz + fz], [qx, qz]]) { bits.v(x, y0, z, 0, -1, 0); bits.ex.col.push(...GREY); } bits.idx.push(k + 4, k + 6, k + 5, k + 4, k + 7, k + 6); } }
+      // 城中村与老楼的外墙挂机不能伸进行人头部空间。
+      const firstAC = ac.length;
+      if ((b.style === Style.Village || b.style === Style.Slab) && L > 3) {
+        const fl = Math.min(9,Math.floor((b.h-3)/3.05)), n = Math.floor(L/3.2);
+        for (let f=0; f<fl; f++) for (let i=0; i<n; i++) {
+          if (rnd() > .34) continue;
+          const s = (i+.5)*L/n+1.05;
+          if (s > L-.5) continue;
+          const x = ax+ux*s+nx*.2, z = az+uz*s+nz*.2, y = b.base+3.45+f*3.05;
+          if (y-.28 >= headroom(x,z,ux,uz,.41)) ac.push(x-ox,y,z-oz,Math.atan2(nx,nz),0);
+        }
+      }
       // 临街店招
       if (L < 4 || b.h < 3.4) return; const o4 = S(ax + ux * L * 0.5 + nx * 4 - ox, az + uz * L * 0.5 + nz * 4 - oz), o9 = S(ax + ux * L * 0.5 + nx * 9 - ox, az + uz * L * 0.5 + nz * 9 - oz), st = [Surf.Walk, Surf.Road, Surf.Plaza, Surf.Path]; const front = st.includes(o4) || st.includes(o9); if (!front) return;
-      const p = b.style === Style.Village ? 0.85 : b.style === Style.Slab ? 0.66 : b.style === Style.Mall ? 0.7 : b.style === Style.Tower ? 0.42 : b.style === Style.Office ? 0.36 : 0; if (!p) return; const n = Math.floor(L / 5.2), w = L / Math.max(1, n); for (let i = 0; i < n; i++) if (rnd() < p) { const s = (i + 0.5) * w, y = b.base + 3.25; signs.push(ax + ux * s + nx * 0.16 - ox, y, az + uz * s + nz * 0.16 - oz, nx, nz, w * (0.8 + rnd() * 0.12), 0.95, Math.floor(rnd() * SIGN_N)); }
-      if (b.style === Style.Village && L > 6 && rnd() < 0.55) signs.push(ax + ux * 0.9 + nx * 0.75 - ox, b.base + 6.4, az + uz * 0.9 + nz * 0.75 - oz, ux, uz, 0.95, 3.2, SIGN_N + Math.floor(rnd() * 24)); // 竖招牌
+      const p = b.style === Style.Village ? 0.85 : b.style === Style.Slab ? 0.66 : b.style === Style.Mall ? 0.7 : b.style === Style.Tower ? 0.42 : b.style === Style.Office ? 0.36 : 0; if (!p) return; const n = Math.floor(L / 5.2), w = L / Math.max(1, n);
+      const firstSign = signs.length;
+      const sign = (s:number,d:number,width:number,height:number,level:number,code:number,vertical=false) => {
+        const x = ax+ux*s+nx*d, z = az+uz*s+nz*d;
+        const y = Math.max(b.base+level,headroom(x,z,vertical?nx:ux,vertical?nz:uz,width/2)+height/2);
+        if (y+height/2 <= y1) signs.push(x-ox,y,z-oz,vertical?ux:nx,vertical?uz:nz,width,height,code);
+      };
+      for (let i=0; i<n; i++) if (rnd() < p)
+        sign((i+.5)*w,.16,w*(.8+rnd()*.12),.95,3.25,Math.floor(rnd()*SIGN_N));
+      if (b.style === Style.Village && L > 6 && rnd() < .55)
+        sign(.9,.75,.95,3.2,6.4,SIGN_N+Math.floor(rnd()*24),true);
+      // 同一面墙上的店招优先，避免外机挡字。
+      if (signs.length > firstSign) {
+        let end = firstAC;
+        units: for (let i=firstAC; i<ac.length; i+=5) {
+          for (let j=firstSign; j<signs.length; j+=8) {
+            if (Math.abs(ac[i+1]-signs[j+1]) < .32+signs[j+6]/2 &&
+                (ac[i]-signs[j])**2+(ac[i+2]-signs[j+2])**2 < (.5+signs[j+5]/2)**2) continue units;
+          }
+          if (end !== i) ac.copyWithin(end,i,i+5);
+          end += 5;
+        }
+        ac.length = end;
+      }
     }); });
     void res;
   }

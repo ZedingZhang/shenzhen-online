@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BoxGeometry, Color, Group, Matrix4, MeshBasicMaterial, Vector3 } from 'three';
+import { BoxGeometry, Color, Group, Matrix4, MeshBasicMaterial, PerspectiveCamera, Vector3 } from 'three';
 import { createServer } from 'vite';
 
 // 使用项目本身的 TypeScript 加载方式，测试不需要浏览器、网络或额外依赖。
@@ -492,7 +492,105 @@ test('自动画质忽略偶发长帧，连续掉帧才调低，读取损坏的�
   assert.deepEqual(readPreferences('{"q":"medium","s":-2,"v":0,"m":3}'),{q:'medium',s:.1,v:0,m:1});
 });
 
-test('南头文化街青旅路口会绕开停放车辆与建筑，并在原路线接回目的地', () => {
+test('道路退界只裁掉伸进街道的一侧，保留高架下建筑、雨棚和内院', async () => {
+  const { clearStreetFronts } = await import('../tools/street-fronts.mjs');
+  const road = [0,0,2,72,0,[],[0,-200,0,400]];
+  const wall = [15,-50,165,0,0,100,-165,0];
+  const buildings = [
+    [4,180,0,0,0,-1,[wall]], [4,180,40,0,0,-1,[wall]],
+    [8,60,0,0,0,-1,[wall]], [4,180,0,0,0,-1,[wall,[90,-10,0,20,20,0,0,-20]]],
+  ];
+  const map = { kinds:['residential'], roads:[road], buildings };
+  road[4] = 4;
+  assert.equal(clearStreetFronts(map),0);
+  road[4] = 0;
+  assert.equal(clearStreetFronts(map),1);
+  let x = 0;
+  const xs = buildings[0][6][0].filter((_,i) => i%2 === 0).map(dx => x += dx);
+  assert.ok(Math.min(...xs) >= 58);
+  assert.equal(Math.max(...xs),180);
+  for (const b of buildings.slice(1)) assert.equal(b[6][0],wall);
+  assert.equal(clearStreetFronts(map),0);
+});
+
+async function streetCrowd(city,solids) {
+  const { Peds } = await load('world/peds'), { Nav } = await load('world/nav');
+  const nav = new Nav(city), cam = new PerspectiveCamera();
+  const people = Array.from({length:14},() => ({
+    near:new BoxGeometry(),mid:new BoxGeometry(),far:new BoxGeometry(),height:1,
+  }));
+  const crowd = new Peds(city,nav,people,6,1,solids);
+  crowd.setMax(6);
+  crowd.density = 0;
+  const tick = (x,z,dt=1/30) => crowd.update(dt,x,city.ground(x,z),z,cam,{cars:[]},{r:.4,v:0});
+  return { crowd, nav, tick };
+}
+
+test('南头文化街两个方向的行人绕过树干并走过楼角，保持在人行道上', async () => {
+  const city = City.from(...mapFiles(),false), solids = new Solids(city);
+  const x = -2186.2, z = -1696.48, t = city.tileOf(x,z), tile = buildTile(city,t);
+  city.raster.set(t,tile.raster);
+  solids.add(tile,city.bounds[0]+t%city.nx*city.tile,city.bounds[1]+Math.floor(t/city.nx)*city.tile);
+  const { crowd, nav, tick } = await streetCrowd(city,solids);
+  const e = nav.edgesOf(9097).find(e => e.s0 < 243 && e.s1 > 259);
+  for (const [a,stride] of [[tile.signs,8],[tile.props.ac,5]]) {
+    assert.ok(a.length);
+    for (let i=0; i<a.length; i+=stride) {
+      const x = city.bounds[0]+t%city.nx*city.tile+a[i], z = city.bounds[1]+Math.floor(t/city.nx)*city.tile+a[i+2];
+      const dx = stride === 8 ? a[i+4]*a[i+5]/2 : Math.cos(a[i+3])*.41;
+      const dz = stride === 8 ? -a[i+3]*a[i+5]/2 : -Math.sin(a[i+3])*.41;
+      const bottom = a[i+1] - (stride === 8 ? a[i+6]/2 : .28);
+      for (const k of [-1,0,1]) assert.ok(bottom - city.ground(x+dx*k,z+dz*k) - .15 > 2.299);
+    }
+  }
+  for (let s=243; s<=259; s+=.25) {
+    const q = nav.pose(e.r,s,1,-5.3,{});
+    assert.equal(city.resolve(q,city.ground(q.x,q.z),.34),false);
+  }
+  for (const [i,p] of crowd.list.entries()) {
+    const dir = i<3 ? 1 : -1, lat = (i%3-1)*.9, t = dir>0 ? 243.535 : 258.25;
+    const q = nav.pose(e.r,t,dir,-dir*(5.3+lat*.25),{});
+    Object.assign(p,{on:true,e,t,dir,lat,side:-dir,pace:1.4,v:1.4,x:q.x,z:q.z,
+      yaw:Math.atan2(q.ux,q.uz),y:city.heightAt(q.x,q.z,city.ground(q.x,q.z)+.3)});
+  }
+  for (let i=0; i<18*30; i++) {
+    tick(x,z);
+    for (const p of crowd.list) {
+      assert.ok(p.on);
+      assert.equal(city.resolve({...p},p.y,.295),false);
+      assert.equal(solids.push({...p},p.y,.295),false);
+      assert.notEqual(city.surface(p.x,p.z),Surf.Road);
+    }
+  }
+  crowd.list.forEach((p,i) => assert.ok(i<3 ? p.z > -1680 : p.z < -1703));
+});
+
+test('行人遇到楼墙会绕行，走不通就掉头，碰撞阻止移动时脚步和速度同时停止', async () => {
+  const road = { id:0,kind:16,w:3,p:[0,-40,0,40],n:[0,0,1,1] };
+  let width = 2;
+  const city = { ...flatCity(),roads:[road],nodeCount:2,roadsIn:()=>[0],wet:()=>false,
+    surface:()=>Surf.Walk,resolve:(p,y,r)=>pushBox(p,r,0,0,0,1,3,width) };
+  const { crowd, nav, tick } = await streetCrowd(city,new Solids(city));
+  const p = crowd.list[0];
+  Object.assign(p,{on:true,e:nav.edges[0],t:32,z:-8,pace:1.5,v:1.5});
+  for (let i=0; i<15*30; i++) {
+    tick(7,0);
+    assert.ok(p.on);
+    assert.equal(city.resolve({...p},0,.29),false);
+  }
+  assert.ok(p.z > 6);
+  width = 50;
+  Object.assign(p,{x:0,z:-3.3,t:38.5,dir:1,yaw:0,scan:.5,v:1.5});
+  const phase = p.phase;
+  const [block] = tick(7,0);
+  near(p.v,0,1e-6);
+  near(p.phase,phase,1e-6);
+  near(block.vz,0,1e-6);
+  for (let i=0; i<120; i++) tick(7,0);
+  assert.ok(p.on && p.dir === -1 && p.z < -7);
+});
+
+test('南头文化街楼角退让后入口畅通，临时停车时仍能绕行并接回青旅路线', () => {
   const C = City.from(...mapFiles(),false), solids = new Solids(C);
   const x = -2184.952, z = -1684.210;
   const ids = new Set();
@@ -505,6 +603,8 @@ test('南头文化街青旅路口会绕开停放车辆与建筑，并在原路�
   const nav = new FootPath(C,solids);
   const dest = [-2182.5639,-1734.6733];
   const route = [[-2188.60,-1690.90],[-2183.4257,-1699.6018],[-2185.67,-1708.1961],dest];
+  assert.equal(nav.clear(x,z,route[0],.3),true);
+  solids.park({x:-2186.36,y:C.ground(-2186.36,-1689.6),z:-1689.6},-.08,2.38,.93,1.48);
   assert.equal(nav.clear(x,z,route[0],.3),false);
   nav.repair(x,C.heightAt(x,z),z,route,false);
   assert.deepEqual(route.at(-1),dest);

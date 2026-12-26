@@ -4,6 +4,7 @@
 //   public/map/terrain.bin 地形高程，16 米格，单位厘米
 //   public/map/cover.png   每像素 4 米的地表类别图，远景地面和地图底图共用
 import fs from 'node:fs';
+import { clearStreetFronts, sidewalkWidth } from './street-fronts.mjs';
 import { proj, TILE, CELL, X0, Z0, X1, Z1, NX, NZ, GW, GH, readPng, writePng, fillRings, toC, fromC, inter, diff, union, evenOdd, offsetLines, offsetPolys, toPolys, area, centroid, inRing, bbox, simplify, simplifyRing, Grid, hash } from './lib.mjs';
 
 const t00 = Date.now(), log = (...a) => console.log(((Date.now() - t00) / 1000).toFixed(1).padStart(6) + 's', ...a);
@@ -168,7 +169,7 @@ for (const { r, p } of groundLines) {
   const q = toC(simplify(p.flat(), 0.12)), e = r.width / 2 + 5; let run = [q[0]];
   for (let i = 1; i < q.length; i++) { run.push(q[i]); if (i < q.length - 1 && run.length < 8) continue; const b = bbox([fromC(run)]); lineGrid.add([b[0] - e, b[1] - e, b[2] + e, b[3] + e], { r, run }); run = [q[i]]; }
 }
-const SIDE = (r) => (r.kind === 2 || r.kind === 3 ? 4.2 : r.kind === 4 ? 3.2 : r.kind === 5 || r.kind === 6 ? 2.2 : r.kind === 7 ? 1.4 : 0);
+const SIDE = (r) => sidewalkWidth[KINDS[r.kind]] ?? 0;
 function sheetsOf(x0, z0, x1, z1) {
   const M = 24, near = lineGrid.get([x0 - M, z0 - M, x1 + M, z1 + M]), by = {}, put = (k, w, l) => (((by[k] ??= new Map()).get(w) ?? by[k].set(w, []).get(w)).push(l));
   for (const { r, run } of near) {
@@ -261,4 +262,5 @@ const trees = []; for (const e of landuse) if (e.type === 'way' && e.tags.natura
 const named = (re) => buildingsRaw.filter((b) => re.test(zh(b.t))).map((b) => [zh(b.t), ...centroid(b.r[0]).map(R1), ...b.b.map(R1), b.id]);
 const landmarks = Object.fromEntries([[529272473, 'spring'], [264187661, 'eiffel'], [105683429, 'minghua'], [707365790, 'hanking']].map(([id, k]) => { const b = buildingsRaw.find((q) => q.id === id); return [k, b ? { c: centroid(b.r[0]).map(R1), box: b.b.map(R1), r: b.r[0].map(R1), y: R1(hAt(...centroid(b.r[0]))) } : null]; }));
 const json = { v: 1, bounds: [X0, Z0, X1, Z1], tile: TILE, cell: CELL, nx: NX, nz: NZ, kinds: KINDS, strings, buildings: outB, roads: outR, nodes: nid.size, decks: outD, stations, lines: LINES.map(([n, c, s]) => [n, c, s.split(' ').filter((q) => stations.some((t) => t.name === q))]), pois, places, border, trees, landmarks };
+log('退让车行道及人行道的建筑',clearStreetFronts(json));
 fs.writeFileSync(new URL('city.json', OUT), JSON.stringify(json)); log('city.json', (fs.statSync(new URL('city.json', OUT)).size / 1e6).toFixed(1) + 'MB，完成');
