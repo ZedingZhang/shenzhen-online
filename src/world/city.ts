@@ -1,6 +1,6 @@
 // 城市数据：加载编译好的地图，提供高度、碰撞、道路、地点查询。主线程和瓦片线程共用。
 import { clamp } from '../util/math';
-import { readMapFile } from './tileBlocks';
+import { readInitialMapFile } from './tileBlocks';
 import { decodeHeights } from './mapPacking';
 
 /** 地表类别，与 tools/build-map.mjs 的 C 一致 */
@@ -69,7 +69,7 @@ export class City {
     let done = 0;
     const folder: string | undefined = import.meta.env.MAP_FOLDER;
     const report = (b: ArrayBuffer) => { onProgress(++done / 3); return b; };
-    const get = (file: string) => readMapFile(base + file);
+    const get = (file: string) => readInitialMapFile(base + file);
     const terrain = folder ? get(folder + 'height.bin').then(decodeHeights).catch(() => get('terrain.bin')) : get('terrain.bin');
     const blocks = folder ? get(folder + 'start.bin').catch(() => get('tiles.bin')) : get('tiles.bin');
     return Promise.all([get('city.json').then(report), terrain.then(report), blocks.then(report)]);

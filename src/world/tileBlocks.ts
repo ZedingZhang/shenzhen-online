@@ -9,6 +9,20 @@ export async function readMapFile(path: string, signal?: AbortSignal) {
   return result.arrayBuffer();
 }
 
+/** 首屏的预加载流可能在读取响应体时中断。仅在网络读取失败时从缓存或网络重取一次。 */
+export async function readInitialMapFile(path: string) {
+  try {
+    return await readMapFile(path);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    try {
+      return await readMapFile(path);
+    } catch {
+      throw Error(`地图文件 ${path} 未能下载，请检查网络再试`);
+    }
+  }
+}
+
 /** 地表只在主线程缓存，单个任务发给 Worker 的是它自己那几 KB。 */
 export class TileBlocks {
   private data: (Int16Array | undefined)[] = [];

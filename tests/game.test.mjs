@@ -712,6 +712,27 @@ test('带退化内环的道路按真实轮廓三角化，投影面积与原始�
   near(area, expected, .02);
 });
 
+test('首屏地表预加载读取二进制，流中断时只重试一次，正常请求不重复', async t => {
+  const { readInitialMapFile } = await load('world/tileBlocks');
+  const data = Uint8Array.of(137,80,78,71,13,10,26,10);
+  let count = 0, fail = 1;
+  t.mock.method(globalThis,'fetch',async path => {
+    assert.equal(path,'map/cover.png');
+    count++;
+    return { ok:true, arrayBuffer:async () => {
+      if (fail-- > 0) throw new TypeError('Failed to fetch');
+      return data.buffer;
+    } };
+  });
+  assert.deepEqual(new Uint8Array(await readInitialMapFile('map/cover.png')),data);
+  assert.equal(count,2);
+  await readInitialMapFile('map/cover.png');
+  assert.equal(count,3);
+  fail = 3;
+  await assert.rejects(readInitialMapFile('map/cover.png'),/cover\.png/);
+  assert.equal(count,5);
+});
+
 test('差分地形逐格还原，包括负高度、溢出和边界', async () => {
   const { encodeHeights, decodeHeights } = await load('world/mapPacking');
   const [j, heights] = mapFiles(), city = JSON.parse(new TextDecoder().decode(j));

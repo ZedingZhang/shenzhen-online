@@ -4,6 +4,7 @@ import { releaseScene } from './engine/gpuResources';
 import { Input } from './engine/input';
 import { Audio } from './audio/audio';
 import { City } from './world/city';
+import { readInitialMapFile } from './world/tileBlocks';
 import { readCover, type Cover } from './world/cover';
 import { preparePeople } from './world/peds';
 import { World } from './world/world';
@@ -15,10 +16,9 @@ import { DEFAULT_LOOK, title } from './game/start';
 
 /** 与城市数据解码和贴图生成并行。部分浏览器不支持离屏画布时复用主线程解码路径。 */
 async function backgroundCover() {
-  // 只在页面里 fetch 一次，复用 HTML 预加载，Worker 和兼容路径共用同一份 Blob。
-  const response = await fetch('map/cover.png');
-  if (!response.ok) throw Error(`地表图读取失败（${response.status}）`);
-  const source = await response.blob();
+  // Chrome 冷启动时，直接对尚在预加载的 PNG 调用 Response.blob() 可能失败。
+  // 先完整读取字节，再把同一份 Blob 交给工作线程或兼容解码路径。
+  const source = new Blob([await readInitialMapFile('map/cover.png')], { type:'image/png' });
   if (typeof OffscreenCanvas !== 'undefined') {
     let job: Worker | undefined;
     try {
