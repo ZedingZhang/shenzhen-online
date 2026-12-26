@@ -1,0 +1,78 @@
+// 水平面接触。局部 +Z 向前，+X 向左，法线始终从第二个物体指向第一个。
+import { clamp } from '../util/math';
+
+interface Point { x: number; z: number }
+export interface Box extends Point { ux: number; uz: number; hl: number; hw: number }
+export class Contact {
+  x = 0; z = 0; nx = 0; nz = 0; depth = 0;
+}
+
+/** 圆与有方向矩形的最小分离位移。外角为圆角，沿车尾擦过不会撞上虚空。 */
+export function pushBox(p: Point, r: number, x: number, z: number, ux: number, uz: number, hl: number, hw: number) {
+  const dx = p.x - x, dz = p.z - z, f = dx * ux + dz * uz, l = dx * uz - dz * ux;
+  if (Math.abs(f) >= hl + r || Math.abs(l) >= hw + r) return false;
+  let a = f - clamp(f, -hl, hl), b = l - clamp(l, -hw, hw);
+  const d2 = a * a + b * b;
+  if (d2 >= r * r) return false;
+  if (d2 > 1e-14) {
+    const k = r / Math.sqrt(d2) - 1;
+    a *= k; b *= k;
+  } else if (hl - Math.abs(f) < hw - Math.abs(l)) {
+    a = (f >= 0 ? hl + r : -hl - r) - f;
+  } else {
+    b = (l >= 0 ? hw + r : -hw - r) - l;
+  }
+  p.x += ux * a + uz * b;
+  p.z += uz * a - ux * b;
+  return true;
+}
+
+export function circleContact(a: Box, x: number, z: number, r: number, hit: Contact) {
+  hit.x = x; hit.z = z;
+  if (!pushBox(hit,r,a.x,a.z,a.ux,a.uz,a.hl,a.hw)) return false;
+  const dx = x-hit.x, dz = z-hit.z;
+  hit.depth = Math.hypot(dx,dz);
+  if (hit.depth < 1e-8) return false;
+  hit.nx = dx/hit.depth; hit.nz = dz/hit.depth;
+  hit.x += hit.nx*r; hit.z += hit.nz*r;
+  return true;
+}
+
+// 沿切线裁剪两条接触边。正面平撞取重合部分的中点，斜撞取迎向对方的角。
+function edgeCenter(a: Box, nx: number, nz: number) {
+  const forward = a.ux*nx+a.uz*nz, side = a.uz*nx-a.ux*nz;
+  return (Math.abs(side) < .02 ? 0 : Math.sign(side)*a.hw*forward)
+    - (Math.abs(forward) < .02 ? 0 : Math.sign(forward)*a.hl*side);
+}
+
+/** 四条分离轴中选最小分离向量。仅检查停车位时不必计算接触点。 */
+export function boxContact(a: Box, b: Box, hit?: Contact) {
+  const dx = a.x-b.x, dz = a.z-b.z;
+  const c = Math.abs(a.ux*b.ux+a.uz*b.uz), s = Math.abs(a.ux*b.uz-a.uz*b.ux);
+  const af = a.hl+c*b.hl+s*b.hw-Math.abs(dx*a.ux+dz*a.uz);
+  const al = a.hw+c*b.hw+s*b.hl-Math.abs(dx*a.uz-dz*a.ux);
+  const bf = b.hl+c*a.hl+s*a.hw-Math.abs(dx*b.ux+dz*b.uz);
+  const bl = b.hw+c*a.hw+s*a.hl-Math.abs(dx*b.uz-dz*b.ux);
+  const depth = Math.min(af,al,bf,bl);
+  if (depth <= 0) return false;
+  if (!hit) return true;
+  // a 是参考面时，接触点是 b 轮廓向 a 的投影；反过来同理。
+  const first = depth === af || depth === al;
+  const ref = first ? a : b, other = first ? b : a;
+  const front = first ? depth === af : depth === bf;
+  let nx = front ? ref.ux : ref.uz, nz = front ? ref.uz : -ref.ux;
+  const rx = other.x-ref.x, rz = other.z-ref.z;
+  if (rx*nx+rz*nz < 0) { nx = -nx; nz = -nz; }
+  const half = front ? ref.hw : ref.hl;
+  const extent = (front ? ref.hl : ref.hw)-depth*.5;
+  const offset = rx*nz-rz*nx;
+  const span = front ? c*other.hw+s*other.hl : c*other.hl+s*other.hw;
+  const side = Math.min(c,s) < .02
+    ? (Math.max(-half,offset-span)+Math.min(half,offset+span))*.5
+    : clamp(offset-edgeCenter(other,nx,nz),-half,half);
+  hit.depth = depth;
+  hit.nx = first ? -nx : nx; hit.nz = first ? -nz : nz;
+  hit.x = ref.x + nx*extent + nz*side;
+  hit.z = ref.z + nz*extent - nx*side;
+  return true;
+}

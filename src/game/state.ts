@@ -11,7 +11,7 @@ export interface Save {
   destination?: Destination | null;
   order?: Order;
   riding?: 'car' | 'scooter' | 'street';
-  /** 挪过的路边车，最后一辆是最近驾驶的车。 */
+  /** 挪过的路边车。最近驾驶的车放最后，只有撞移的车时用 displaced 区分。 */
   street?: StreetCar[];
   v: 1; name: string; look: Look; day: number; hour: number; x: number; y?: number; z: number; yaw: number; money: number; sat: number; energy: number; mood: number; home: string | null; quest: number;
   scooter: null | { own: boolean; until: number; at: Parked | null }; car: null | { until: number; at: Parked | null; color: number };

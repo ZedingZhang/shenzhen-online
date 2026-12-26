@@ -1,6 +1,7 @@
 // 远距离用道路图，近处绕行停着的车、灯杆、树和建筑转角。行驶中的车仍需玩家避让。
 import { Surf, type City } from './city';
 import { pushBox, type Solids } from './solids';
+import type { VehicleBody } from './vehiclePhysics';
 import type { Car } from './traffic';
 import { CAR_SIZE } from './vehicleSize';
 
@@ -17,13 +18,17 @@ export class FootPath {
   private priority = new Float32Array(WIDTH*WIDTH);
   private q = { x: 0, z: 0 };
   private stopped: Car[] = [];
+  blockingCar?: VehicleBody;
   constructor(private city: City, private solids: Solids, private cars: readonly Car[] = []) {}
 
-  private open(x: number, z: number, radius: number, avoidRoad = false) {
+  /** 绕行的终点与途中采样使用完全相同的路面和车身净空。 */
+  open(x: number, z: number, radius: number, avoidRoad = false) {
     this.q.x = x; this.q.z = z;
     const C = this.city, y = C.ground(x,z);
     if (avoidRoad && C.surface(x,z) === Surf.Road) return false;
     if (C.wet(x,z) || C.resolve(this.q,y,radius) || this.solids.push(this.q,y,radius)) return false;
+    const a = this.blockingCar;
+    if (a && Math.abs(a.y-y)<1.5 && pushBox(this.q,radius,a.x,a.z,a.ux,a.uz,a.hl,a.hw)) return false;
     for (const c of this.stopped) {
       if (!c.on || c.v > .6 || Math.abs(c.y-y) > 2) continue;
       const [hl,hw] = CAR_SIZE[c.type];

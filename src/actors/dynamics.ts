@@ -1,12 +1,38 @@
 // 米、秒、弧度。车辆坐标 +Z 向前，+X 向左。渲染层只读取这些状态。
 import { clamp, damp, smooth } from '../util/math';
 import { VAN_AXLES, type CarType } from '../world/vehicleSize';
+import type { VehicleBody, Walker } from '../world/vehiclePhysics';
 
 export const WHEELBASE = 2.84;
 export const PLAYER_AXLES = { front: WHEELBASE / 2, rear: -WHEELBASE / 2, halfTrack: .798 };
 export const playerAxles = (type: CarType) => type === 'van' ? VAN_AXLES : PLAYER_AXLES;
 export const TYRE_RADIUS = 0.34;
+const MAX_BRAKE = 11.8, GRAVITY = 9.81;
+export const traction = (soft:boolean,wet:number) => (soft ? .66 : 1)*(1-.3*clamp(wet));
 const towardZero = (v: number, change: number) => Math.abs(v) <= change ? 0 : v - Math.sign(v) * change;
+
+/** 用底盘的附着力和坡度预判前进或倒车时的刹停距离。 */
+export function brakeForWalker(a: VehicleBody, people: readonly Walker[], dir: number, holding: boolean, grip: number, slope: number) {
+  if (!dir || !people.length) return false;
+  const v = Math.abs(a.speed), grade = Math.tan(slope);
+  const decel = Math.max(1,MAX_BRAKE*grip+dir*GRAVITY*Math.sin(slope));
+  // 松闸比触发多留一点距离，消除临界速度下加油、刹车交替和制动灯闪烁。
+  const stopping = v*v/(2*decel)+.55+.045*v+(holding ? 1.9 : 0);
+  for (const p of people) {
+    const dx = p.x-a.x, dz = p.z-a.z, along = dx*a.ux+dz*a.uz;
+    const gap = along*dir-a.hl-p.r;
+    if (gap < -p.r || gap > stopping) continue;
+    // 同一坡道上远处的行人可能有数米高差。只忽略既不在本层也不在坡面延长线上的人。
+    const dy = p.y-a.y;
+    if (Math.abs(dy)>1.5 && Math.abs(dy-along*grade)>1.5) continue;
+    const eta = clamp(gap/Math.max(v,1),0,1.3);
+    const across = dx*a.uz-dz*a.ux;
+    const lateral = p.vx*a.uz-p.vz*a.ux-a.lateral;
+    const turning = .5*a.speed*clamp(a.omega,-.6,.6)*eta*eta;
+    if (Math.abs(across+eta*lateral-turning)<a.hw+p.r+(holding ? .16 : .04)) return true;
+  }
+  return false;
+}
 
 export class Chassis {
   steer = 0;
@@ -27,15 +53,15 @@ export class Chassis {
   }
 
   /** 单轨模型，先算纵向附着力，再给转向分配剩余抓地力。步长不超过 1/120 秒。 */
-  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number, wheelbase = WHEELBASE) {
-    const grip = (soft ? 0.66 : 1) * (1 - 0.30 * clamp(wet));
+  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number, wheelbase = WHEELBASE, emergency = false) {
+    const grip = traction(soft,wet);
     const speed = Math.abs(v), top = soft ? 7 : boost ? 33 : 25;
     const braking = ay * v < 0;
-    const brakeForce = (hand ? 11.8 : 9.5) * grip;
+    const brakeForce = (hand || emergency ? MAX_BRAKE : 9.5) * grip;
     let next = v;
     this.shiftDelay = Math.max(0, this.shiftDelay - dt);
     if (ay >= 0) this.shiftDelay = 0;
-    this.braking = hand || braking || this.shiftDelay > 0;
+    this.braking = emergency || hand || braking || this.shiftDelay > 0;
     if (this.braking) {
       next = towardZero(v, brakeForce * dt);
       // 按住 S 刹停后稍作停顿再倒车，轻点刹车不会立刻后溜。
@@ -49,7 +75,7 @@ export class Chassis {
     }
     // 正坡度表示车头朝上。停车时自动驻车，在坡上也能稳定上下客。
     if (next !== 0) {
-      const gravity = 9.81 * Math.sin(slope) * dt;
+      const gravity = GRAVITY * Math.sin(slope) * dt;
       next = towardZero(next, Math.sign(next) * gravity);
     }
     if (next > top) next = damp(next, top, soft ? 2.3 : 1.25, dt);
@@ -59,7 +85,7 @@ export class Chassis {
     this.steer = damp(this.steer, -ax * limit, ax ? 6.8 : 10.5, dt);
     const request = next * Math.tan(this.steer) / wheelbase;
     const accel = (next - v) / dt;
-    const load = Math.min(0.92, Math.abs(accel) / (11.8 * grip));
+    const load = Math.min(0.92, Math.abs(accel) / (MAX_BRAKE * grip));
     const sideGrip = 10.2 * grip * Math.sqrt(1 - load * load);
     const gripRate = sideGrip / Math.max(speed, 1);
     const lock = hand ? smooth(3, 11, speed) : 0;
@@ -70,7 +96,12 @@ export class Chassis {
     const drift = -(corner * (0.025 + wet * 0.026 + lock * 0.23) + Math.sign(corner) * loss * 0.12);
     this.lateral = damp(this.lateral, clamp(drift, -speed * 0.27, speed * 0.27), 8.5 * grip, dt);
     this.slip = smooth(2, 8, speed) * clamp(lock + loss / 10 + Math.abs(this.lateral) * 0.12);
-    if (Math.abs(next) < 0.025) { this.yawRate = this.lateral = this.slip = 0; }
+    // 静止车辆被侧撞时也会横移和偏转，不能因纵向速度为零而抹去冲量。
+    if (Math.abs(next) < .025) {
+      if (Math.abs(this.yawRate) < .01) this.yawRate = 0;
+      if (Math.abs(this.lateral) < .02) this.lateral = 0;
+      this.slip = 0;
+    }
 
     // 带阻尼的车身侧倾和俯仰，轮胎的落点由地形单独决定。
     const roll = clamp(corner * 0.0068, -0.07, 0.07), pitch = clamp(-accel * 0.0042, -0.04, 0.055);
@@ -81,10 +112,10 @@ export class Chassis {
     return next;
   }
 
-  impact(speed: number, front: boolean) {
-    this.pitchRate += (front ? 1 : -1) * Math.min(0.9, speed * 0.055);
-    this.lateral *= 0.25;
-    this.yawRate *= 0.5;
+  /** 车厢按实际速度变化点头、侧倾。水平速度和偏航已由接触点的冲量计算。 */
+  impact(longitudinal: number, lateral: number) {
+    this.pitchRate = clamp(this.pitchRate+clamp(longitudinal*.055,-.95,.95),-1.45,1.45);
+    this.rollRate = clamp(this.rollRate+clamp(lateral*.06,-1.1,1.1),-1.45,1.45);
   }
 }
 

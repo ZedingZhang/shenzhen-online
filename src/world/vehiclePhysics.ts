@@ -1,0 +1,226 @@
+// 车身在路面上的平动、偏航和接触。高度及俯仰仍由轮胎下的道路决定。
+import { clamp } from '../util/math';
+import { boxContact, circleContact, Contact, type Box } from './collision';
+import { CAR_AXLES, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
+import type { StreetCar } from './parking';
+import type { City } from './city';
+import type { Solids } from './solids';
+
+interface Position { x:number; y:number; z:number }
+export interface Walker extends Position { vx:number; vz:number; r:number }
+const MASS: Record<CarType,number> = { sedan:1490, suv:1900, van:2120, taxi:1550, bus:11600, scooter:185 };
+
+export class VehicleBody implements Box {
+  x = 0; y = 0; z = 0; yaw = 0; ux = 0; uz = 1;
+  hl = 0; hw = 0; height = 0;
+  vx = 0; vz = 0; omega = 0;
+  invMass = 0; invInertia = 0;
+  impact = 0; yielding = false;
+  // 本次求解中不能继续压入的方向（墙、停车位、行人）。
+  supportX = 0; supportZ = 0;
+  get speed() { return this.vx*this.ux+this.vz*this.uz; }
+  get lateral() { return this.vx*this.uz-this.vz*this.ux; }
+  face(yaw: number) {
+    this.yaw = yaw;
+    this.ux = Math.sin(yaw); this.uz = Math.cos(yaw);
+  }
+  set(type: CarType, p: Position, yaw: number, speed: number, lateral = 0, omega = 0) {
+    this.x = p.x; this.y = p.y; this.z = p.z;
+    this.face(yaw);
+    [this.hl,this.hw,this.height] = CAR_SIZE[type];
+    this.invMass = 1/MASS[type];
+    this.invInertia = 3*this.invMass/(this.hl*this.hl+this.hw*this.hw);
+    this.vx = this.ux*speed+this.uz*lateral;
+    this.vz = this.uz*speed-this.ux*lateral;
+    this.omega = omega;
+    this.impact = 0; this.yielding = false;
+    this.supportX = this.supportZ = 0;
+    return this;
+  }
+}
+
+// 先消除几何重叠，再对仍在相向运动的接触点施加冲量。静物的逆质量和逆惯量为零。
+export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
+  const { nx,nz,x,z } = q;
+  const ax = x-a.x, az = z-a.z, bx = b ? x-b.x : 0, bz = b ? z-b.z : 0;
+  // 若轻车已经抵住障碍，下一轮应把位移分给后车，否则质量差会令轻车反复嵌入障碍。
+  const pinnedA = b && a.supportX*nx+a.supportZ*nz < -.9;
+  const pinnedB = b && b.supportX*nx+b.supportZ*nz > .9;
+  const ma = pinnedA ? 0 : a.invMass, mb = !b || pinnedB ? 0 : b.invMass;
+  const ia = pinnedA ? 0 : a.invInertia, ib = !b || pinnedB ? 0 : b.invInertia;
+  const mass = ma+mb;
+  if (!mass) return;
+  const correction = (q.depth+1e-5)/mass;
+  a.x += nx*correction*ma; a.z += nz*correction*ma;
+  if (b) { b.x -= nx*correction*mb; b.z -= nz*correction*mb; }
+  else { a.supportX = nx; a.supportZ = nz; }
+
+  const dx = a.vx+az*a.omega-(b ? b.vx+bz*b.omega : 0);
+  const dz = a.vz-ax*a.omega-(b ? b.vz-bx*b.omega : 0);
+  const closing = -(dx*nx+dz*nz);
+  if (closing <= 0) return;
+  const an = az*nx-ax*nz, bn = bz*nx-bx*nz;
+  const bounce = (ma && mb ? .12 : .055)*clamp((closing-2)/5);
+  const normal = (1+bounce)*closing/(mass+an*an*ia+bn*bn*ib);
+  // 沿接触面的摩擦只消耗相对滑动。上限随法向冲量变化，掠过墙面不会像踩死刹车。
+  const at = az*nz+ax*nx, bt = bz*nz+bx*nx;
+  const slip = dx*nz-dz*nx+normal*(an*at*ia+bn*bt*ib);
+  const limit = normal*(b ? .22 : .16);
+  const tangent = clamp(-slip/(mass+at*at*ia+bt*bt*ib),-limit,limit);
+  const jx = nx*normal+nz*tangent, jz = nz*normal-nx*tangent;
+  a.vx += jx*ma; a.vz += jz*ma;
+  a.omega = clamp(a.omega+(an*normal+at*tangent)*ia,-2.8,2.8);
+  a.impact = Math.max(a.impact,normal*ma);
+  if (b) {
+    b.vx -= jx*mb; b.vz -= jz*mb;
+    b.omega = clamp(b.omega-(bn*normal+bt*tangent)*ib,-2.8,2.8);
+    b.impact = Math.max(b.impact,normal*mb);
+  }
+}
+
+/** 路边车受到明显撞击才脱离静态车位。驻车制动仍在，轮胎滑动后停稳。 */
+class DisplacedCar extends VehicleBody {
+  constructor(readonly car: StreetCar) {
+    super();
+    this.set(parkedType(car.code),car,car.yaw,0);
+  }
+  brake(dt: number, city: City, wet: number) {
+    const v = Math.hypot(this.vx,this.vz);
+    const brake = (6.8-2.1*wet)*dt;
+    const drag = v > brake ? 1-brake/v : 0;
+    this.vx *= drag; this.vz *= drag;
+    this.omega = Math.sign(this.omega)*Math.max(0,Math.abs(this.omega)-brake*.62);
+    const x = this.x+this.vx*dt, z = this.z+this.vz*dt;
+    if ((city.wet(x,z) && !city.deckAt(x,z,this.y)) || Math.abs(city.heightAt(x,z,this.y)-this.y)>1.1) {
+      this.vx = this.vz = this.omega = 0;
+    }
+  }
+  park(city: City) {
+    const { x,y,z,yaw,car } = this;
+    const axles = parkedType(car.code)==='van' ? VAN_AXLES : CAR_AXLES;
+    const pose = wheelPlane(this.ux,this.uz,axles,(dx,dz) => {
+      const h = city.heightAt(x+dx,z+dz,y+.35);
+      return Math.abs(h-y)>1.1 ? y : h;
+    });
+    this.y = pose.y;
+    Object.assign(car,{ x,z,yaw,...pose });
+  }
+}
+
+// 侧贴直墙时让车心优先，避免车尾、车头等深时平白产生转动。
+const PROBES = [[0,0],[1,0],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1]] as const;
+
+/** 附近车辆一起推进，玩家和车流不会各自对同一次碰撞重复扣速。 */
+export class VehicleContacts {
+  readonly cars: VehicleBody[] = [];
+  readonly people: Walker[] = [];
+  private sliding: DisplacedCar[] = [];
+  private hit = new Contact();
+  private probe = {x:0,z:0};
+
+  clear(solids?: Solids) {
+    this.cars.length = this.people.length = this.sliding.length = 0;
+    solids?.parking.sliding.clear();
+  }
+
+  /** 同一帧只更新一次路边车的地面姿态、碰撞网格和绘制批次。 */
+  finish(city: City, solids?: Solids) {
+    if (!solids || !this.sliding.length) return;
+    const parking = solids.parking;
+    for (let i=this.sliding.length-1;i>=0;i--) {
+      const a = this.sliding[i];
+      a.park(city);
+      if (Math.hypot(a.vx,a.vz)<.05 && Math.abs(a.omega)<.02) {
+        parking.sliding.delete(a.car);
+        this.sliding.splice(i,1);
+      }
+    }
+    parking.version++;
+  }
+
+  private separatePerson(a: VehicleBody, p: Walker) {
+    const q = this.hit;
+    if (Math.abs(a.y-p.y) > 1.5 || !circleContact(a,p.x,p.z,p.r,q)) return false;
+    // 来不及刹停或被夹在墙角时，车身让出最后的空间。禁止把人挤进墙或拖在车底。
+    a.x += q.nx*(q.depth+.001); a.z += q.nz*(q.depth+.001);
+    const into = -(a.vx*q.nx+a.vz*q.nz);
+    if (into > 0) {
+      if (Math.abs(q.nx*a.ux+q.nz*a.uz) > .5) {
+        a.vx = a.vz = 0;
+      } else {
+        a.vx += into*q.nx; a.vz += into*q.nz;
+      }
+    }
+    if (a.omega*((q.z-a.z)*q.nx-(q.x-a.x)*q.nz) < 0) a.omega = 0;
+    a.supportX = q.nx; a.supportZ = q.nz;
+    a.yielding = true;
+    return true;
+  }
+
+  private walls(a: VehicleBody, city: City, corners: boolean) {
+    // 玩家车和被撞移的路边车再检查四个保险杠角，避免斜撞时车角伸进楼体。
+    const q = this.hit, p = this.probe;
+    q.depth = 0;
+    for (let i=0;i<(corners ? PROBES.length : 3);i++) {
+      const [forward,side] = PROBES[i], r = side ? .24 : a.hw;
+      const f = forward*(a.hl-r), l = side*(a.hw-r);
+      const x = a.x+f*a.ux+l*a.uz, z = a.z+f*a.uz-l*a.ux;
+      p.x = x; p.z = z;
+      if (!city.resolve(p,a.y,r,a.height)) continue;
+      const dx = p.x-x, dz = p.z-z, d = Math.hypot(dx,dz);
+      if (d < q.depth+1e-7) continue;
+      q.depth = d; q.nx = dx/d; q.nz = dz/d;
+      q.x = x-r*q.nx; q.z = z-r*q.nz;
+    }
+    if (!q.depth) return false;
+    collide(a,q);
+    return true;
+  }
+
+  step(dt: number, city: City, solids?: Solids, player?: VehicleBody, wet = 0) {
+    const cars = this.cars, count = cars.length;
+    for (const a of this.sliding) {
+      a.brake(dt,city,wet);
+      cars.push(a);
+    }
+    for (const a of cars) {
+      a.supportX = a.supportZ = 0;
+      a.x += a.vx*dt; a.z += a.vz*dt;
+      if (a.omega) a.face(a.yaw+a.omega*dt);
+    }
+    if (player) cars.push(player);
+    // 同时碰到多辆车、墙和行人时迭代收敛。无接触时一轮就结束。
+    for (let pass=0;pass<4;pass++) {
+      let overlap = false;
+      for (let i=0;i<cars.length;i++) {
+        const a = cars[i];
+        for (let j=0;j<i;j++) {
+          const b = cars[j], range = a.hl+b.hl+.8;
+          if (Math.abs(a.x-b.x)>range || Math.abs(a.z-b.z)>range || Math.abs(a.y-b.y)>2) continue;
+          if (boxContact(a,b,this.hit)) { collide(a,this.hit,b); overlap = true; }
+        }
+      }
+      // 每轮最后执行静物与行人约束，后处理的重车也不会把前车推到行人身上。
+      for (const a of cars) {
+        if (this.walls(a,city,a===player || a instanceof DisplacedCar)) overlap = true;
+        const q = this.hit, obstacle = solids?.vehicleContact(a,q);
+        if (solids && obstacle) {
+          const into = -(a.vx*q.nx+a.vz*q.nz+a.omega*((q.z-a.z)*q.nx-(q.x-a.x)*q.nz));
+          if (obstacle.car && into > 2.5 && (a===player || a instanceof DisplacedCar)) {
+            const b = new DisplacedCar(solids.parking.displace(obstacle.car));
+            this.sliding.push(b);
+            cars.push(b);
+            collide(a,q,b);
+          } else collide(a,q);
+          overlap = true;
+        }
+        for (const p of this.people) {
+          if (Math.abs(p.x-a.x) > a.hl+1 || Math.abs(p.z-a.z) > a.hl+1) continue;
+          if (this.separatePerson(a,p)) overlap = true;
+        }
+      }
+      if (!overlap) break;
+    }
+    cars.length = count;
+  }
+}

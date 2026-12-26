@@ -2167,3 +2167,312 @@ test('南头文化街驾驶位车辆压到路沿时，四轮独立贴地，停�
     r.dispose();
   }
 });
+
+test('礼让横穿者，持续按油门只制动一次，雨天提早刹车，退出危险方向后恢复控制', () => {
+  function brake(wet) {
+    const p = actor(true,wet), gas = controls(0,1), start = 29, notices = [];
+    p.speed = 20;
+    p.contacts.people.push({x:0,y:0,z:start,vx:0,vz:0,r:.36});
+    p.onYield = () => notices.push(p.pos.z);
+    let changes = 0, braking = false;
+    for (let i=0;i<480;i++) {
+      const v = p.speed;
+      p.update(1/120,gas,0);
+      if (braking !== p.chassis.braking) { changes++; braking = !braking; }
+      assert.ok(v-p.speed <= (wet ? 8.26 : 11.8)/120+1e-6);
+      assert.ok(p.pos.z+2.38+.36 < start);
+    }
+    assert.equal(changes,1);
+    assert.equal(notices.length,1);
+    assert.equal(p.speed,0);
+    p.update(.05,controls(0,-1),0);
+    assert.ok(p.speed < 0);
+    return notices[0];
+  }
+  assert.ok(brake(1) < brake(0));
+});
+
+test('正向和倒车都挡住行人，不挤动受困者，不拖行，桥下及车侧行人不误刹', async () => {
+  const { CAR_SIZE } = await load('world/vehicleSize');
+  for (const [type,yaw,speed,fps] of [['sedan',.7,33,20],['suv',-1.8,28,60],['van',2.9,-6,144]]) {
+    const p = actor(), [hl,hw] = CAR_SIZE[type];
+    const s = Math.sin(yaw), c = Math.cos(yaw), dir = Math.sign(speed);
+    const where = (f,l,y=0) => ({x:s*f+c*l,z:c*f-s*l,y,r:.36,vx:0,vz:0});
+    const start = dir*(hl+.6), person = where(start,.42);
+    p.ride.type = type;
+    p.yaw = yaw; p.speed = speed;
+    p.contacts.people.push(person);
+    for (let i=0;i<fps;i++) {
+      p.update(1/fps,controls(0,dir),yaw);
+      assert.ok((person.x-p.pos.x)*dir*s+(person.z-p.pos.z)*dir*c >= hl+.36-1e-6);
+    }
+    assert.deepEqual(person,where(start,.42));
+    near(p.speed,0,1e-8);
+    p.contacts.people.splice(0,1,where(start,hw+.65),where(start,0,-5),where(-start,0));
+    for (let i=0;i<fps;i++) p.update(1/fps,controls(0,dir),yaw);
+    assert.ok(p.speed*dir>2);
+  }
+});
+
+test('车辆接触只消除相向速度，追尾传递动量，重车受推较小，偏心侧撞产生旋转', async () => {
+  const { VehicleBody,collide } = await load('world/vehiclePhysics');
+  const { Contact,boxContact } = await load('world/collision');
+  const car = (type,x,z,v,yaw=0) => new VehicleBody().set(type,{x,z,y:0},yaw,v);
+  const energy = a => (a.vx**2+a.vz**2)/a.invMass+a.omega**2/a.invInertia;
+  const resolve = (a,b) => {
+    const q = new Contact();
+    assert.ok(boxContact(a,b,q));
+    const before = energy(a)+energy(b);
+    const momentum = k => a[k]/a.invMass+b[k]/b.invMass;
+    const x = momentum('vx'), z = momentum('vz');
+    collide(a,q,b);
+    assert.ok(!boxContact(a,b));
+    near(momentum('vx'),x,1e-6); near(momentum('vz'),z,1e-6);
+    assert.ok(energy(a)+energy(b) <= before+1e-6);
+  };
+  const light = car('sedan',0,4.7,5), a = car('sedan',0,0,22);
+  resolve(a,light);
+  assert.ok(light.speed>12 && light.speed>a.speed && a.speed>10);
+  near(a.omega,0,1e-7); near(light.omega,0,1e-7);
+  const bus = car('bus',0,7.6,5), b = car('sedan',0,0,22);
+  resolve(b,bus);
+  assert.ok(bus.speed>5 && bus.speed<light.speed && b.speed<a.speed);
+  const still = car('suv',0,0,0), side = car('sedan',-3.28,1.5,15,Math.PI/2);
+  resolve(still,side);
+  assert.ok(still.lateral>1 && still.omega>.1 && side.speed<15);
+  for (const v of [12,15]) {
+    const behind = car('sedan',0,0,12), ahead = car('sedan',0,4.75,v);
+    resolve(behind,ahead);
+    near(behind.impact,0,1e-6); near(behind.speed,12,1e-6); near(ahead.speed,v,1e-6);
+  }
+});
+
+test('正撞停放车辆会回弹，擦过车侧能前进，被侧撞仍在滑动时不能下车', async () => {
+  const { VehicleBody } = await load('world/vehiclePhysics');
+  const { boxContact } = await load('world/collision');
+  const p = actor(), hits = [];
+  p.onCrash = v => hits.push(v);
+  const release = p.w.solids.park({x:0,z:6,y:0},0,2.38,.93,1.5);
+  p.speed = 28;
+  for (let i=0;i<10;i++) p.update(.05,controls(),0);
+  assert.equal(hits.length,1);
+  assert.ok(p.pos.z<=1.24 && p.speed<0 && p.speed>-2);
+  near(p.yaw,0,1e-6);
+  release();
+  p.place(0,0,0,0);
+  const other = new VehicleBody().set('suv',{x:-3.38,z:0,y:0},Math.PI/2,16);
+  p.contacts.cars.push(other);
+  p.update(.025,controls(),0);
+  assert.ok(!boxContact(p.body,other));
+  assert.ok(p.chassis.lateral>3 && !p.canDismount);
+  assert.equal(hits.length,2);
+  assert.ok(p.pos.x>0);
+  p.contacts.cars.length = 0;
+  p.place(0,0,.03,0);
+  p.w.solids.park({x:2.1,y:0,z:6},0,5,.96,1.2);
+  p.speed = 22;
+  for (let i=0;i<10;i++) p.update(.05,controls(),0);
+  assert.ok(p.speed>17 && p.pos.z>9);
+  assert.equal(hits.length,2);
+});
+
+test('路人横穿时先避车再回到步道，20–144 Hz 都不进入车身，路空后能继续起步', async () => {
+  const { Traffic } = await load('world/traffic');
+  for (const fps of [20,60,144]) {
+    const p = actor(), city = p.w.city;
+    const road = {id:0,kind:16,w:3,p:[-40,8,40,8],n:[0,0,1,1]};
+    Object.assign(city,{roads:[road],nodeCount:2,roadsIn:()=>[0],wet:()=>false,surface:()=>Surf.Walk});
+    const { crowd,nav } = await streetCrowd(city,p.w.solids);
+    const traffic = new Traffic(city,nav,0,p.w.solids), cam = new PerspectiveCamera();
+    p.traffic = traffic;
+    p.contacts = traffic.contacts;
+    const walker = crowd.list[0], dt = 1/fps;
+    Object.assign(walker,{on:true,e:nav.edges[0],t:39.4,x:-.6,z:8,dir:1,lat:0,pace:1.4,v:1.4,yaw:Math.PI/2});
+    const people = () => crowd.update(dt,p.pos.x,0,p.pos.z,cam,traffic,{r:.4,v:p.speed,body:p.body});
+    let blocks = people(), fastest = 0, min = Infinity;
+    p.speed = 17;
+    for (let i=0;i<3*fps;i++) {
+      traffic.plan(dt,i*dt,p.pos.x,p.pos.z,cam,blocks);
+      p.update(dt,controls(0,1),0);
+      traffic.finish(cam);
+      blocks = people();
+      assert.equal(blocks.length,1);
+      assert.equal(pushBox({...walker},.35,p.pos.x,p.pos.z,0,1,2.38,.93),false);
+      fastest = Math.max(fastest,walker.v);
+      min = Math.min(min,p.speed);
+    }
+    assert.ok(fastest>2 && walker.x>3.5 && walker.on);
+    assert.ok(min<1 && p.pos.z>12 && p.speed>5);
+  }
+});
+
+test('行人避让停在步道上的车，车门旁有人时改从另一面下车', async () => {
+  const p = actor(), city = p.w.city;
+  const road = {id:0,kind:16,w:5,p:[0,-50,0,50],n:[0,0,1,1]};
+  Object.assign(city,{roads:[road],nodeCount:2,roadsIn:()=>[0],wet:()=>false,surface:()=>Surf.Walk});
+  const {crowd,nav} = await streetCrowd(city,p.w.solids);
+  const cam = new PerspectiveCamera(), walker = crowd.list[0];
+  Object.assign(walker,{on:true,e:nav.edges[0],t:43,z:-7,dir:1,lat:0,pace:1.5,v:1.5,yaw:0});
+  p.update(1/60,controls(),0);
+  for(let i=0;i<330;i++){
+    crowd.update(1/30,0,0,0,cam,{cars:[]},{r:.4,v:0,body:p.body});
+    assert.equal(pushBox({...walker},.35,0,0,0,1,2.38,.93),false);
+  }
+  assert.ok(walker.on && walker.z>5);
+  p.contacts.people.push({x:1.66,z:.08,y:0,r:.36,vx:0,vz:0});
+  p.ride.park = ()=>{};
+  assert.ok(p.dismount());
+  assert.ok(p.pos.x < -1);
+});
+
+test('与车流追尾时在同一时间步传递动量，迎面撞击后分离，不反复结算，跨层车辆互不干扰', async () => {
+  const { Traffic } = await load('world/traffic'), { Nav } = await load('world/nav');
+  const { boxContact } = await load('world/collision');
+  for (const [direction,y] of [[1,0],[-1,0],[1,6]]) {
+    const p = actor(), city = p.w.city;
+    const r = {id:0,kind:6,w:8,len:200,p:[0,-100,0,100],n:[0,0,1,1],lanes:2,oneway:true};
+    Object.assign(city,{roads:[r],nodeCount:2,roadsIn:()=>[0],wet:()=>false,ground:()=>y});
+    const nav = new Nav(city), cam = new PerspectiveCamera();
+    const traffic = new Traffic(city,nav,1,p.w.solids);
+    p.traffic = traffic;
+    p.contacts = traffic.contacts;
+    const c = traffic.cars[0];
+    Object.assign(c,{type:'sedan',on:true,dir:direction,e:nav.edges[0],x:0,y,z:5,
+      yaw:direction===1 ? 0 : Math.PI,off:0,v:direction===1 ? 4 : 18,s:105,hs:105});
+    const hits = [];
+    p.speed = 18;
+    p.onCrash = v => hits.push(v);
+    const dt = 1/20;
+    for (let i=0;i<10;i++) {
+      traffic.plan(dt,i*dt,0,p.pos.z,cam,[]);
+      p.update(dt,controls(),0);
+      traffic.finish(cam);
+      if (!y) assert.equal(boxContact(p.body,c.body),false);
+    }
+    if (y) assert.ok(p.speed>16 && hits.length===0);
+    else {
+      assert.equal(hits.length,1);
+      if (direction===1) assert.ok(c.v>7 && p.speed>6 && p.speed<12);
+      else assert.ok(p.speed<0 && c.z-p.pos.z>4.76);
+    }
+  }
+});
+
+test('多车夹挤时轻型电动车不能被推进行人身体，也不能同后车持续重叠', async () => {
+  const { VehicleBody } = await load('world/vehiclePhysics');
+  const { boxContact,Contact } = await load('world/collision');
+  const p = actor(), q = new Contact();
+  p.speed = 24;
+  const front = new VehicleBody().set('scooter',{x:0,z:4.3,y:0},0,0);
+  const rear = new VehicleBody().set('sedan',{x:0,z:-7,y:0},0,22);
+  const person = {x:0,y:0,z:front.z+front.hl+.5+.36,r:.36,vx:0,vz:0};
+  p.contacts.cars.push(rear,front);
+  p.contacts.people.push(person);
+  for (let i=0;i<240;i++) {
+    p.update(1/120,controls(0,1),0);
+    assert.ok(front.z+front.hl<=person.z-person.r+1e-6);
+    for (const b of [front,rear]) if (boxContact(p.body,b,q)) assert.ok(q.depth<.01);
+  }
+  assert.ok(p.groundSpeed < .1 && front.z>4.6);
+});
+
+test('步行主角被来车碰到后，车流同步不会把刚刚减掉的速度加回去', async () => {
+  const { Traffic } = await load('world/traffic'), { Nav } = await load('world/nav');
+  const p = actor(false), city = p.w.city;
+  const r = {id:0,kind:6,w:8,len:200,p:[0,-100,0,100],n:[0,0,1,1],lanes:2,oneway:true};
+  Object.assign(city,{roads:[r],nodeCount:2,roadsIn:()=>[0],wet:()=>false});
+  const nav = new Nav(city), cam = new PerspectiveCamera(), hits = [];
+  const traffic = new Traffic(city,nav,1,p.w.solids);
+  p.traffic = traffic;
+  p.contacts = traffic.contacts;
+  p.onCrash = (v,car) => hits.push({v,car});
+  const c = traffic.cars[0];
+  Object.assign(c,{type:'sedan',on:true,e:nav.edges[0],z:-2.8,v:12,s:97,hs:97});
+  traffic.plan(.05,0,0,0,cam,[]);
+  p.update(.05,controls(),0);
+  traffic.finish(cam);
+  assert.ok(hits.length===1 && hits[0].v>11 && !hits[0].car);
+  assert.ok(c.v>0 && c.v<3 && p.pos.z>0);
+  assert.ok(p.pos.z-c.z>=2.67);
+});
+
+test('整面车侧平行撞墙时不凭空旋转，斜撞墙角会带动车身偏转', async () => {
+  const { VehicleBody,VehicleContacts } = await load('world/vehiclePhysics');
+  const city = flatCity(), contacts = new VehicleContacts();
+  city.resolve = (p,_y,r) => {
+    if (p.x+r<=1) return false;
+    p.x = 1-r;
+    return true;
+  };
+  const a = new VehicleBody().set('sedan',{x:.08,y:0,z:0},0,0,4);
+  contacts.step(1/120,city,undefined,a);
+  near(a.omega,0,1e-6);
+  assert.ok(a.vz===0 && a.vx<=0 && a.x+.93<=1);
+  a.set('sedan',{x:0,y:0,z:0},.05,22);
+  contacts.step(1/120,city,undefined,a);
+  assert.ok(a.omega<0 && a.speed>19 && a.x<0);
+});
+
+test('路边车被撞后滑移停稳，旧车位释放、模型和碰撞一致，存档不会把受撞车当成玩家的车', () => {
+  for (const current of [false,true]) {
+    const {p,solids,parked,counts,add} = testParking(actor());
+    const parking = parked.parking;
+    if (current) parking.select(solids.streetCarNear({x:10,y:0,z:0},1).car);
+    const before = counts(), hits = [];
+    p.place(0,-8,0,0);
+    p.speed = 18;
+    p.onCrash = v => hits.push(v);
+    const coast = controls(), stop = controls(0,0,'Space');
+    let moved = false;
+    for (let i=0;i<120;i++) {
+      p.update(1/30,i>8 ? stop : coast,0);
+      p.contacts.finish(p.w.city,solids);
+      const car = [...parking.parked][0];
+      if (!car) continue;
+      assert.ok(car.z-p.pos.z>=4.759);
+      if (parking.sliding.has(car)) {
+        moved = true;
+        assert.equal(solids.streetCarNear(car,.4),null);
+      }
+    }
+    assert.ok(moved && hits.length===1 && hits[0]>8 && hits[0]<12);
+    assert.equal(parking.sliding.size,0);
+    assert.deepEqual(counts(),before);
+    const car = [...parking.parked][0];
+    assert.ok(car.z>4);
+    const snapshot = JSON.parse(JSON.stringify(parking.snapshot()));
+    parking.restore(snapshot);
+    solids.remove(10); parked.remove(10); add();
+    assert.equal(parking.current?.code,current ? 924 : undefined);
+    assert.equal(solids.push({x:0,z:0},0,.32),false);
+    assert.equal(solids.push({x:0,z:car.z},0,.32),true);
+    assert.deepEqual(counts(),before);
+    const found = solids.streetCarNear({x:1.4,z:car.z,y:0},1);
+    assert.equal(found.car.slot,car.slot);
+    parking.select(found.car);
+    parking.restore(JSON.parse(JSON.stringify(parking.snapshot())));
+    assert.equal(parking.current.slot,car.slot);
+    assert.equal(solids.push({x:0,z:car.z},0,.32),false);
+  }
+});
+
+test('上下长坡能识别同一坡面的行人，下坡更早制动，停车前没有突然归零的速度跳变', () => {
+  const brake = grade => {
+    const p = actor(true,.5), gas = controls(0,1);
+    p.w.city.ground = p.w.city.heightAt = (_x,z) => grade*z;
+    p.speed = 22;
+    p.ride.pitch = -Math.atan(grade);
+    p.contacts.people.push({x:0,y:46*grade,z:46,vx:0,vz:0,r:.36});
+    let start;
+    for (let i=0;i<100;i++) {
+      const prev = p.speed;
+      p.update(1/20,gas,0);
+      if (p.chassis.braking) start ??= p.pos.z;
+      assert.ok(prev-p.speed < .61);
+    }
+    assert.ok(p.speed===0 && p.pos.z>41 && p.pos.z<43);
+    return start;
+  };
+  const down = brake(-.15), flat = brake(0), up = brake(.15);
+  assert.ok(down<flat && flat<up);
+});

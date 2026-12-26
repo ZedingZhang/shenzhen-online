@@ -119,7 +119,7 @@ export class Jobs {
   /** 走到取送点时可以做的事 */
   act(): { text: string; run: () => Promise<void> } | null {
     const a = this.active; if (!a) return null; const g = this.g, p = g.player, x = a.stage ? a.o.bx : a.o.ax, z = a.stage ? a.o.bz : a.o.az, d = Math.hypot(p.pos.x - x, p.pos.z - z); if (a.kind === 'food') { if (d > 7 || Math.abs(p.speed) > 6) return null; return a.stage ? { text: '送达', run: () => this.done() } : { text: `取餐  ${a.o.from}`, run: async () => { await g.ui.fade('“您的餐齐了，慢走”', () => { g.pass(3); }, 300); a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.good(); } }; }
-    if (!p.driving || p.ride !== g.car || d > 11 || Math.abs(p.speed) > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { a.rider.dispose(); a.rider = null; } a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
+    if (!p.driving || p.ride !== g.car || d > 11 || p.groundSpeed > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { a.rider.dispose(); a.rider = null; } a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
   }
   private async done() {
     const g = this.g, a = this.active!, s = g.s, late = a.left < 0; this.active = null; g.ui.job(null);

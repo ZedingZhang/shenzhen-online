@@ -8,9 +8,10 @@ import { footGround } from '../actors/walk';
 import { CLIP, CrowdMesh } from '../actors/crowdmesh';
 import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
 import { FootPath } from './footPath';
-import { Solids } from './solids';
+import { pushBox, Solids } from './solids';
+import type { VehicleBody } from './vehiclePhysics';
 
-interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; path: [number,number][] }
+interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; dodge: number; path: [number,number][] }
 const LOOKS = 14, CAPS = 260, UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a];
 export interface PedModel {
   near: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; height: number;
@@ -41,7 +42,7 @@ export class Peds {
     this.geos = people.map(p => p.near);
     this.hs = people.map(p => p.height);
     this.mesh = new CrowdMesh(mid, far, mid.map(() => Math.ceil(CAPS / LOOKS) + 6), CAPS, this.geos[0]); this.group.add(this.mesh.group); for (let i = 0; i < rigs; i++) { const h = new Human(this.geos[i % LOOKS], 1); h.group.visible = false; this.group.add(h.group); this.rigs.push({ h, p: null }); }
-    for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0, scan: 0, path: [] }); }
+    for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0, scan: 0, dodge: 0, path: [] }); }
   }
   private rigCount = 0;
   setMax(n: number, rigs = this.rigs.length) {
@@ -62,6 +63,7 @@ export class Peds {
     const p = this.list.slice(0, this.n).find((k) => !k.on); if (!p || !this.cand.length) return; const e = this.cand[Math.floor(Math.random() * this.cand.length)]; p.side = Math.random() < 0.5 ? 1 : -1; p.lat = Math.random() * 2 - 1; const dir = Math.random() < 0.5 ? 1 : -1, t = e.s0 + Math.random() * e.len, off = this.offset(p, e.r) * (e.r.kind < CAR_KINDS ? dir : 1), q = this.nav.pose(e.r, t, dir, off, this.q), d = Math.hypot(q.x - px, q.z - pz); if (d > 130 || d < (near ? 7 : 28)) return;
     const y = Number.isNaN(q.y) ? this.city.heightAt(q.x, q.z, this.city.ground(q.x, q.z) + 0.3) : q.y; this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 75 && this.fr.intersectsSphere(this.sp)) return; const s = this.city.surface(q.x, q.z); if (s === Surf.Water || s === Surf.Sea || (s === Surf.Road && e.r.kind < CAR_KINDS && e.r.kind !== K.living) || this.blocked(q.x,q.z,y,.34)) return;
     p.path.length = 0;
+    p.dodge = 0;
     p.scan = 0;
     if (e.r.kind < CAR_KINDS) p.side *= dir; Object.assign(p, { on: true, e, dir, t, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), v: 1, wait: 0 });
   }
@@ -130,8 +132,7 @@ export class Peds {
     for (const step of [2,4,7,10,14,18]) {
       const t = clamp(p.t+dir*step,e.s0,e.s1);
       const q = this.nav.pose(e.r,t,dir,off,this.q);
-      if (Math.hypot(q.x-p.x,q.z-p.z) < 1 || C.wet(q.x,q.z) ||
-          (sidewalk && C.surface(q.x,q.z) === Surf.Road) || this.blocked(q.x,q.z,C.ground(q.x,q.z),.43)) {
+      if (Math.hypot(q.x-p.x,q.z-p.z) < 1 || !this.paths.open(q.x,q.z,.43,sidewalk)) {
         if (t === e.s0 || t === e.s1) {
           this.turn(p);
           return;
@@ -148,7 +149,30 @@ export class Peds {
     this.backtrack(p);
   }
 
-  private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number) {
+  /** 前后保险杠接近时横向让出通道。选择能落脚的一侧，车停下来后仍完成这次避让。 */
+  private dodge(p: Ped, a: VehicleBody, dt: number, ax: number, az: number) {
+    if (p.d > 16 || Math.abs(p.y-a.y)>1.5) { p.dodge = 0; return 0; }
+    const x = p.x-a.x, z = p.z-a.z;
+    const f = x*a.ux+z*a.uz, l = x*a.uz-z*a.ux;
+    const gap = Math.abs(f)-a.hl;
+    if (Math.abs(l) > a.hw+.75 || gap < -.25) { p.dodge = 0; return 0; }
+    if (!p.dodge && Math.abs(l) < a.hw+.48 &&
+        ((f*a.speed>0 && gap < .7+Math.abs(a.speed)*.58) || (a.yielding && gap < 1.55))) {
+      const side = (Math.abs(l)>.65 ? l : ax*a.uz-az*a.ux || l) >= 0 ? 1 : -1;
+      for (const sign of [side,-side]) {
+        const d = sign*.63, u = p.x+d*a.uz, v = p.z-d*a.ux;
+        const y = this.city.heightAt(u,v,p.y);
+        if (Math.abs(y-p.y)>.46 || (this.city.wet(u,v) && !this.city.deckAt(u,v,y)) || this.blocked(u,v,y,.34)) continue;
+        p.dodge = sign*1.05;
+        break;
+      }
+    }
+    const side = Math.sign(p.dodge);
+    p.dodge = side*Math.max(0,Math.abs(p.dodge)-dt);
+    return side;
+  }
+
+  private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number, traffic: Traffic, car?: VehicleBody) {
     let q = this.target(p);
     const C = this.city;
     p.scan -= dt;
@@ -170,7 +194,11 @@ export class Peds {
     let pace = p.pace * (this.rain ? 1.35 : 1);
     let ax = dx/(D||1), az = dz/(D||1);
     const mx = px-p.x, mz = pz-p.z, md = p.d;
-    if (md < radius+1.3 && Math.abs(p.y-py) < 2 && mx*ax + mz*az > 0) {
+    const dodge = car ? this.dodge(p,car,dt,ax,az) : (p.dodge = 0);
+    if (car && dodge) {
+      ax = car.uz*dodge; az = -car.ux*dodge;
+      pace = 2.9;
+    } else if (!car && md < radius+1.3 && Math.abs(p.y-py) < 2 && mx*ax + mz*az > 0) {
       const side = mx*az - mz*ax > 0 ? -1 : 1;
       ax += az * side * .9;
       az -= dx/(D||1) * side * .9;
@@ -183,21 +211,30 @@ export class Peds {
     const o = this.probe;
     o.x = p.x + ux*step;
     o.z = p.z + uz*step;
-    if (md < radius+.35 && Math.abs(p.y-py) < 1.5) {
+    if (!car && md < radius+.35 && Math.abs(p.y-py) < 1.5) {
       const push = Math.min(radius+.35-md,1.2*dt)/(md||1);
       o.x -= mx*push; o.z -= mz*push;
     }
     // 先求解碰撞，再按实际位移驱动脚步和车流避让，近景骨骼与远景实例使用同一速度。
     C.resolve(o,p.y,.3);
     if (this.solids.push(o,p.y,.3)) C.resolve(o,p.y,.3);
+    // 车在本帧已走完，行人这一步也不得踏进车身。贴墙时退回上个合法落脚点。
+    const carHit = car && md < 5 && Math.abs(p.y-car.y)<1.5 &&
+      pushBox(o,.36,car.x,car.z,car.ux,car.uz,car.hl,car.hw);
+    const other = md < 40 && traffic.cars.length && traffic.push(o,p.y,.36);
+    if ((carHit || other) && (C.resolve(o,p.y,.3) || this.solids.push(o,p.y,.3) ||
+        (other && car && Math.abs(p.y-car.y)<1.5 && pushBox(o,.35,car.x,car.z,car.ux,car.uz,car.hl,car.hw)))) {
+      o.x = p.x; o.z = p.z;
+    }
     const moved = Math.hypot(o.x-p.x,o.z-p.z);
     const progress = D-Math.hypot(q.x-o.x,q.z-o.z);
-    p.wait = progress < dt*.14 ? p.wait+dt : 0;
+    p.wait = !dodge && progress < dt*.14 ? p.wait+dt : 0;
     p.v = dt > 0 ? Math.min(moved/dt,pace) : 0;
     p.x = o.x; p.z = o.z;
   }
 
-  update(dt: number, px: number, py: number, pz: number, cam: THREE.Camera, traffic: Traffic, me: { r: number; v: number }): Block[] {
+  update(dt: number, px: number, py: number, pz: number, cam: THREE.Camera, traffic: Traffic, me: { r: number; v: number; body?: VehicleBody }): Block[] {
+    this.paths.blockingCar = Math.abs(me.v)<.6 ? me.body : undefined;
     this.searches = 2;
     this.candT -= dt;
     if (this.candT <= 0) {
@@ -228,13 +265,13 @@ export class Peds {
       p.d = Math.hypot(p.x-px,p.z-pz);
       if (p.d > 150) { this.off(p); continue; }
       const x = p.x, z = p.z;
-      this.move(p,dt,px,py,pz,me.r);
+      this.move(p,dt,px,py,pz,me.r,traffic,me.body);
       if (!p.on) continue;
       const ground = this.city.heightAt(p.x,p.z,p.y);
       p.y = Math.abs(ground-p.y) > 1.6 ? ground : damp(p.y,ground,14,dt);
       const phaseStep = (p.v / (strideOf(p.v)*p.s)) * Math.PI * 2 * dt;
       p.phase += phaseStep;
-      if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: 0.35, vx: dt ? (p.x-x)/dt : 0, vz: dt ? (p.z-z)/dt : 0 });
+      if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: .36, walker:true, vx: dt ? (p.x-x)/dt : 0, vz: dt ? (p.z-z)/dt : 0 });
       if (p.d > 47) {
         this.sp.center.set(p.x, p.y+1, p.z);
         if (!this.fr.intersectsSphere(this.sp)) continue;
@@ -243,19 +280,21 @@ export class Peds {
       const base = p.rig < 0 ? ground : p.y;
       const floor = footGround(this.city,p,p.yaw,p.s,ground);
       if (p.rig < 0) {
-        const clip = umbrella ? CLIP.umbrella : p.phone ? CLIP.phone : CLIP.walk;
+        const clip = umbrella ? CLIP.umbrella : p.phone && !p.dodge ? CLIP.phone : CLIP.walk;
         // 合批人物只传入纵横坡度，鞋底和阴影共用同一个变换。
         const across = floor(.5,0)-floor(-.5,0), along = floor(0,.5)-floor(0,-.5);
         M.person(p.k,p.d > 45,p.x,base,p.z,p.yaw,p.s,clip,p.phase,across,along);
       } else {
         const h = this.rigs[p.rig].h;
-        h.action = p.phone && !umbrella ? 'phone' : 'move';
+        h.bracing = !!p.dodge;
+        h.action = p.phone && !umbrella && !h.bracing ? 'phone' : 'move';
         h.hold = umbrella ? 1 : 0;
         h.group.position.set(p.x,base,p.z);
         h.group.rotation.y = p.yaw;
         h.phase = p.phase-phaseStep;
         const f = Math.atan2(px-p.x,pz-p.z)-p.yaw, a = Math.atan2(Math.sin(f),Math.cos(f));
-        h.lookYaw = damp(h.lookYaw,p.d < 3.5 && Math.abs(a) < 1.2 ? a*.7 : 0,5,dt);
+        const glance = h.bracing ? clamp(a*.55,-.85,.85) : p.d < 3.5 && Math.abs(a) < 1.2 ? a*.7 : 0;
+        h.lookYaw = damp(h.lookYaw,glance,h.bracing ? 10 : 5,dt);
         h.update(dt,p.v,floor);
       }
       if (umbrella) M.addUmbrella(p.x,base,p.z,p.yaw,p.s,p.umb);

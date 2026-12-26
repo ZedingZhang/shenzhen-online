@@ -239,7 +239,7 @@ export class CarMesh {
     this.lamp.set(1, state.braking || brake ? 1 : 0, speed < -.1 ? 1 : 0);
     if (this.scooter) { this.scooter.spin(distance,steering); return; }
     this.body.rotation.set(state.pitch, 0, state.roll);
-    this.instruments?.update(speed,state.pitch);
+    this.instruments?.update((speed < 0 ? -1 : 1)*Math.hypot(speed,state.lateral),state.pitch);
     this.rotation = (this.rotation + distance / TYRE_RADIUS) % (2 * Math.PI);
     this.spin(state.steer,city);
   }
@@ -387,11 +387,12 @@ export class ParkedCars {
     for (const { x,y,z,yaw,code,pitch,bank } of this.parking.parked) {
       if ((x-cam.x)**2 + (z-cam.z)**2 <= 350**2) this.addCar(x,y,z,yaw,code,pitch,bank);
     }
+    const changed = this.parking.changed;
     for (const { data, ox, oz } of this.tiles.values()) {
       for (let i = 0; i < data.length; i += PARKED_STRIDE) {
         const x = data[i] + ox, z = data[i + 2] + oz;
         if ((x - cam.x) ** 2 + (z - cam.z) ** 2 > 350 ** 2) continue;
-        if (this.parking.current && this.parking.vacant(slotAt(x,z))) continue;
+        if (changed && this.parking.vacant(slotAt(x,z))) continue;
         this.addCar(x,data[i+1],z,data[i+3],data[i+4],data[i+5],data[i+6]);
       }
     }

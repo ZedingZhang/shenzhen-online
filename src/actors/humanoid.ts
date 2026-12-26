@@ -38,6 +38,7 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
 export { strideOf };
 export class Human {
   group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1; private tx = 0; private tz = 0;
+  bracing = false;
   private stepWeight?: number;
   private grade = 0;
   // 左脚在 1/4 周期着地，右脚在 3/4 周期着地。
@@ -88,6 +89,11 @@ export class Human {
         S(B.legL,-.75*q); S(B.shinL,q); S(B.footL,-.35*q-.12*run);
         S(B.legR,.15*q); S(B.shinR,.75*q); S(B.footR,-.28*q);
         S(B.armL,-.5*q,0,.7*q); S(B.armR,-.5*q,0,-.7*q);
+      }
+      // 行人侧身避车时稍微收臂护住身体，步态和坡面贴脚仍由原来的动画驱动。
+      if (this.bracing) {
+        S(B.armL,-.58+.12*s,0,.24); S(B.foreL,-1.35,0,.16);
+        S(B.armR,-.58-.12*s,0,-.24); S(B.foreR,-1.35,0,-.16);
       }
       if (this.action === 'phone') { S(B.armR, -0.75, 0, 0.12); S(B.foreR, -1.45); S(B.handR, -0.2, 0.4); S(B.head, 0.42, -0.08); }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }

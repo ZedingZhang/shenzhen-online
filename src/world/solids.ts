@@ -3,7 +3,8 @@ import { CAR_SIZE, PARKED_STRIDE, parkedType } from './vehicleSize';
 import { carReach, slotAt, StreetParking, type StreetCar } from './parking';
 import { Cells, type City } from './city';
 import type { TileOut } from './tilegen';
-import { clamp } from '../util/math';
+import { boxContact, circleContact, Contact, pushBox, type Box } from './collision';
+export { pushBox } from './collision';
 
 interface Point { x: number; z: number }
 interface Entrance extends Point { y: number; yaw: number }
@@ -18,13 +19,7 @@ interface Solid extends Point {
 function overlapsCar(a: Solid, b: Solid) {
   if (a.y > b.y+b.height || a.y+a.height < b.y) return false;
   if (!b.hl) return pushBox({x:b.x,z:b.z},b.hw,a.x,a.z,a.ux,a.uz,a.hl,a.hw);
-  // 分离轴检测。两个矩形的长、短轴中有一条投影不相交就能停下。
-  const dx = a.x-b.x, dz = a.z-b.z;
-  const c = Math.abs(a.ux*b.ux+a.uz*b.uz), s = Math.abs(a.ux*b.uz-a.uz*b.ux);
-  return Math.abs(dx*a.ux+dz*a.uz) < a.hl+c*b.hl+s*b.hw &&
-    Math.abs(dx*a.uz-dz*a.ux) < a.hw+c*b.hw+s*b.hl &&
-    Math.abs(dx*b.ux+dz*b.uz) < b.hl+c*a.hl+s*a.hw &&
-    Math.abs(dx*b.uz-dz*b.ux) < b.hw+c*a.hw+s*a.hl;
+  return boxContact(a,b);
 }
 
 function indexCar(cells: Cells<Solid>, car: StreetCar, check?: Set<Solid>) {
@@ -37,26 +32,6 @@ function indexCar(cells: Cells<Solid>, car: StreetCar, check?: Set<Solid>) {
     for (const other of cells.near(x-rx,z-rz,x+rx,z+rz,check)) if (overlapsCar(box,other)) return false;
   }
   cells.add([x-rx,z-rz,x+rx,z+rz],box);
-  return true;
-}
-
-/** 圆与有方向矩形的最小分离位移。外角为圆角，沿车尾擦过不会撞上虚空。 */
-export function pushBox(p: Point, r: number, x: number, z: number, ux: number, uz: number, hl: number, hw: number) {
-  const dx = p.x - x, dz = p.z - z, f = dx * ux + dz * uz, l = dx * uz - dz * ux;
-  if (Math.abs(f) >= hl + r || Math.abs(l) >= hw + r) return false;
-  let a = f - clamp(f, -hl, hl), b = l - clamp(l, -hw, hw);
-  const d2 = a * a + b * b;
-  if (d2 >= r * r) return false;
-  if (d2 > 1e-14) {
-    const k = r / Math.sqrt(d2) - 1;
-    a *= k; b *= k;
-  } else if (hl - Math.abs(f) < hw - Math.abs(l)) {
-    a = (f >= 0 ? hl + r : -hl - r) - f;
-  } else {
-    b = (l >= 0 ? hw + r : -hw - r) - l;
-  }
-  p.x += ux * a + uz * b;
-  p.z += uz * a - ux * b;
   return true;
 }
 
@@ -166,8 +141,8 @@ export class Solids {
     const i1 = Math.min(c.nx - 1, Math.floor((x1 + 5 - ox) / tile)), j1 = Math.min(c.nz - 1, Math.floor((z1 + 5 - oz) / tile));
     this.hits.clear();
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.m.get(j * c.nx + i)?.near(x0, z0, x1, z1, this.hits);
-    // 只在换车或读档时重建挪过的车位，车流与路人每帧仍只查询相邻网格。
-    if (this.parking.current) {
+    // 只在车位变化时重建挪过的车位，车流与路人每帧仍只查询相邻网格。
+    if (this.parking.changed) {
       for (const s of this.hits) if (s.car && this.parking.vacant(s.car.slot)) this.hits.delete(s);
       if (this.parkingVersion !== this.parking.version) {
         this.relocated = new Cells<Solid>(6);
@@ -185,13 +160,29 @@ export class Solids {
   streetCarNear(p: Point & { y:number }, range: number) {
     let nearest: StreetCar | null = null;
     for (const { car } of this.query(p.x-range,p.z-range,p.x+range,p.z+range)) {
-      if (!car) continue;
+      if (!car || this.parking.sliding.has(car)) continue;
       const d = carReach(p,car,car.yaw,parkedType(car.code));
       if (d >= range || this.city.ray(p.x,p.y+1,p.z,car.x,car.y+1,car.z) < 1) continue;
       range = d;
       nearest = car;
     }
     return nearest && { car:nearest, distance:range };
+  }
+  private candidate = new Contact();
+  /** 车身与整块路边障碍接触。一次只返回最深的一处，接触法线不会和相邻墙面混在一起。 */
+  vehicleContact(a: Box & { y:number; height:number }, hit: Contact) {
+    const rx = Math.abs(a.ux)*a.hl+Math.abs(a.uz)*a.hw;
+    const rz = Math.abs(a.uz)*a.hl+Math.abs(a.ux)*a.hw;
+    hit.depth = 0;
+    let obstacle: Solid | undefined;
+    const q = this.candidate;
+    for (const b of this.query(a.x-rx,a.z-rz,a.x+rx,a.z+rz)) {
+      if (a.y > b.y+b.height || a.y+a.height < b.y || (b.car && this.parking.sliding.has(b.car))) continue;
+      if (b.hl ? boxContact(a,b,q) : circleContact(a,b.x,b.z,b.hw,q)) {
+        if (q.depth > hit.depth) { Object.assign(hit,q); obstacle = b; }
+      }
+    }
+    return obstacle;
   }
   push(p: Point, y: number, r: number) {
     let hit = false;
