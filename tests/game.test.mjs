@@ -3260,3 +3260,376 @@ test('骑车被撞时轻碰稳住车把、重撞人车分离，侧倒的单车�
     ride.dispose();
   }
 });
+
+function mounted(kind, speed, yaw=0, wet=0) {
+  const p = actor(false, wet), ride = new Ride(kind,'scooter',0xffcc22);
+  ride.yaw = yaw;
+  p.mount(ride);
+  p.speed = speed;
+  return p;
+}
+
+test('骑车前轮撞人，双方按相对速度失衡或倒地，偏心撞击把人和车推往相反两侧', () => {
+  for (const kind of ['bike','scooter']) for (const sign of [-1,1]) {
+    const yaw=.85, ux=Math.sin(yaw), uz=Math.cos(yaw);
+    for (const [speed,expected] of [[2,'stumble'],[6,'fall'],[9.4,'launch']]) {
+      const p=mounted(kind,speed,yaw), bike=p.ride;
+      const person={x:ux*1.26+uz*.21*sign,y:0,z:uz*1.26-ux*.21*sign,r:.36,vx:0,vz:0};
+      p.contacts.people.push(person);
+      let crashes=0, drops=0;
+      p.onCrash=()=>crashes++;
+      p.onUnseated=()=>drops++;
+      for (let i=0;i<18 && !p.reaction;i++) p.update(1/120,controls(),yaw);
+      const label=kind+' '+speed;
+      assert.ok(person.reaction && p.reaction,label);
+      assert.equal(p.reaction.kind,expected,label);
+      assert.equal(person.reaction.kind,expected,label);
+      assert.ok(p.pos.length()<.4 && person.vx*ux+person.vz*uz>0,label);
+      assert.ok((person.vx*uz-person.vz*ux)*sign>0,label);
+      assert.ok((p.walker.vx*uz-p.walker.vz*ux)*sign<0,label);
+      assert.equal(!!p.ride,expected==='stumble');
+      for (let i=0;i<480 && (p.reaction||p.slidingRide||person.reaction);i++) p.update(1/60,controls(),yaw);
+      assert.ok(!p.reaction&&!p.slidingRide&&!person.reaction,label);
+      assert.deepEqual([crashes,drops],[1,expected==='stumble'?0:1],label);
+      bike.dispose();
+    }
+  }
+});
+
+test('两轮车慢速挪车、同向擦过、上下层错开均不会撞飞行人', () => {
+  for (const kind of ['bike','scooter']) for(const [x,y,speed,vz] of [[0,0,.24,0],[0,0,6,6],[.84,0,9,0],[0,5,9,0]]) {
+    const p=mounted(kind,speed),bike=p.ride;
+    const w={x,y,z:1.21,r:.36,vx:0,vz};
+    p.contacts.people.push(w);
+    p.update(1/60,controls(),0);
+    assert.ok(!w.reaction&&!p.reaction&&p.ride===bike);
+    bike.dispose();
+  }
+});
+
+test('高速侧撞后人和两轮车均离地，各自旋转落地，车架滑停并可扶起', async () => {
+  const {VehicleBody}=await load('world/vehiclePhysics');
+  for(const kind of ['bike','scooter']) for(const fps of [20,60,144]) {
+    const p=mounted(kind,5,Math.PI/2),bike=p.ride;
+    const car=new VehicleBody().set('sedan',{x:.04,y:0,z:-3.18},0,19);
+    p.contacts.cars.push(car);
+    let high=0,person=0,split=0,crashes=0;
+    p.onCrash=()=>crashes++;
+    for(let i=0;i<9*fps;i++) {
+      p.update(1/fps,controls(),0);
+      if(p.reaction) {
+        high=Math.max(high,bike.group.position.y);
+        person=Math.max(person,p.reaction.hip);
+        if(bike.group.position.y>.72 && p.reaction.hip>1.2) split=Math.max(split,p.pos.distanceTo(bike.pos));
+      }
+      if (crashes&&!p.reaction&&!p.slidingRide) break;
+    }
+    assert.ok(person>1.9 && high>.8 && split>1,kind+' '+fps+' '+[person,high,split]);
+    assert.ok(!p.ride&&!p.reaction&&!p.slidingRide&&Math.abs(bike.tip)>1);
+    assert.ok(bike.group.position.y<.5 && p.pos.distanceTo(bike.pos)>1.2);
+    assert.equal(crashes,1);
+    p.mount(bike);
+    assert.ok(!bike.tip && !bike.group.position.y);
+    bike.dispose();
+  }
+});
+
+test('汽车撞到车流里的电动车，骑手只有一个，独立落地后走回落点再骑走', async () => {
+  const { Traffic }=await load('world/traffic'), { Nav }=await load('world/nav');
+  for (const [yaw,speed,hz] of [[0,22,60],[Math.PI,20,30],[Math.PI/2,20,120]]) {
+    const p = actor(), city=p.w.city;
+    const r = {id:0,kind:6,w:8,len:400,p:[0,-200,0,200],n:[0,0,1,1],lanes:2,oneway:true};
+    Object.assign(city,{roads:[r],nodeCount:2,roadsIn:()=>[0]});
+    const nav = new Nav(city), cam = new PerspectiveCamera();
+    const traffic = new Traffic(city,nav,1,p.w.solids);
+    p.traffic=traffic; p.contacts=traffic.contacts;traffic.setMax(1);traffic.density=0;
+    const c=traffic.cars[0];
+    const {crowd}=await streetCrowd(city,p.w.solids);
+    crowd.setMax(0,0);
+    const dt=1/hz;
+    p.speed=speed;
+    Object.assign(c,{type:'scooter',on:true,e:nav.edges[0],z:4,yaw,v:4,s:204,hs:204});
+    let peak=0, lift=0, split=0, down=false, walking=false, mounted=false, hitSound=0;
+    p.onPedestrianHit=()=>hitSound++;
+    const last=new Vector3();
+    for(let i=0;i<20*hz;i++) {
+      traffic.plan(dt,0,p.pos.x,p.pos.z,cam,[]);
+      p.update(dt,i<.48*hz?controls():controls(0,0,'Space'),0);
+      traffic.finish(cam);
+      crowd.update(dt,p.pos.x,0,p.pos.z,cam,traffic,{r:.4,v:p.speed,body:p.body});
+      const rider=c.rider;
+      if (c.fallen) {
+        assert.ok(crowd.riderRigs[0].group.visible);
+        assert.ok(crowd.mesh.body.every(m=>m.count===0));
+        peak=Math.max(peak,rider.reaction?.hip??0);
+        lift=Math.max(lift,c.fallen.lift);
+        split=Math.max(split,Math.hypot(c.x-rider.x,c.z-rider.z));
+        down ||= !!rider.reaction?.grounded;
+        walking ||= !rider.reaction && Math.hypot(rider.vx,rider.vz)>1;
+        last.set(rider.x,rider.y,rider.z);
+      } else if (down) {
+        assert.ok(!crowd.riderRigs[0].group.visible);
+        assert.ok(Math.hypot(last.x-c.x,last.z-c.z)<1.5);
+        mounted=true;
+        break;
+      }
+    }
+    assert.equal(hitSound,1);
+    assert.ok(peak>1.4 && lift>.12 && split>2 && walking && mounted,[yaw,peak,lift,split,walking,mounted].join(' '));
+  }
+});
+
+test('车损取决于法向冲击和受撞位置，追尾损伤双方，贴墙平移及反复顶住不累积', async () => {
+  const {VehicleBody,collide}=await load('world/vehiclePhysics');
+  const {Contact,boxContact}=await load('world/collision');
+  const body=(z,v,x=0)=>new VehicleBody().set('sedan',{x,y:0,z},0,v);
+  const crash=(v,x=0)=>{
+    const a=body(0,v), b=body(4.75,0,x), q=new Contact();
+    assert.ok(boxContact(a,b,q));
+    collide(a,q,b);
+    return [a,b];
+  };
+  const [a,b]=crash(18,.72);
+  assert.ok(a.damage.depth[0]>.55 && b.damage.depth[1]>.55);
+  assert.ok(a.damage.at[0]>0 && b.damage.at[1]<0);
+  assert.ok(!a.damage.depth[1] && !b.damage.depth[0]);
+  assert.ok(crash(6)[0].damage.depth[0]<a.damage.depth[0]);
+  assert.equal(crash(.9)[0].damage,undefined);
+  const c=body(0,35);
+  const side={x:.93,z:0,nx:-1,nz:0,depth:.01};
+  collide(c,side);
+  assert.equal(c.damage,undefined);
+  c.vx=9;
+  collide(c,side);
+  assert.ok(c.damage.depth[2]>.4 && c.damage.depth[0]===0);
+  const saved=c.damage;
+  for(let n=0;n<250;n++) {c.vx=.05;collide(c,{...side,x:c.x+.93,depth:.0001})}
+  assert.equal(c.damage,saved);
+  c.vx=-9;
+  collide(c,{...side,x:c.x-.93,nx:1});
+  assert.ok(c.damage.depth[3]>.4 && c.damage.depth[2]>.4);
+});
+
+test('驾驶重撞后车壳单独变形，车头受损降低牵引力，停稳修好后动力和网格恢复', async () => {
+  const {Game}=await load('game/game');
+  const {drivePower}=await load('world/damage');
+  for(const type of ['sedan','suv','van']){
+    const p=actor(false), ride=new Ride('car',type,0xff1122), other=new Ride('car',type,0xff1122);
+    Object.assign(p.w.city,{raster:new Map(),tileOf:()=>0});
+    const original=other.mesh.body.children[0].geometry;
+    assert.equal(ride.mesh.body.children[0].geometry,original);
+    p.mount(ride);
+    const remove=p.w.solids.park({x:0,y:0,z:4},Math.PI/2,8,.2,2);
+    p.speed=20;
+    for(let i=0;i<20 && !ride.damage;i++)p.update(1/60,controls(),0);
+    remove();
+    assert.ok(ride.damage.depth[0]>.9 && drivePower(ride.damage)<.7);
+    assert.notEqual(ride.mesh.body.children[0].geometry,original);
+    assert.equal(other.mesh.body.children[0].geometry,original);
+    assert.equal(other.mesh.panels.depth.x,0);
+    assert.ok(ride.mesh.panels.depth.x>.9);
+    const accelerate=()=>{p.place(0,0,0,0);for(let i=0;i<60;i++)p.update(1/60,controls(0,1),0);return p.speed};
+    const reduced=accelerate();
+    let saved=0;
+    const repair=()=>Game.prototype.keys.call({player:p,input:controls(0,0,'KeyR'),save:()=>saved++,ui:{toast(){}},audio:{click(){}}},1/60);
+    repair();
+    assert.ok(ride.damage && !saved);
+    p.place(0,0,0,0);
+    repair();
+    assert.ok(!ride.damage&&!p.body.damage&&saved===1);
+    assert.equal(ride.mesh.body.children[0].geometry,original);
+    assert.equal(ride.mesh.panels.depth.x,0);
+    assert.ok(accelerate()>reduced*1.4);
+    ride.dispose();other.dispose();
+  }
+});
+
+test('撞移的路边车、租车与玩家停放的汽车保留各自车损，换车和读档不串车', async t => {
+  const {Game}=await load('game/game'), {Jobs}=await load('game/jobs');
+  const {newSave,load:restore}=await load('game/state');
+  const {FollowCam}=await load('actors/player');
+  const desc=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  let value;
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>value,setItem:(_,s)=>{value=s}}});
+  t.after(()=>{if(desc)Object.defineProperty(globalThis,'localStorage',desc);else delete globalThis.localStorage});
+  const {p,solids,parked,counts}=testParking();
+  const g=Object.assign(Object.create(Game.prototype),{
+    player:p,world:p.w,bikes:[],npcs:[],ui:{showHud(){},toast(){},prompt(){}},cam:new FollowCam(new PerspectiveCamera()),
+    audio:{click(){},carDoor(){},motor(){}},check(){},setDest(){},questTarget(){},
+    goTo:async(x,z,yaw,y)=>{p.place(x,z,yaw,y);return true},
+  });
+  g.jobs=new Jobs(g);
+  const s=newSave('司机',randomLook(makeRng(75)));
+  Object.assign(s,{x:0,z:-6,car:{at:{x:0,z:-6,y:0,yaw:0},until:2,color:0x7ea6c4},riding:'car'});
+  await g.begin(s,false);
+  p.speed=19;
+  for(let i=0;i<170;i++){
+    p.update(1/60,controls(0,0,'Space'),0);
+    p.contacts.finish(p.w.city,solids);
+  }
+  assert.ok(p.ride.damage.depth[0]>.5);
+  const street=[...solids.parking.parked][0];
+  assert.ok(street.damage.depth[1]>.5);
+  assert.deepEqual(counts(),[3,3]);
+  const near=parked.group.children.find(m=>m.count&&m.geometry.attributes.registration&&m.instanceMatrix.array[12]===0);
+  assert.ok(near.geometry.attributes.crush.getY(0)>.5);
+  g.save();
+  await g.begin(restore(),false);
+  assert.equal(p.ride,g.car);
+  assert.ok(g.car.mesh.panels.depth.x>.5);
+  assert.ok(g.player.canDismount);
+  g.leaveRide();
+  p.place(street.x+1.5,street.z,0,0);
+  g.vehicleAction().run();
+  assert.equal(p.ride,g.streetCar);
+  assert.ok(p.ride.mesh.panels.depth.y>.5 && p.ride.mesh.panels.depth.x===0);
+  g.car.yaw=Math.PI; g.car.park(p.w);
+  p.yaw=Math.PI; p.speed=15;
+  for(let i=0;i<100 && !g.car.damage.depth[1];i++) p.update(1/60,controls(),Math.PI);
+  assert.ok(g.car.damage.depth[1]>0);
+  g.save();
+  const saved=restore();
+  assert.ok(saved.street.at(-1).damage.depth[0]>0 && saved.car.at.damage.depth[1]>0);
+  saved.car.at.damage.at=[42];
+  saved.street[0].damage.depth[0]=12;
+  value=JSON.stringify(saved);
+  const fixed=restore();
+  assert.ok(!fixed.car.at.damage && !fixed.street[0].damage && fixed.street[0].slot===street.slot);
+});
+
+test('骑手脱座时人、车架和行人的水平总动量守恒，轻车架受到更大的速度变化', async () => {
+  const {VehicleBody,VehicleContacts}=await load('world/vehiclePhysics');
+  const {mountRider}=await load('world/riderPhysics');
+  const {FallenBike}=await load('actors/fallenBike');
+  const city=flatCity();
+  for (const bike of [true,false]) for (const side of [-1,1]) {
+    const body=new VehicleBody().set('scooter',{x:0,y:0,z:0},.57,9.4);
+    const rider={x:0,y:0,z:0,vx:0,vz:0,r:.36,scale:.95};
+    mountRider(body,rider,bike);
+    const z=body.hl+.35, x=side*.2;
+    const person={x:z*body.ux+x*body.uz,y:0,z:z*body.uz-x*body.ux,r:.36,vx:.17,vz:-.1};
+    const frameMass=bike?18:89, riderMass=68*rider.scale**2;
+    const before=k=>body[k]*(riderMass+frameMass)+68*person[k];
+    const px=before('vx'), pz=before('vz');
+    const contacts=new VehicleContacts();
+    contacts.people.push(person);
+    contacts.step(1/120,city,undefined,body);
+    assert.equal(rider.reaction.kind,'launch');
+    const frame=new FallenBike(body,bike);
+    const after=k=>frameMass*frame[k]+riderMass*rider[k]+68*person[k];
+    near(after('vx'),px,1e-7);
+    near(after('vz'),pz,1e-7);
+    const delta=v=>Math.hypot(v.vx-body.vx,v.vz-body.vz);
+    assert.equal(delta(frame)>delta(rider),bike);
+    assert.ok(Math.hypot(frame.vx-rider.vx,frame.vz-rider.vz)>2);
+  }
+});
+
+test('高速擦过车把时只失衡，左右擦碰引起相反的偏航，骑手能恢复控制', () => {
+  for (const kind of ['scooter','bike']) for(const sign of [-1,1]) {
+    const p=mounted(kind,9.45), ride=p.ride;
+    const w={x:.77*sign,y:0,z:1.27,r:.36,vx:0,vz:0};
+    p.contacts.people.push(w);
+    for(let i=0;i<12&&!p.reaction;i++) p.update(1/120,controls(0,1),0);
+    assert.equal(p.reaction.kind,'stumble');
+    assert.equal(w.reaction.kind,'stumble');
+    assert.ok(p.body.omega*sign<0 && w.vx*sign>0);
+    assert.ok(p.speed>8 && p.ride===ride);
+    for(let i=0;i<120;i++) p.update(1/60,controls(0,1),0);
+    assert.ok(p.ride===ride && !p.reaction && !w.reaction);
+    ride.dispose();
+  }
+});
+
+test('撞坏一角只影响该侧灯光，修复后近光、制动和倒车照明恢复', async () => {
+  const {roadLights,aimLights}=await load('world/roadLights');
+  for (const type of ['sedan','suv','van']) for (let corner=0;corner<4;corner++) {
+    const ride={type,pos:new Vector3(),yaw:.6,pitch:.12,bank:.05,mesh:{braking:true}};
+    const p={driving:true,speed:-2,ride};
+    const end=corner<2?0:1;
+    ride.damage={depth:[0,0,0,0],at:[0,0,0,0]};
+    ride.damage.depth[end]=.91;
+    ride.damage.at[end]=corner%2?-.78:.78;
+    aimLights(p,1,0);
+    const expected=[1,1,1,1];
+    expected[corner]=0;
+    assert.deepEqual(roadLights.uLamps.value.toArray(),expected);
+    assert.ok(roadLights.uBeam.value.y>.7 && roadLights.uBeam.value.z===1);
+    ride.damage=undefined;
+    aimLights(p,1,0);
+    assert.deepEqual(roadLights.uLamps.value.toArray(),[1,1,1,1]);
+  }
+  aimLights(null);
+  assert.equal(roadLights.uCar.value.w,0);
+});
+
+test('中速正撞后骑手向前摔时被行人的腿挡住，起身时不重叠', () => {
+  for (const hz of [20,60,144]) {
+    const p=mounted('bike',4.1), bike=p.ride;
+    const w={x:0,y:0,z:1.262,r:.36,vx:0,vz:0};
+    p.contacts.people.push(w);
+    let gap=Infinity, fall=false;
+    for(let i=0;i<hz*5;i++) {
+      p.update(1/hz,controls(),0);
+      const r=p.reaction;
+      if (!r) continue;
+      fall ||= r.kind==='fall' && w.reaction?.kind==='stumble';
+      if (!r.grounded) continue;
+      const span=.68*p.walker.scale*Math.sin(r.tilt);
+      const dx=p.pos.x-w.x+Math.sin(r.heading)*span, dz=p.pos.z-w.z+Math.cos(r.heading)*span;
+      gap=Math.min(gap,Math.hypot(dx,dz));
+    }
+    assert.ok(fall && Number.isFinite(gap) && gap>.53,[hz,fall,gap].join(' '));
+    assert.ok(!p.reaction&&!p.slidingRide&&!w.reaction);
+    bike.dispose();
+  }
+});
+
+test('高速抛出的两轮车受桥底净空约束，雨天落地滑得更远', async () => {
+  const {VehicleBody}=await load('world/vehiclePhysics');
+  for(const kind of ['scooter','bike']) {
+    const slide=(roof,wet)=>{
+      const p=mounted(kind,5,Math.PI/2,wet),bike=p.ride;
+      p.w.city.ceilingAt=()=>roof;
+      p.contacts.cars.push(new VehicleBody().set('sedan',{x:0,y:0,z:-3.21},0,28));
+      let peak=0;
+      for(let i=0;i<540;i++) {
+        p.update(1/60,controls(),0);
+        peak=Math.max(peak,bike.lift);
+        if (!p.reaction&&!p.slidingRide&&i>20) break;
+      }
+      assert.ok(!p.ride && !p.reaction && !p.slidingRide && !bike.lift);
+      bike.dispose();
+      return {peak,distance:bike.pos.length()};
+    };
+    const dry=slide(Infinity,0), wet=slide(Infinity,1), low=slide(2,0);
+    assert.ok(low.peak>.3 && low.peak<=.85 && dry.peak>1.25);
+    assert.ok(wet.distance>dry.distance+2);
+  }
+});
+
+test('事故车挡在骑手和倒地的电动车之间，骑手能绕到车后扶起电动车', async () => {
+  const {Traffic}=await load('world/traffic'),{Nav}=await load('world/nav');
+  const {VehicleBody}=await load('world/vehiclePhysics');
+  const {walkerAt}=await load('world/pedestrianPhysics');
+  const p=actor(),city=p.w.city,cam=new PerspectiveCamera();
+  const road={id:0,kind:6,w:8,len:400,p:[0,-200,0,200],n:[0,0,1,1],lanes:2,oneway:true};
+  Object.assign(city,{roads:[road],nodeCount:2,roadsIn:()=>[0]});
+  const nav=new Nav(city), traffic=new Traffic(city,nav,1,p.w.solids);
+  p.traffic=traffic; p.contacts=traffic.contacts;
+  traffic.setMax(1); traffic.density=0;
+  const c=traffic.cars[0], rider=walkerAt({x:0,y:0,z:-5},0,1);
+  Object.assign(c,{type:'scooter',on:true,e:nav.edges[0],z:5,s:205,hs:205,rider});
+  // 只考察车架已经滑停、骑手站起后的寻路。
+  c.body=c.fallen=Object.assign(new VehicleBody().set('scooter',c,0,0),{
+    stopped:true,tip:1.43,bank:0,pitch:0,detached:rider,hw:.56,height:.6,
+  });
+  let side=0;
+  for(let i=0;i<600&&c.fallen;i++) {
+    traffic.plan(1/60,0,0,0,cam,[],p.body);
+    p.update(1/60,controls(),0);
+    traffic.finish(cam);
+    if(Math.abs(rider.z)<2.3) side=Math.max(side,Math.abs(rider.x));
+  }
+  assert.ok(side>1.25 && rider.z>3.5 && !c.fallen);
+});

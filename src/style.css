@@ -245,6 +245,8 @@ table{border-collapse:collapse;width:100%}
 
 .speed{position:absolute;right:28px;bottom:58px;color:#fff;text-align:right;text-shadow:0 1px 4px rgba(0,0,0,.6);font-size:14px;opacity:0;transition:opacity .25s}
 .speed.on{opacity:1}
+.speed .damage:not(:empty){width:fit-content;margin:7px 0 0 auto;padding:4px 9px;border-radius:4px;color:#ffd195;background:rgba(22,23,26,.74);font-size:13px;font-weight:600;text-shadow:none}
+.damage kbd{margin:0 4px 0 10px;color:var(--ink);background:#ffdda9}
 .speed b{font-size:52px;line-height:1;font-weight:600;font-variant-numeric:tabular-nums;margin-right:6px}
 .job{position:absolute;left:28px;top:232px;width:290px;padding:11px 15px 12px;background:rgba(18,20,24,.62);border-left:3px solid #ffb84a;border-radius:0 6px 6px 0;color:#fff;font-size:14px}
 .job b{display:block;font-size:15px;margin-bottom:2px}

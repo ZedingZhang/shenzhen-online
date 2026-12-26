@@ -5,11 +5,17 @@ import { carSpeed, type At, type Edge, type Nav } from './nav';
 import { CAR_SIZE, CarPool, PAINTS, type CarType } from './vehicles';
 import { pushBox, type Solids } from './solids';
 import { VehicleBody, VehicleContacts } from './vehiclePhysics';
-import type { Walker } from './pedestrianPhysics';
+import { walkerAt, type Walker } from './pedestrianPhysics';
+import type { Damage } from './damage';
+import { mountRider } from './riderPhysics';
+import { FallenBike } from '../actors/fallenBike';
+import { FootPath } from './footPath';
 import { signal } from './props';
-import { clamp, damp, wrapPi } from '../util/math';
+import { clamp, damp, dampAngle, wrapPi } from '../util/math';
 
-export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: number; lane: number; off: number; s: number; x: number; z: number; y: number; yaw: number; pitch: number; v: number; cap: number; stuck: number; seed: number; hs: number; pedal: number; honk: number; braking: boolean; scan: number; shift: number; aim: number; body?: VehicleBody }
+export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: number; lane: number; off: number; s: number; x: number; z: number; y: number; yaw: number; pitch: number; v: number; cap: number; stuck: number; seed: number; hs: number; pedal: number; honk: number; braking: boolean; scan: number; shift: number; aim: number; body?: VehicleBody;
+  damage?: Damage; rider?: Walker; fallen?: FallenBike; pickup?: number; path?: [number,number][];
+}
 /** 其他会挡路的对象：玩家、行人 */
 export interface Block extends Walker { car?: Car; me?: boolean; walker?: boolean }
 const HL = (t: CarType) => CAR_SIZE[t][0], HW = (t: CarType) => CAR_SIZE[t][1];
@@ -18,6 +24,7 @@ const CELL = 14, key = (x: number, z: number) => Math.floor(x / CELL) * 100003 +
 export class Traffic {
   readonly contacts = new VehicleContacts();
   private local: Car[] = [];
+  private recoveryPaths?: FootPath;
   cars: Car[] = []; pool: CarPool; private n = 0; private grid = new Map<number, Block[]>(); private nearby: Block[] = []; private cand: Edge[] = []; private candT = 0; private q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; private spawnT = 0; density = 1; onHonk: (c: Car) => void = () => {}; private fr = new THREE.Frustum(); private pm = new THREE.Matrix4(); private sp = new THREE.Sphere(new THREE.Vector3(), 4);
   constructor(private city: City, private nav: Nav, readonly max = 160, private solids?: Solids) {
     const E0 = nav.edges[0]; for (let i = 0; i < max; i++) { const r = Math.sin(i * 91.7) * 1e4, k = r - Math.floor(r), type: CarType = k < 0.4 ? 'sedan' : k < 0.62 ? 'suv' : k < 0.72 ? 'taxi' : k < 0.76 ? 'bus' : k < 0.82 ? 'van' : 'scooter'; this.cars.push({ on: false, type, color: type === 'taxi' ? 0x2f86d8 : type === 'bus' ? [0x2a9d6a, 0x3a7fc4, 0xe8edf0][i % 3] : type === 'scooter' ? [0xf2c230, 0x2a8fe0, 0xf4f4f4, 0x2b2f36][i % 4] : PAINTS[(i * 7) % PAINTS.length], e: E0, dir: 1, lane: 0, off: 0, s: 0, x: 0, z: 0, y: 0, yaw: 0, pitch: 0, v: 0, cap: 0.86 + ((i * 37) % 30) / 100, stuck: 0, seed: i, hs: 0, pedal: 0, honk: 0, braking: false, scan:0, shift:0, aim:0 }); }
@@ -27,7 +34,7 @@ export class Traffic {
   clear() {
     this.contacts.clear(this.solids);
     this.local.length = 0;
-    for (const c of this.cars) { c.on = false; c.body = undefined; }
+    for (const c of this.cars) { c.on = false; c.body = c.rider = c.fallen = c.path = undefined; }
     this.candT = 0; this.grid.clear(); this.pool.group.children.forEach(o => { o.visible = false; });
   }
   /** 某方向的车道中心离路中线的距离（右为正） */
@@ -40,7 +47,7 @@ export class Traffic {
     const c = this.cars.find((k, i) => i < this.n && !k.on); if (!c || !this.cand.length) return; const e = this.cand[Math.floor(Math.random() * this.cand.length)], r = e.r; if (!this.usable(r, c.type) || r.len < 25) return; const dir = r.oneway || Math.random() < 0.5 ? 1 : -1, s = e.s0 + Math.random() * e.len, lane = Math.floor(Math.random() * this.lanes(r)), off = this.laneOff(r, lane, c.type === 'scooter'), q = this.nav.pose(r, s, dir, off, this.q), d = Math.hypot(q.x - px, q.z - pz);
     if (d > 250 || d < (near ? 22 : 70)) return; const y = this.yAt(q, q.x, q.z); this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 170 && this.fr.intersectsSphere(this.sp) && Math.random() < 0.9) return; void cam; for (const b of this.around(q.x, q.z, 1)) if (Math.hypot(b.x - q.x, b.z - q.z) < 11) return;
     if (this.solids && !this.clearance(q.x,y,q.z,q.ux,q.uz,c.type,0)) return;
-    Object.assign(c, { on: true, body:undefined, scan:0, shift:0, aim:0, braking:false, e, dir, lane, off, s, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), pitch: 0, v: carSpeed(r) * 0.5, stuck: 0, hs: s }); this.put({ x: c.x, z: c.z, y, r: 1, vx: 0, vz: 0, car: c });
+    Object.assign(c, { on: true, body:undefined, damage:undefined, rider:undefined, fallen:undefined, path:undefined, pickup:0, scan:0, shift:0, aim:0, braking:false, e, dir, lane, off, s, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), pitch: 0, v: carSpeed(r) * 0.5, stuck: 0, hs: s }); this.put({ x: c.x, z: c.z, y, r: 1, vx: 0, vz: 0, car: c });
   }
   private put(b: Block) { const k = key(b.x, b.z), a = this.grid.get(k); if (a) a.push(b); else this.grid.set(k, [b]); }
   private around(x: number, z: number, n: number): Block[] { const o = this.nearby; o.length = 0; for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) { const a = this.grid.get(key(x + i * CELL, z + j * CELL)); if (a) o.push(...a); } return o; }
@@ -52,14 +59,71 @@ export class Traffic {
   }
 
   /** 先计算车流的油门、制动与转向。玩家与近车随后使用相同的物理时间步。 */
-  plan(dt: number, clock: number, px: number, pz: number, cam: THREE.Camera, blocks: Block[]) {
+  plan(dt: number, clock: number, px: number, pz: number, cam: THREE.Camera, blocks: Block[], stoppedCar?: VehicleBody) {
     const { people,cars } = this.contacts;
     people.length = cars.length = this.local.length = 0;
     for (const b of blocks) if (b.walker) people.push(b);
     this.candT -= dt; if (this.candT <= 0) { this.candT = 1.2; this.cand = []; for (const id of this.city.roadsIn(px - 230, pz - 230, px + 230, pz + 230)) { const r = this.city.roads[id]; if (r.kind > 13 || r.kind === 8) continue; const w = r.kind <= 1 ? 4 : r.kind <= 3 ? 4 : r.kind === 4 ? 3 : 1; for (const e of this.nav.edgesOf(id)) for (let k = Math.ceil((e.len / 40) * w); k > 0; k--) this.cand.push(e); } }
     this.grid.clear(); for (const b of blocks) this.put(b); let live = 0; for (const c of this.cars) if (c.on) { live++; const hl = HL(c.type); for (const d of c.type === 'bus' ? [-3.6, 0, 3.6] : [0]) this.put({ x: c.x + Math.sin(c.yaw) * d, z: c.z + Math.cos(c.yaw) * d, y: c.y, r: Math.min(hl, 2.4), vx: Math.sin(c.yaw) * c.v, vz: Math.cos(c.yaw) * c.v, car: c }); }
     this.fr.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); const want = Math.round(Math.min(this.n * this.density, this.cand.length * 0.32)); this.spawnT -= dt; const near = live < want * 0.25; for (let i = near ? 14 : 3; i > 0 && live < want; i--) { this.spawn(px, pz, cam, near); }
-    for (const c of this.cars) if (c.on) this.drive(c, dt, clock, px, pz);
+    for (const c of this.cars) if (c.on) {
+      if (!c.fallen) { this.drive(c,dt,clock,px,pz); continue; }
+      // 倒地后脱离车道控制器，直到人和车都停稳、骑手走回车旁。
+      const p = c.rider!, b = c.fallen;
+      if (Math.hypot(c.x-px,c.z-pz)>150 && Math.hypot(p.x-px,p.z-pz)>150) { c.on=false; continue; }
+      if (b.stopped && !p.reaction) {
+        this.pickup(c,p,dt,stoppedCar);
+        if (!c.fallen) continue;
+      } else {
+        c.pickup = c.scan = 0;
+        c.path = undefined;
+        if (!p.reaction) p.vx = p.vz = 0;
+      }
+      this.contacts.cars.push(b);
+      this.contacts.people.push(p);
+      this.local.push(c);
+    }
+  }
+
+  private pickup(c: Car, p: Walker, dt: number, stoppedCar?: VehicleBody) {
+    const d = Math.hypot(c.x-p.x,c.z-p.z), C = this.city;
+    if (d<1.42 && Math.abs(c.y-p.y)<.6 && C.ray(p.x,p.y+.8,p.z,c.x,c.y+.8,c.z)===1) {
+      p.vx = p.vz = 0;
+      const q = this.nav.pose(c.e.r,c.s,c.dir,c.off,this.q), heading = Math.atan2(q.ux,q.uz);
+      c.pickup = (c.pickup ?? 0)+dt;
+      // 扶正时把车头转回行驶方向，避免骑手上车那一帧车身突然掉头。
+      c.fallen!.face(dampAngle(c.fallen!.yaw,heading,7,dt));
+      p.yaw = dampAngle(p.yaw ?? 0,c.pickup<.24 ? Math.atan2(c.x-p.x,c.z-p.z) : heading,10,dt);
+      if (c.pickup>.65) {
+        c.fallen = c.body = c.path = undefined;
+        c.pickup = c.scan = c.stuck = c.v = c.pitch = 0;
+        c.yaw = heading;
+      }
+      return;
+    }
+    c.pickup = 0;
+    c.scan -= dt;
+    if (this.solids && c.scan<=0 && Math.abs(p.y-C.ground(p.x,p.z))<.6) {
+      c.scan = .65;
+      const paths = this.recoveryPaths ??= new FootPath(C,this.solids);
+      // 事故车停在骑手与车架之间时，从车头或车尾绕过去。
+      paths.blockingCar = stoppedCar;
+      const goal:[number,number] = [c.x,c.z];
+      c.path = paths.clear(p.x,p.z,goal,.36) ? undefined : paths.bypass(p.x,p.z,goal,false) ?? undefined;
+    }
+    while (c.path?.length && Math.hypot(c.path[0][0]-p.x,c.path[0][1]-p.z)<.18) c.path.shift();
+    const [x,z] = c.path?.[0] ?? [c.x,c.z];
+    const t = Math.min(1,1.55*dt/(Math.hypot(x-p.x,z-p.z)||1)), q = this.probe;
+    q.x=p.x+(x-p.x)*t; q.z=p.z+(z-p.z)*t;
+    C.resolve(q,p.y,p.r); this.solids?.push(q,p.y,p.r);
+    const h = C.heightAt(q.x,q.z,p.y);
+    if (Math.abs(h-p.y)>.48 || (C.wet(q.x,q.z) && !C.deckAt(q.x,q.z,h))) {
+      p.vx=p.vz=0;
+      return;
+    }
+    p.vx=(q.x-p.x)/(dt||1); p.vz=(q.z-p.z)/(dt||1);
+    p.x=q.x; p.z=q.z; p.y=h;
+    p.yaw=dampAngle(p.yaw ?? 0,Math.atan2(p.vx,p.vz),10,dt);
   }
 
   /** 独立运行车流（没有玩家控制器时）。 */
@@ -74,6 +138,13 @@ export class Traffic {
     this.contacts.finish(this.city,this.solids);
     for (const c of this.local) {
       const a = c.body!;
+      c.damage = a.damage;
+      const r = a.rider?.reaction;
+      if (r && r.kind!=='stumble') {
+        c.body = c.fallen = new FallenBike(a);
+        c.pickup = 0;
+      }
+      if (c.fallen) { c.y=c.fallen.y; c.pitch=c.fallen.pitch; }
       c.x = a.x; c.z = a.z; c.yaw = a.yaw;
       c.v = a.speed;
       if (a.impact > .8) c.braking = true;
@@ -86,7 +157,11 @@ export class Traffic {
       this.sp.radius = HL(c.type) + 1;
       // 近处即使在背后也会投下影子，远车只保留视野内的。
       if (this.sp.center.distanceToSquared(cam.position) < 85 ** 2 || this.fr.intersectsSphere(this.sp)) {
-        this.pool.add(c.type, c.x, c.y, c.z, c.yaw, c.pitch, 0, c.color, true, c.braking, c.seed+1);
+        const b = c.fallen, r = c.rider?.reaction;
+        const tip = b ? b.tip*clamp(1-(c.pickup ?? 0)/.65) : 0;
+        const bank = b ? b.bank+tip : r ? -.68*r.side*r.tilt : 0;
+        const x = .52*Math.sin(tip), y = b ? b.lift+Math.max(0,.32*Math.abs(Math.sin(tip))-1.02*Math.cos(tip)) : 0;
+        this.pool.add(c.type,c.x+x*Math.cos(c.yaw),c.y+y,c.z-x*Math.sin(c.yaw),c.yaw,c.pitch,bank,c.color,!b,c.braking,c.seed+1,c.damage);
       }
     }
     this.sp.radius = 4;
@@ -179,10 +254,12 @@ export class Traffic {
       // 路线只给出目标速度，不直接覆盖碰撞留下的横移和旋转。
       const a = c.body ??= new VehicleBody();
       a.set(c.type,c,c.yaw,c.v,a.lateral*Math.exp(-5*dt),a.omega*Math.exp(-6*dt));
+      a.damage = c.damage;
+      if (sc) mountRider(a,c.rider ??= walkerAt(c,c.yaw,1));
       this.local.push(c);
       this.contacts.cars.push(a);
     } else {
-      c.body = undefined;
+      c.body = c.rider = undefined;
       c.x += Math.sin(c.yaw)*c.v*dt;
       c.z += Math.cos(c.yaw)*c.v*dt;
       if (this.solids && d0 < 95 && c.v > .02) this.avoidContact(c);

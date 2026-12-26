@@ -1,7 +1,9 @@
 // 车身在路面上的平动、偏航和接触。高度及俯仰仍由轮胎下的道路决定。
+import { dent, type Damage } from './damage';
 import { clamp } from '../util/math';
 import { boxContact, Contact, type Box } from './collision';
-import { advanceWalker, hitWalker, type Walker } from './pedestrianPhysics';
+import { followSaddle, unbalance } from './riderPhysics';
+import { advanceWalker, hitWalker, separateRider, type Walker } from './pedestrianPhysics';
 import { CAR_AXLES, CAR_MASS, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
 import type { StreetCar } from './parking';
 import { outsideMap, type City } from './city';
@@ -15,6 +17,14 @@ export class VehicleBody implements Box {
   vx = 0; vz = 0; omega = 0;
   invMass = 0; invInertia = 0;
   impact = 0; pedestrianHit = 0;
+  type?: CarType;
+  damage?: Damage;
+  damageAt(q: Contact, closing: number, delta: number, softness = 1) {
+    if (this.type && this.type!=='scooter') this.damage = dent(this,q,this.damage,closing,delta,softness);
+  }
+  rider?: Walker;
+  lift = 0;
+  detached?: Walker;
   // 本次求解中不能继续压入的方向（墙、停车位、行人）。
   supportX = 0; supportZ = 0;
   get speed() { return this.vx*this.ux+this.vz*this.uz; }
@@ -24,6 +34,8 @@ export class VehicleBody implements Box {
     this.ux = Math.sin(yaw); this.uz = Math.cos(yaw);
   }
   set(type: CarType, p: Position, yaw: number, speed: number, lateral = 0, omega = 0) {
+    this.rider = undefined;
+    this.type = type;
     this.x = p.x; this.y = p.y; this.z = p.z;
     this.face(yaw);
     [this.hl,this.hw,this.height] = CAR_SIZE[type];
@@ -39,7 +51,7 @@ export class VehicleBody implements Box {
 }
 
 // 先消除几何重叠，再对仍在相向运动的接触点施加冲量。静物的逆质量和逆惯量为零。
-export function collide(a: VehicleBody, q: Contact, b?: VehicleBody, bike?: VehicleBody) {
+export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
   const { nx,nz,x,z } = q;
   const ax = x-a.x, az = z-a.z, bx = b ? x-b.x : 0, bz = b ? z-b.z : 0;
   // 若轻车已经抵住障碍，下一轮应把位移分给后车，否则质量差会令轻车反复嵌入障碍。
@@ -48,7 +60,7 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody, bike?: Vehi
   const ma = pinnedA ? 0 : a.invMass, mb = !b || pinnedB ? 0 : b.invMass;
   const ia = pinnedA ? 0 : a.invInertia, ib = !b || pinnedB ? 0 : b.invInertia;
   const mass = ma+mb;
-  if (!mass) return;
+  if (!mass) return 0;
   const correction = (q.depth+1e-5)/mass;
   a.x += nx*correction*ma; a.z += nz*correction*ma;
   if (b) { b.x -= nx*correction*mb; b.z -= nz*correction*mb; }
@@ -57,7 +69,7 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody, bike?: Vehi
   const dx = a.vx+az*a.omega-(b ? b.vx+bz*b.omega : 0);
   const dz = a.vz-ax*a.omega-(b ? b.vz-bx*b.omega : 0);
   const closing = -(dx*nx+dz*nz);
-  if (closing <= 0) return;
+  if (closing <= 0) return 0;
   const an = az*nx-ax*nz, bn = bz*nx-bx*nz;
   const bounce = (ma && mb ? .12 : .055)*clamp((closing-2)/5);
   const normal = (1+bounce)*closing/(mass+an*an*ia+bn*bn*ib);
@@ -65,9 +77,9 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody, bike?: Vehi
   const at = az*nz+ax*nx, bt = bz*nz+bx*nx;
   const slip = dx*nz-dz*nx+normal*(an*at*ia+bn*bt*ib);
   let target = 0;
-  if (b && bike && (a===bike || b===bike)) {
+  if (b && (a.detached || b.detached)) {
     // 弧形保险杠推着侧倒的两轮车时，沿接触面将车架拨向近侧，避免一直顶着车架加速。
-    const car = a===bike ? b : a;
+    const car = a.detached ? b : a;
     if (Math.abs(nx*car.ux+nz*car.uz)>.7 && Math.abs(car.speed)>.35) {
       const offset = (a.x-b.x)*nz-(a.z-b.z)*nx;
       const dir = Math.sign(Math.abs(offset)>.08 ? offset : dx*nz-dz*nx) || 1;
@@ -80,15 +92,21 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody, bike?: Vehi
   a.vx += jx*ma; a.vz += jz*ma;
   a.omega = clamp(a.omega+(an*normal+at*tangent)*ia,-2.8,2.8);
   a.impact = Math.max(a.impact,normal*ma);
+  if (a.rider) unbalance(a,q,jx*ma,jz*ma,closing,b);
+  else a.damageAt(q,closing,normal*ma);
   if (b) {
     b.vx -= jx*mb; b.vz -= jz*mb;
     b.omega = clamp(b.omega-(bn*normal+bt*tangent)*ib,-2.8,2.8);
     b.impact = Math.max(b.impact,normal*mb);
+    if (b.rider) unbalance(b,q,-jx*mb,-jz*mb,closing,a);
+    else b.damageAt(q,closing,normal*mb);
   }
+  return normal;
 }
 
 /** 脱离控制的车辆受路面摩擦减速，湿路上的滑移距离更长。 */
 export class SlidingBody extends VehicleBody {
+  afterStep?(dt: number, city: City): void;
   brake(dt: number, city: City, wet: number) {
     const v = Math.hypot(this.vx,this.vz);
     const brake = (6.8-2.1*wet)*dt;
@@ -107,6 +125,7 @@ class DisplacedCar extends SlidingBody {
   constructor(readonly car: StreetCar) {
     super();
     this.set(parkedType(car.code),car,car.yaw,0);
+    this.damage = car.damage;
   }
   park(city: City) {
     const { x,y,z,yaw,car } = this;
@@ -116,7 +135,7 @@ class DisplacedCar extends SlidingBody {
       return Math.abs(h-y)>1.1 ? y : h;
     });
     this.y = pose.y;
-    Object.assign(car,{ x,z,yaw,...pose });
+    Object.assign(car,{ x,z,yaw,...pose,damage:this.damage });
   }
 }
 
@@ -160,7 +179,7 @@ export class VehicleContacts {
       const f = forward*(a.hl-r), l = side*(a.hw-r);
       const x = a.x+f*a.ux+l*a.uz, z = a.z+f*a.uz-l*a.ux;
       p.x = x; p.z = z;
-      if (!city.resolve(p,a.y,r,a.height)) continue;
+      if (!city.resolve(p,a.y+a.lift,r,a.height)) continue;
       const dx = p.x-x, dz = p.z-z, d = Math.hypot(dx,dz);
       if (d < q.depth+1e-7) continue;
       q.depth = d; q.nx = dx/d; q.nz = dz/d;
@@ -177,21 +196,20 @@ export class VehicleContacts {
     let player: VehicleBody | undefined;
     if (controlled instanceof VehicleBody) player = controlled;
     else if (controlled) this.people.push(controlled);
-    if (bike) {
-      bike.brake(dt,city,wet);
-      cars.push(bike);
-    }
-    for (const a of this.sliding) {
-      a.brake(dt,city,wet);
-      cars.push(a);
-    }
+    if (bike) cars.push(bike);
+    for (const a of this.sliding) cars.push(a);
     for (const a of cars) {
+      if (a instanceof SlidingBody) a.brake(dt,city,wet);
       a.supportX = a.supportZ = 0;
       a.x += a.vx*dt; a.z += a.vz*dt;
       if (a.omega) a.face(a.yaw+a.omega*dt);
     }
     if (player) cars.push(player);
     for (const p of this.people) if (p.reaction) advanceWalker(p,dt,city,solids,wet);
+    for (const p of this.people) {
+      const other = p.reaction?.partner;
+      if (other && this.people.includes(other)) separateRider(p,other,dt,city,solids);
+    }
     // 同时碰到多辆车、墙和行人时迭代收敛。无接触时一轮就结束。
     for (let pass=0;pass<4;pass++) {
       let overlap = false;
@@ -200,7 +218,8 @@ export class VehicleContacts {
         for (let j=0;j<i;j++) {
           const b = cars[j], range = a.hl+b.hl+.8;
           if (Math.abs(a.x-b.x)>range || Math.abs(a.z-b.z)>range || Math.abs(a.y-b.y)>2) continue;
-          if (boxContact(a,b,this.hit)) { collide(a,this.hit,b,bike); overlap = true; }
+          if (a.y+a.lift>b.y+b.lift+b.height || b.y+b.lift>a.y+a.lift+a.height) continue;
+          if (boxContact(a,b,this.hit)) { collide(a,this.hit,b); overlap = true; }
         }
       }
       // 每轮最后执行静物与行人约束，后处理的重车也不会把前车推到行人身上。
@@ -214,12 +233,24 @@ export class VehicleContacts {
             this.sliding.push(b);
             cars.push(b);
             collide(a,q,b);
-          } else collide(a,q);
+          } else {
+            const impulse = collide(a,q);
+            // 未被撞移的路边车和玩家停放的车辆仍要在接触一侧留下凹痕。
+            const owner = obstacle.owner ?? obstacle.car;
+            if (owner && impulse>0) {
+              const type = 'code' in owner ? parkedType(owner.code) : owner.type;
+              const damage = dent(obstacle,q,owner.damage,into,impulse/CAR_MASS[type]);
+              if (damage && damage!==owner.damage) {
+                if (obstacle.car) solids.parking.damage(obstacle.car,damage);
+                else owner.damage = damage;
+              }
+            }
+          }
           overlap = true;
         }
         for (const p of this.people) {
           // 人车分离之初仍会短暂重叠，不能让自己的两轮车再把骑手击飞一次。
-          if (a===bike && p===controlled && p.reaction) continue;
+          if (a.detached===p && p.reaction) continue;
           if (Math.abs(p.x-a.x) > a.hl+1.3 || Math.abs(p.z-a.z) > a.hl+1.3) continue;
           if (hitWalker(a,p,this.hit,dt,city,solids)) {
             collide(a,this.hit);
@@ -228,6 +259,10 @@ export class VehicleContacts {
         }
       }
       if (!overlap) break;
+    }
+    for (const a of cars) {
+      if (a.rider) followSaddle(a,dt);
+      if (a instanceof SlidingBody) a.afterStep?.(dt,city);
     }
     cars.length = count;
     this.people.length = walkers;

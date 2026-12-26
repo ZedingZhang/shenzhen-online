@@ -150,11 +150,15 @@ export class MotionFx {
     }
     for (const r of rides) if (r) {
       const { x, y, z } = r.pos, [hl, hw] = CAR_SIZE[r.type];
-      sh.add(x, y, z, r.yaw, r.pitch, r.bank, hw + .45, hl + .43, r.kind === 'car' ? .8 : .45, r.kind === 'car');
+      sh.add(x, y, z, r.yaw, r.pitch, r.bank, hw + .45, hl + .43, r.kind === 'car' ? .8 : .45/(1+2*(r.lift ?? 0)), r.kind === 'car');
     }
     for (const c of traffic.cars) if (c.on) {
       const [hl, hw] = CAR_SIZE[c.type];
-      sh.add(c.x, c.y, c.z, c.yaw, c.pitch, 0, hw + .44, hl + .38, .68, c.type !== 'scooter');
+      sh.add(c.x, c.y, c.z, c.yaw, c.pitch, 0, hw + .44, hl + .38, .68/(1+2*(c.fallen?.lift ?? 0)), c.type !== 'scooter');
+      if (c.fallen && c.rider && !c.rider.reaction) {
+        const w = c.rider;
+        sh.add(w.x,w.y,w.z,w.yaw ?? 0,0,0,.5,.45,.44,false);
+      }
     }
     for (const h of peds.list) if (h.on && h.d<48 && !h.body?.reaction) sh.add(h.x,h.y,h.z,h.yaw,0,0,.5,.45,.44,false);
     for (const w of traffic.contacts?.people ?? []) if (w.reaction) this.impactShadow(w);

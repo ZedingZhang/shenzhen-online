@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { tag, boxG, loft, type G } from './geometry';
+import type { Damage } from './damage';
+import { crumple, panelGeometry, PanelState } from './damageMaterial';
 import { sedan, alloyWheel } from './sedan';
 import { registration, plateParts } from './plates';
 import { plateAtlas, PLATE_GLSL } from './plateAtlas';
@@ -102,6 +104,7 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
       #endif`).replace('#include <begin_vertex>', `#include <begin_vertex>
       if (glow > 9.5 && vReg.x < .5) transformed.x *= 440./480.;`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
+      #define PANEL_TRIM
       varying float vGl;
       varying vec3 vLamp;
       uniform float uNight, uWet;
@@ -157,6 +160,10 @@ export class CarMesh {
   readonly group = new THREE.Group();
   private body = new THREE.Group();
   private paint = paintM.clone();
+  private panels?: PanelState;
+  private surfaces: {mesh: THREE.Mesh; base:G}[] = [];
+  private shell?: THREE.MeshStandardMaterial;
+  private depth?: THREE.MeshDepthMaterial;
   private lamp = new THREE.Vector3();
   readonly glass?: GlassView;
   readonly scooter?: Scooter;
@@ -182,16 +189,22 @@ export class CarMesh {
     const [a,b,glass] = type === 'van' ? van() : detailed ? sedan(type === 'suv') : carGeometry(type);
     this.group.add(this.body);
     this.body.position.y = .54;
-    for (const m of [new THREE.Mesh(a, this.paint), new THREE.Mesh(b, this.trim)]) {
+    this.panels = new PanelState(type);
+    this.shell = crumple(trimMaterial(this.lamp,undefined,this.registration),this.panels);
+    this.depth = crumple(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking}),this.panels);
+    for (const m of [new THREE.Mesh(a,crumple(this.paint,this.panels)),new THREE.Mesh(b,this.shell)]) {
+      m.customDepthMaterial = this.depth;
       m.position.y = -.54;
       m.castShadow = m.receiveShadow = true;
       this.body.add(m);
+      this.surfaces.push({mesh:m,base:m.geometry});
     }
     if (glass) {
       this.glass = new GlassView();
-      this.windows = trimMaterial(this.lamp,this.glass);
+      this.windows = crumple(trimMaterial(this.lamp,this.glass),this.panels);
       const panes = new THREE.Mesh(glass,this.windows);
-      const interior = new THREE.Mesh(cabin(type),this.trim);
+      const interior = new THREE.Mesh(cabin(type),this.shell);
+      this.surfaces.push({mesh:panes,base:glass},{mesh:interior,base:interior.geometry});
       interior.receiveShadow = true;
       panes.position.y = interior.position.y = -.54;
       this.body.add(panes,interior);
@@ -247,6 +260,10 @@ export class CarMesh {
     this.wheels.instanceMatrix.needsUpdate = true;
   }
   get braking() { return this.lamp.y > .5; }
+  setDamage(d?: Damage) {
+    this.panels?.set(d);
+    for (const {mesh,base} of this.surfaces) mesh.geometry = d ? panelGeometry(base) : base;
+  }
   setColor(c: number) { this.paint.color.set(c); }
   animate(distance: number, speed: number, state: Chassis, brake: boolean, steering = 0, city?: City) {
     this.lamp.set(1, state.braking || brake ? 1 : 0, speed < -.1 ? 1 : 0);
@@ -266,6 +283,8 @@ export class CarMesh {
   dispose() {
     this.paint.dispose();
     this.trim.dispose();
+    this.shell?.dispose();
+    this.depth?.dispose();
     this.windows?.dispose();
     this.instruments?.mesh.dispose();
     this.wheels?.dispose();
@@ -307,7 +326,11 @@ function batchGeometry(t: CarType) {
   return pair;
 }
 
-type Batch = { mesh: THREE.InstancedMesh; lamp: THREE.InstancedBufferAttribute; reg: THREE.InstancedBufferAttribute };
+type Batch = {
+  mesh: THREE.InstancedMesh; lamp: THREE.InstancedBufferAttribute; reg: THREE.InstancedBufferAttribute;
+  crush?: THREE.InstancedBufferAttribute; locus?: THREE.InstancedBufferAttribute; damaged: boolean;
+};
+let fleetDamaged: THREE.MeshStandardMaterial | undefined, fleetDepth: THREE.MeshDepthMaterial | undefined;
 let fleetMaterial: THREE.MeshStandardMaterial | undefined;
 export class CarPool {
   readonly group = new THREE.Group();
@@ -344,18 +367,30 @@ export class CarPool {
         mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
         this.group.add(mesh);
-        return { mesh, lamp, reg };
+        const batch: Batch = {mesh,lamp,reg,damaged:false};
+        if (!shared) {
+          const [hl,hw] = CAR_SIZE[t];
+          const crush = batch.crush = new THREE.InstancedBufferAttribute(new Uint8Array(max*4),4,true);
+          const locus = batch.locus = new THREE.InstancedBufferAttribute(new Int8Array(max*4),4,true);
+          geo.setAttribute('crush',crush.setUsage(THREE.DynamicDrawUsage));
+          geo.setAttribute('locus',locus.setUsage(THREE.DynamicDrawUsage));
+          geo.setAttribute('shellSize',new THREE.InstancedBufferAttribute(new Float32Array([hw,hl]),2,false,max));
+        }
+        return batch;
       }));
     }
   }
   begin(eye: THREE.Vector3) {
     this.eye.copy(eye);
-    for (const pair of this.batches.values()) for (const { mesh } of pair) mesh.count = 0;
+    for (const pair of this.batches.values()) for (const b of pair) {
+      b.mesh.count = 0; b.damaged = false;
+    }
   }
-  add(t: CarType, x: number, y: number, z: number, yaw: number, pitch: number, bank: number, color: number, lit = true, braking = false, plateKey = color) {
+  add(t: CarType, x: number, y: number, z: number, yaw: number, pitch: number, bank: number, color: number, lit = true, braking = false, plateKey = color, damage?: Damage) {
     const pos = this.v.set(x, y, z);
     const near = pos.distanceToSquared(this.eye)<72**2;
-    const { mesh, lamp, reg } = this.batches.get(t)![near ? 0 : 1];
+    const batch = this.batches.get(t)![near ? 0 : 1];
+    const { mesh, lamp, reg, crush, locus } = batch;
     const i = mesh.count;
     if (i >= mesh.instanceMatrix.count) return;
     this.mat.compose(pos, this.q.setFromEuler(this.e.set(pitch, yaw, bank)), this.one);
@@ -366,13 +401,31 @@ export class CarPool {
       const id = registration(t,plateKey,this.reg);
       reg.setXYZ(i,id.x,id.y,id.z);
     }
+    if (crush && locus) {
+      if (damage) {
+        batch.damaged = true;
+        const d = damage.depth, p = damage.at;
+        crush.setXYZW(i,d[0],d[1],d[2],d[3]);
+        locus.setXYZW(i,p[0],p[1],p[2],p[3]);
+      } else crush.setXYZW(i,0,0,0,0);
+    }
     mesh.count++;
   }
   end() {
-    for (const pair of this.batches.values()) for (const { mesh, lamp, reg } of pair) {
+    for (const pair of this.batches.values()) for (const { mesh, lamp, reg, damaged, crush, locus } of pair) {
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;
-      for (const a of [mesh.instanceMatrix, mesh.instanceColor!, lamp, reg]) {
+      // 没有损伤时仍走原着色器，不向 GPU 上传额外的实例数据。
+      if (damaged) {
+        mesh.material = fleetDamaged ??= crumple(trimMaterial());
+        mesh.customDepthMaterial = fleetDepth ??= crumple(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking}));
+      } else {
+        mesh.material = fleetMaterial!;
+        mesh.customDepthMaterial = undefined;
+      }
+      const attrs = [mesh.instanceMatrix,mesh.instanceColor!,lamp,reg];
+      if (damaged) attrs.push(crush!,locus!);
+      for (const a of attrs) {
         if (a.usage === THREE.StaticDrawUsage) continue;
         a.clearUpdateRanges();
         a.addUpdateRange(0, mesh.count * a.itemSize);
@@ -398,10 +451,10 @@ export class ParkedCars {
     this.last.x = Infinity;
   }
   remove(t: number) { if (this.tiles.delete(t)) this.last.x = Infinity; }
-  private addCar(x:number, y:number, z:number, yaw:number, code:number, pitch:number, bank:number, slot:number) {
+  private addCar(x:number, y:number, z:number, yaw:number, code:number, pitch:number, bank:number, slot:number, damage?:Damage) {
     const type = parkedType(code), [hl, hw] = CAR_SIZE[type];
     this.contacts.add(x, y, z, yaw, pitch, bank, hw + .47, hl + .41);
-    this.pool.add(type,x,y,z,yaw,pitch,bank,streetColor(code),false,false,slot);
+    this.pool.add(type,x,y,z,yaw,pitch,bank,streetColor(code),false,false,slot,damage);
   }
   update(cam: THREE.Vector3) {
     if (this.version === this.parking.version && cam.distanceToSquared(this.last) < 4 ** 2) return;
@@ -409,8 +462,8 @@ export class ParkedCars {
     this.last.copy(cam);
     this.pool.begin(cam);
     this.contacts.begin(cam);
-    for (const { x,y,z,yaw,code,pitch,bank,slot } of this.parking.parked) {
-      if ((x-cam.x)**2 + (z-cam.z)**2 <= 350**2) this.addCar(x,y,z,yaw,code,pitch,bank,slot);
+    for (const { x,y,z,yaw,code,pitch,bank,slot,damage } of this.parking.parked) {
+      if ((x-cam.x)**2 + (z-cam.z)**2 <= 350**2) this.addCar(x,y,z,yaw,code,pitch,bank,slot,damage);
     }
     const changed = this.parking.changed;
     for (const { data, ox, oz } of this.tiles.values()) {

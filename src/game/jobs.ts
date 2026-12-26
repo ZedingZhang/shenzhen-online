@@ -8,7 +8,7 @@ import { CAR_SIZE } from '../world/vehicles';
 import { carReach } from '../world/parking';
 import { BUGS, CHAT, PAY, PERF, PLACES, RANK, ROLLS, type Quiz } from './data';
 import { officeHours } from './progress';
-import { add, weatherOf } from './state';
+import { add, weatherOf, type Parked } from './state';
 import { makeRng, pick, shuffle } from '../util/math';
 
 export interface Offer { from: string; to: string; ax: number; az: number; bx: number; bz: number; km: number; fee: number; limit: number }
@@ -117,7 +117,7 @@ export class Jobs {
     this.active.waiting = new Bystander(rider);
   }
   cancel(silent = false) { const a = this.active; if (!a) return; a.rider?.dispose(); this.active = null; this.g.ui.job(null); this.g.questTarget(); if (!silent) { add(this.g.s, 'mood', -4); this.g.ui.toast('订单已取消', 'bad'); this.g.save(); } }
-  bump(v: number) { const g = this.g, fix = Math.round(v * v * 0.5); if (v > 7 && g.player.driving) { g.s.money = Math.max(0, g.s.money - fix); g.ui.toast(`碰擦了一下，维修费 ¥${fix}`, 'bad'); } if (g.player.ride === g.car && this.active?.kind === 'ride' && this.active.stage === 1) { this.active.bumps++; g.ui.caption('乘客', pick(['“哎哟！师傅稳一点！”', '“我还不想这么快见到同事……”', '“安全带系好了，没事，没事。”']), 3); } }
+  bump(v: number) { const g = this.g, fix = Math.round(v * v * 0.5); if (v > 7 && g.player.driving) { g.s.money = Math.max(0, g.s.money - fix); g.ui.toast(`车辆受损，维修费 ¥${fix}`, 'bad'); } if (g.player.ride === g.car && this.active?.kind === 'ride' && this.active.stage === 1) { this.active.bumps++; g.ui.caption('乘客', pick(['“哎哟！师傅稳一点！”', '“我还不想这么快见到同事……”', '“安全带系好了，没事，没事。”']), 3); } }
   /** 走到取送点时可以做的事 */
   act(): { text: string; run: () => Promise<void> } | null {
     const a = this.active; if (!a) return null; const g = this.g, p = g.player, x = a.stage ? a.o.bx : a.o.ax, z = a.stage ? a.o.bz : a.o.az, d = Math.hypot(p.pos.x - x, p.pos.z - z); if (a.kind === 'food') { if (d > 7 || Math.abs(p.speed) > 6) return null; return a.stage ? { text: '送达', run: () => this.done() } : { text: `取餐  ${a.o.from}`, run: async () => { await g.ui.fade('“您的餐齐了，慢走”', () => { g.pass(3); }, 300); a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.good(); } }; }
@@ -203,10 +203,11 @@ export class Jobs {
     g.ui.toast('附近没有足够的停车空间，去开阔的路边再试试');
     return null;
   }
-  deliver(kind: 'scooter' | 'car', fee = 0, at = this.spot(kind)) {
+  deliver(kind: 'scooter' | 'car', fee = 0, at: Parked | null = this.spot(kind)) {
     const g = this.g, old = g[kind];
-    if (!at || (old && g.player.ride === old)) return false;
+    if (!at || (old && (g.player.ride === old || g.player.slidingRide === old))) return false;
     if (fee && !g.pay(fee,kind === 'car' ? '代驾挪车' : '挪车费')) return false;
+    if (kind==='car' && old?.damage) at = {...at,damage:old.damage};
     old?.dispose();
     g[kind] = g.park(new Ride(kind,kind === 'car' ? 'sedan' : 'scooter',
       kind === 'car' ? g.s.car!.color : 0xf2c230),at);
@@ -215,7 +216,7 @@ export class Jobs {
   }
   rent(kind: 'scooter' | 'car', buy = false): boolean {
     const g = this.g, s = g.s, at = this.spot(kind);
-    if (!at || (g[kind] && g.player.ride === g[kind])) return false;
+    if (!at || (g[kind] && (g.player.ride === g[kind] || g.player.slidingRide === g[kind]))) return false;
     if (kind === 'scooter') { if (!g.pay(buy ? 2800 : 35, buy ? '买下一辆电动车' : '电动车日租')) return false; s.scooter = { own: buy || !!s.scooter?.own, until: s.day, at: null }; } else { if (!g.pay(180, '新能源车日租')) return false; s.car = { until: s.day, at: null, color: pick([0xf4f5f6, 0x7ea6c4, 0x2f5147, 0x8f959b]) }; } this.deliver(kind,0,at); g.save(); return true;
   }
   async talkAqiang() {

@@ -1,5 +1,6 @@
 // 路边障碍物与镜头避障。局部 +Z 为长轴，+X 为横轴，坐标单位是米。
-import { CAR_SIZE, PARKED_STRIDE, parkedType } from './vehicleSize';
+import type { Damage } from './damage';
+import { CAR_SIZE, PARKED_STRIDE, parkedType, type CarType } from './vehicleSize';
 import { carReach, slotAt, StreetParking, type StreetCar } from './parking';
 import { Cells, type City } from './city';
 import type { TileOut } from './tilegen';
@@ -11,6 +12,7 @@ interface Entrance extends Point { y: number; yaw: number }
 interface Solid extends Point {
   y: number; height: number;
   car?: StreetCar;
+  owner?: { type: CarType; damage?: Damage };
   /** hl 为 0 时是半径 hw 的立柱，其余为有方向的矩形。 */
   hl: number; hw: number; ux: number; uz: number;
 }
@@ -146,8 +148,8 @@ export class Solids {
   remove(t: number) { this.m.delete(t); }
 
   /** 玩家停放的车随存档和租约移动，独立于地块的装卸。返回的清理函数在上车或还车时调用。 */
-  park(p: Point & { y: number }, yaw: number, hl: number, hw: number, height: number) {
-    const box: Solid = { x:p.x, y:p.y, z:p.z, ux:Math.sin(yaw), uz:Math.cos(yaw), hl,hw,height };
+  park(p: Point & { y: number }, yaw: number, hl: number, hw: number, height: number, owner?: Solid['owner']) {
+    const box: Solid = { x:p.x, y:p.y, z:p.z, ux:Math.sin(yaw), uz:Math.cos(yaw), hl,hw,height,owner };
     this.parked.add(box);
     return () => this.parked.delete(box);
   }
@@ -189,14 +191,15 @@ export class Solids {
   }
   private candidate = new Contact();
   /** 车身与整块路边障碍接触。一次只返回最深的一处，接触法线不会和相邻墙面混在一起。 */
-  vehicleContact(a: Box & { y:number; height:number }, hit: Contact) {
+  vehicleContact(a: Box & { y:number; height:number; lift?:number }, hit: Contact) {
     const rx = Math.abs(a.ux)*a.hl+Math.abs(a.uz)*a.hw;
     const rz = Math.abs(a.uz)*a.hl+Math.abs(a.ux)*a.hw;
     hit.depth = 0;
     let obstacle: Solid | undefined;
     const q = this.candidate;
     for (const b of this.query(a.x-rx,a.z-rz,a.x+rx,a.z+rz)) {
-      if (a.y > b.y+b.height || a.y+a.height < b.y || (b.car && this.parking.sliding.has(b.car))) continue;
+      const base = a.y+(a.lift ?? 0);
+      if (base > b.y+b.height || base+a.height < b.y || (b.car && this.parking.sliding.has(b.car))) continue;
       if (b.hl ? boxContact(a,b,q) : circleContact(a,b.x,b.z,b.hw,q)) {
         if (q.depth > hit.depth) { Object.assign(hit,q); obstacle = b; }
       }

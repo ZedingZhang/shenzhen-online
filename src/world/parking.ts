@@ -1,9 +1,11 @@
+import type { Damage } from './damage';
 import { CAR_SIZE, type CarType } from './vehicleSize';
 
 export interface StreetCar {
   slot: number; code: number;
   /** 只受撞击挪过位置，不占用「上次开的车」。 */
   displaced?: true;
+  damage?: Damage;
   x: number; y: number; z: number; yaw: number; pitch: number; bank: number;
 }
 
@@ -19,6 +21,10 @@ export class StreetParking {
   get changed() { return !!this.current || this.moved.size > 0; }
   get parked() { return this.moved.values(); }
   vacant(slot: number) { return slot === this.current?.slot || this.moved.has(slot); }
+  damage(car: StreetCar, damage: Damage) {
+    this.moved.set(car.slot,{...car,damage,displaced:true});
+    this.version++;
+  }
   displace(car: StreetCar) {
     // 原碰撞格还持有 car。复制后只移动副本，原车位按 slot 保持空缺。
     const copy: StreetCar = { ...car, displaced:true };

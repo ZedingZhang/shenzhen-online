@@ -36,6 +36,7 @@ export async function preparePeople(): Promise<PedModel[]> {
 export class Peds {
   group = new THREE.Group(); list: Ped[] = []; private n = 0; private mesh: CrowdMesh; private geos: THREE.BufferGeometry[] = []; private hs: number[] = []; private rigs: { h: Human; p: Ped | null }[] = []; private cand: Edge[] = []; private candT = 0; private bindT = 0; private q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; density = 1; rain = false; private fr = new THREE.Frustum(); private pm = new THREE.Matrix4(); private sp = new THREE.Sphere(new THREE.Vector3(), 1.5);
   private paths: FootPath;
+  private riderRigs: Human[] = [];
   private searches = 0;
   private probe = { x:0, z:0 };
   constructor(private city: City, private nav: Nav, people: PedModel[], readonly max = 190, rigs = 12, private solids = new Solids(city)) {
@@ -63,6 +64,7 @@ export class Peds {
   clear() {
     for (const p of this.list) this.off(p);
     this.candT = this.bindT = 0;
+    for (const h of this.riderRigs) h.group.visible = false;
     this.mesh.begin(); this.mesh.end();
   }
   private off(p: Ped) { p.on = false; p.body = undefined; if (p.rig >= 0) { this.rigs[p.rig].p = null; this.rigs[p.rig].h.group.visible = false; p.rig = -1; } }
@@ -344,7 +346,41 @@ export class Peds {
       }
       if (umbrella) M.addUmbrella(p.x,base,p.z,p.yaw,p.s,p.umb);
     }
-    for (const c of traffic.cars) if (c.on && c.type === 'scooter') { const d = Math.hypot(c.x - px, c.z - pz); this.sp.center.set(c.x,c.y+1,c.z); if (d < 190 && (d <= 47 || this.fr.intersectsSphere(this.sp))) M.person(c.seed % LOOKS, d > 45, c.x - Math.sin(c.yaw) * 0.05, c.y - 0.12, c.z - Math.cos(c.yaw) * 0.05, c.yaw, 1, CLIP.ride, 0.9 + (c.seed % 5) * 0.02); }
+    let riders = 0;
+    for (const c of traffic.cars) if (c.on && c.type==='scooter') {
+      const k = c.seed%LOOKS, p = c.rider;
+      if (p && (c.fallen || p.reaction)) {
+        // 只让本帧受撞的骑手占用额外骨骼，离开时归还。合批模型与真人不同时显示。
+        let h = this.riderRigs[riders++];
+        if (!h) {
+          h = new Human(this.geos[k],1);
+          this.group.add(h.group);
+          this.riderRigs.push(h);
+        }
+        h.mesh.geometry = this.geos[k];
+        h.group.visible = true;
+        if (p.reaction && c.fallen) impactPose(h,p,this.city,dt);
+        else if (c.fallen) {
+          const t = Math.min(1,(c.pickup ?? 0)/.65);
+          h.group.position.set(p.x+(c.x-p.x)*t,p.y-.12*t,p.z+(c.z-p.z)*t);
+          h.group.rotation.set(0,p.yaw ?? 0,0);
+          h.action = t>.72 ? 'ride' : 'move';
+          h.update(dt,Math.min(1.55,Math.hypot(p.vx,p.vz)),footGround(this.city,p,p.yaw ?? 0,1));
+        } else {
+          h.group.position.set(c.x,c.y-.12,c.z);
+          h.group.rotation.set(c.pitch,c.yaw,-.68*p.reaction!.side*p.reaction!.tilt,'YXZ');
+          h.action = 'ride';
+          h.update(dt,0);
+        }
+        continue;
+      }
+      const d = Math.hypot(c.x-px,c.z-pz);
+      this.sp.center.set(c.x,c.y+1,c.z);
+      if (d<190 && (d<=47 || this.fr.intersectsSphere(this.sp))) {
+        M.person(k,d>45,c.x-Math.sin(c.yaw)*.05,c.y-.12,c.z-Math.cos(c.yaw)*.05,c.yaw,1,CLIP.ride,.9+(c.seed%5)*.02);
+      }
+    }
+    for (let i=riders;i<this.riderRigs.length;i++) this.riderRigs[i].group.visible = false;
     M.end();
     return blocks;
   }

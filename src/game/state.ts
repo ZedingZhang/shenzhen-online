@@ -2,10 +2,11 @@
 import type { Order } from './jobs';
 import type { Destination } from './places';
 import type { Look } from '../actors/humanoid';
+import { validDamage, type Damage } from '../world/damage';
 import type { StreetCar } from '../world/parking';
 import { clamp } from '../util/math';
 /** 高度只用于区分桥上、桥下。旧存档缺少 y 时仍在地面恢复。 */
-export interface Parked { x: number; y?: number; z: number; yaw: number }
+export interface Parked { x: number; y?: number; z: number; yaw: number; damage?: Damage }
 export interface Save {
   /** 缺少字段时按旧存档恢复主线，null 表示玩家主动清除了导航。 */
   destination?: Destination | null;
@@ -33,6 +34,9 @@ export function load(): Save | null {
     if (s.street !== undefined && (!Array.isArray(s.street) || !s.street.every(c =>
       c && Number.isSafeInteger(c.slot) && Number.isInteger(c.code) && c.code >= 0 && c.code < 1000 &&
       [c.x,c.y,c.z,c.yaw,c.pitch,c.bank].every(Number.isFinite)))) delete s.street;
+    for (const car of [s.car?.at,...(s.street ?? [])]) {
+      if (car?.damage && !validDamage(car.damage)) delete car.damage;
+    }
     const a = s.order;
     if (a !== undefined && (!a?.o || !['ride','food'].includes(a.kind) || ![0,1].includes(a.stage) ||
         typeof a.o.from !== 'string' || typeof a.o.to !== 'string' ||

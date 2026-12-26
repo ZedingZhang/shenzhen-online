@@ -3,6 +3,7 @@ import type { Input } from '../engine/input';
 import type { Audio } from '../audio/audio';
 import { drawArrow, type CityMap } from './map';
 import { createAtlas, type AtlasOptions } from './atlas';
+import { damageLabel, type Damage } from '../world/damage';
 import { distanceText } from '../game/places';
 
 import { el, esc } from './dom';
@@ -167,10 +168,22 @@ export class UI {
   message(from: string, texts: string[]) { this.note?.remove(); const e = (this.note = this.overlay('vx', `<header><i>${esc(from[0])}</i><b>${esc(from)}</b><small>微信 · 刚刚</small></header>`)); texts.forEach((t, i) => setTimeout(() => { const p = el('p'); p.textContent = t; e.append(p); if (i) this.audio.click(); }, i * 1100)); setTimeout(() => { e.classList.add('gone'); setTimeout(() => e.remove(), 400); }, 6500 + texts.length * 1400); }
   private speedEl: HTMLElement | null = null; private jobEl: HTMLElement | null = null;
   private prevSpeed: number | null = null;
-  speed(v: number | null) {
-    if (this.prevSpeed === v) return;
+  private prevDamage?: Damage;
+  private repairable = false;
+  speed(v: number | null, damage?: Damage, repairable = false) {
+    if (this.prevSpeed===v && this.prevDamage===damage && this.repairable===repairable) return;
+    const box = this.speedEl ??= this.hudEl.appendChild(el('div','speed','<b></b>公里/时<div class="damage"></div>'));
+    box.classList.toggle('on',v!==null);
+    if (v!==null) box.firstElementChild!.textContent = String(v);
+    if (this.prevDamage!==damage || this.repairable!==repairable) {
+      const line = box.lastElementChild!;
+      line.textContent = damage ? damageLabel(damage) : '';
+      if (damage && repairable) line.append(el('kbd','','R'),'修车');
+      this.prevDamage = damage;
+      this.repairable = repairable;
+    }
     this.prevSpeed = v;
-    this.speedEl ??= this.hudEl.appendChild(el('div', 'speed', '<b></b>公里/时')); this.speedEl.classList.toggle('on', v !== null); if (v !== null) this.speedEl.firstElementChild!.textContent = String(v); }
+  }
   /** 进行中的订单 */
   job(j: { title: string; text: string; k: number; hot: boolean } | null) {
     if (!j) { this.jobEl?.remove(); this.jobEl = null; return; }

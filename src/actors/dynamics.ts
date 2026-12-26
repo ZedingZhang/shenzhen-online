@@ -35,7 +35,7 @@ export class Chassis {
   }
 
   /** 单轨模型，先算纵向附着力，再给转向分配剩余抓地力。步长不超过 1/120 秒。 */
-  step(dt: number, v: number, ax: number, ay: number, hand: boolean, wet: number, soft: boolean, slope: number, type: CarType = 'sedan') {
+  step(dt: number, v: number, ax: number, ay: number, hand: boolean, wet: number, soft: boolean, slope: number, type: CarType = 'sedan', power = 1) {
     const grip = traction(soft,wet);
     const spec = DRIVES[type==='van' || type==='suv' ? type : 'sedan'];
     const mass = CAR_MASS[type], speed = Math.abs(v), top = spec.top/3.6;
@@ -61,7 +61,7 @@ export class Chassis {
     } else if (ay>0) {
       // 低速受轮上扭矩和轮胎抓地力限制，高速受功率限制。W 沿用 82% 的油门开度。
       const force = Math.min(spec.force,spec.power*1000/Math.max(1,speed));
-      const drive = Math.min(force*.82/mass,6.8*grip);
+      const drive = Math.min(force*.82*power/mass,6.8*grip);
       const accel = Math.min(drive-resistance,Math.max(-resistance,(top-speed)*.9));
       next = Math.max(0,v+accel*dt);
     } else {

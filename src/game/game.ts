@@ -138,6 +138,7 @@ export class Game {
     const r = new Ride('car',parkedType(car.code),streetColor(car.code),undefined,car.slot);
     r.pos.set(car.x,car.y,car.z);
     r.yaw = car.yaw; r.pitch = car.pitch; r.bank = car.bank;
+    r.damage = car.damage;
     r.sync();
     r.setParked(this.world.solids);
     this.world.scene.add(r.group);
@@ -145,8 +146,11 @@ export class Game {
   }
   private takeStreetCar(car: StreetCar) {
     const r = this.makeStreetCar(car);
+    const parking = this.world.solids.parking;
+    // 下车后停在路边的车仍可能被撞，换车前同步这段时间的新损伤。
+    if (this.streetCar && parking.current) parking.current.damage = this.streetCar.damage;
     this.streetCar?.dispose();
-    this.world.solids.parking.select(car);
+    parking.select(car);
     // 按键处理在本帧街景更新之后，立即撤下原车和阴影，避免首帧出现两辆车。
     this.world.props.parked.update(this.cam.cam.position);
     this.streetCar = r;
@@ -155,6 +159,7 @@ export class Game {
   park(r: Ride, at: Parked) {
     r.pos.set(at.x,this.world.city.spawnHeight(at.x,at.z,at.y),at.z);
     r.yaw = at.yaw;
+    if (r.kind==='car') r.damage = at.damage;
     r.park(this.world);
     this.world.scene.add(r.group);
     return r;
@@ -202,13 +207,13 @@ export class Game {
     s.z = p.pos.z;
     s.y = this.world.city.heightAt(s.x,s.z,p.pos.y);
     s.yaw = p.yaw;
-    const at = (r: Ride | null): Parked | null => r ? { x:r.pos.x, y:r.pos.y, z:r.pos.z, yaw:r.yaw } : null;
+    const at = (r: Ride | null): Parked | null => r ? { x:r.pos.x, y:r.pos.y, z:r.pos.z, yaw:r.yaw, damage:r.damage } : null;
     if (s.scooter) s.scooter.at = at(this.scooter);
     if (s.car) s.car.at = at(this.car);
     const parking = this.world.solids.parking, r = this.streetCar;
     if (r && parking.current) {
       const { x,y,z } = r.pos;
-      Object.assign(parking.current,{ x,y,z,yaw:r.yaw,pitch:r.pitch,bank:r.bank });
+      Object.assign(parking.current,{ x,y,z,yaw:r.yaw,pitch:r.pitch,bank:r.bank,damage:r.damage });
     }
     s.street = parking.snapshot();
     s.riding = !p.ride ? undefined : p.ride === r ? 'street' : p.ride === this.car ? 'car' :
@@ -226,7 +231,7 @@ export class Game {
   pass(min: number, sleep = false) { const s = this.s, h = min / 60; s.hour += h; if (!sleep) { add(s, 'sat', -3.6 * h); add(s, 'energy', -3 * h); add(s, 'mood', -0.4 * h); } while (s.hour >= 24) { s.hour -= 24; s.day++; this.midnight(); } }
   private midnight() {
     const s = this.s, h = HOMES.find((q) => q.id === s.home); if (h) { if (s.money >= h.day) { s.money -= h.day; this.ui.toast(`房租 −¥${h.day}（${h.name}）`); } else if (h.id !== 'hostel') { s.home = 'hostel'; s.money += h.deposit; add(s, 'mood', -18); this.ui.message('房东', ['这边房租没有收到，房子先收回来了。', `押金 ¥${h.deposit} 退你，青旅那边还有床位。`]); } else { add(s, 'mood', -12); this.ui.message('陈姨', ['今晚的床位钱先记着。', '人没事就好，明天去跑几单。']); } }
-    for (const k of ['scooter', 'car'] as const) { const r = s[k]; if (r && 'until' in r && !(k === 'scooter' && s.scooter!.own) && r.until < s.day) { const ride = this[k]; if (this.player.ride !== ride || !ride) { ride?.dispose(); this[k] = null; s[k] = null; this.ui.toast(k === 'car' ? '租的车到期，已被收回' : '租的电动车到期，已被收回'); } else r.until = s.day; } }
+    for (const k of ['scooter', 'car'] as const) { const r = s[k]; if (r && 'until' in r && !(k === 'scooter' && s.scooter!.own) && r.until < s.day) { const ride = this[k]; if (!ride || (this.player.ride !== ride && this.player.slidingRide !== ride)) { ride?.dispose(); this[k] = null; s[k] = null; this.ui.toast(k === 'car' ? '租的车到期，已被收回' : '租的电动车到期，已被收回'); } else r.until = s.day; } }
   }
   /** 任务推进：满足当前一步就跳到下一步 */
   check() {
@@ -396,7 +401,7 @@ export class Game {
     else if (v>5) {
       add(this.s,'energy',-2);
       add(this.s,'mood',-2);
-      this.ui.toast(this.player.ride ? '撞了一下，慢点骑' : '被车撞倒了，过马路看着点','bad');
+      this.ui.toast(this.player.slidingRide ? '摔下车了，等车停稳后按 F 扶起' : this.player.ride ? '撞了一下，慢点骑' : '被车撞倒了，过马路看着点','bad');
     }
     if (!this.player.reaction || v>5) this.crashT = 2.5;
   }
@@ -500,7 +505,7 @@ export class Game {
       for (const r of [this.car,this.streetCar]) if (r && p.ride !== r)
         bl.push({ x:r.pos.x,z:r.pos.z,y:r.pos.y,r:1.4,vx:0,vz:0 });
       this.traffic.density = this.flow();
-      this.traffic.plan(dt,w.time,p.pos.x,p.pos.z,this.engine.camera,bl);
+      this.traffic.plan(dt,w.time,p.pos.x,p.pos.z,this.engine.camera,bl,p.driving && p.groundSpeed<.75 ? p.body : undefined);
       p.update(dt, I, this.cam.yaw);
       if (this.shotMode) this.screens.shotFrame(dt);
       else if (this.cine) this.cineFrame();
@@ -651,6 +656,17 @@ export class Game {
       if (I.hit('Escape')) this.screens.pause();
       return;
     }
+    const ride = this.player.ride;
+    if (ride?.damage && I.hit('KeyR')) {
+      if (!this.player.canDismount) this.ui.toast('停稳后才能修车');
+      else {
+        ride.damage = this.player.body.damage = undefined;
+        this.audio.click();
+        this.ui.toast('车辆已修复','good');
+        this.save();
+      }
+      return;
+    }
     const f = I.hit('KeyF'), e = I.hit('KeyE');
     this.actT -= dt;
     if (this.actT <= 0 || e || f) { this.actT = .09; this.act = this.look(!e); }
@@ -683,7 +699,7 @@ export class Game {
         : '<kbd>Tab</kbd>手机<kbd>M</kbd>地图<kbd>P</kbd>拍照<kbd>F</kbd>上车<kbd>Shift</kbd>跑';
       ui.hud({ time: hhmm(s.hour), date: `第 ${s.day} 天 ${WEEK[weekday(s.day)]} · ${{ sunny: '晴', cloudy: '多云', rain: '下雨' }[this.world.sky.weather]} ${tempOf(s.day, s.hour)}℃`, next: s.sat < 20 ? { text: '肚子咕咕叫，找点吃的', hot: true } : s.energy < 18 ? { text: '困得不行了，回去睡一觉', hot: true } : null, quest: q ? { title: q.ch + ' · ' + q.title, step: q.step, dist: d && !this.jobs.active ? `${d.name} · ${ui.dist(len)}` : q.tip } : { title: '自由生活', step: '主线已完成', dist: d ? `${d.name} · ${ui.dist(len)}` : '' }, sat: s.sat, energy: s.energy, mood: s.mood, money: s.money, stamina: p.supportsSprint ? p.stamina : 1, exhausted: p.exhausted, keys });
     }
-    ui.speed(p.ride ? Math.round(p.groundSpeed*3.6) : null);
+    ui.speed(p.ride ? Math.round(p.groundSpeed*3.6) : null,p.ride?.damage,p.canDismount);
     if (this.hudT <= 0) { this.hudT = 0.5; this.marks = this.markers(); this.labelT -= 0.5; if (this.labelT <= 0) { this.labelT = 2; this.label = this.world.city.label(p.pos.x, p.pos.z); const inD = this.world.city.inDistrict(p.pos.x, p.pos.z); if (!inD && this.outT <= 0) { this.outT = 60; this.ui.toast('已经出了南山区，第一版的内容都在南山'); } this.outT -= 2; } } ui.minimap(p.pos.x, p.pos.z, this.cam.yaw, p.yaw, this.marks, this.route, this.label, p.driving);
   }
   private markers(): MapMark[] {
