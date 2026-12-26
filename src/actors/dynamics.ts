@@ -2,6 +2,7 @@
 import { clamp, damp, smooth } from '../util/math';
 
 export const WHEELBASE = 2.84;
+export const PLAYER_AXLES = { front: WHEELBASE / 2, rear: -WHEELBASE / 2, halfTrack: .798 };
 export const TYRE_RADIUS = 0.34;
 const towardZero = (v: number, change: number) => Math.abs(v) <= change ? 0 : v - Math.sign(v) * change;
 

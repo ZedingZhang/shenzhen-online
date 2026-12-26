@@ -4,22 +4,49 @@ import { Human, buildHumanGeometry, type Look } from './humanoid';
 import { RideBike } from './bike';
 import { helmet } from './helmet';
 import { B } from './figure';
-import { Chassis, WHEELBASE, bikeBrake } from './dynamics';
+import { Chassis, PLAYER_AXLES, bikeBrake } from './dynamics';
 import type { Solids } from '../world/solids';
 import type { World } from '../world/world';
 import type { Traffic } from '../world/traffic';
 import { CAR_SIZE, CarMesh, type CarType } from '../world/vehicles';
-import { Surf } from '../world/city';
+import { wheelPlane } from '../world/vehicleSize';
+import { Surf, type City } from '../world/city';
 import { SHELTER_WET } from '../world/rainCover';
 import type { Input } from '../engine/input';
 import { clamp, damp, dampAngle, wrapPi } from '../util/math';
 
 export type RideKind = 'bike' | 'scooter' | 'car';
+
+function carPose(city: City, { x, y, z }: THREE.Vector3, ux: number, uz: number, parking = false) {
+  // 读档时远处街区可能还没加载。保留存档的道路层，避免把默认的路缘高度加到车上。
+  const terrainOnly = parking && !city.raster.has(city.tileOf(x,z)) && !city.deckAt(x,z,y);
+  const pose = wheelPlane(ux,uz,PLAYER_AXLES,(dx,dz) => {
+    if (terrainOnly) return city.ground(x+dx,z+dz);
+    const h = city.heightAt(x+dx,z+dz,y+.35);
+    return Math.abs(h-y) > 1.1 ? y : h; // 桥边单个轮胎采到下层时不把车拉下去。
+  });
+  pose.y = terrainOnly ? y : Math.max(pose.y,city.heightAt(x,z,y+.35)-.06);
+  pose.pitch = clamp(pose.pitch,-.35,.35);
+  pose.bank = clamp(pose.bank,-.16,.16);
+  return pose;
+}
+
 /** 一辆能骑能开的车；没人骑时停在原地 */
 export class Ride {
   pos = new THREE.Vector3(); yaw = 0; pitch = 0; bank = 0; group: THREE.Group; bike: RideBike | null = null; mesh: CarMesh | null = null;
   constructor(readonly kind: RideKind, readonly type: CarType, color: number, private release?: () => void) { if (kind === 'bike') { this.bike = new RideBike(color); this.group = this.bike.group; } else { this.mesh = new CarMesh(type, color); this.group = this.mesh.group; } this.group.rotation.order = 'YXZ'; }
   private unpark?: () => void;
+  park(world: World) {
+    if (this.kind === 'car') {
+      const pose = carPose(world.city,this.pos,Math.sin(this.yaw),Math.cos(this.yaw),true);
+      this.pos.y = pose.y;
+      this.pitch = pose.pitch;
+      this.bank = pose.bank;
+    }
+    this.sync();
+    this.mesh?.park();
+    this.setParked(world.solids);
+  }
   setParked(solids?: Solids) {
     this.unpark?.();
     this.unpark = undefined;
@@ -95,9 +122,7 @@ export class Player {
       break;
     }
     if (!safe && !force) return null;
-    r.sync();
-    r.mesh?.park();
-    r.setParked(this.w.solids);
+    r.park(this.w);
     this.ride = null;
     this.human.action = 'move';
     this.resetMotion();
@@ -262,17 +287,10 @@ export class Player {
     }
     this.speed = v;
     this.grounded = true;
-    // 四个轮胎接地点决定坡度和横坡，桥边悬空的一只轮子不会把整辆车拉向地面。
-    const sample = (along: number, side: number) => {
-      const h = C.heightAt(this.pos.x + ux * along + uz * side, this.pos.z + uz * along - ux * side, y + .35);
-      return Math.abs(h - y) > 1.1 ? y : h;
-    };
-    const l = WHEELBASE / 2, b = hw - .13;
-    const fl = sample(l, b), fr = sample(l, -b), bl = sample(-l, b), br = sample(-l, -b);
-    const h = Math.max((fl + fr + bl + br) / 4, C.heightAt(this.pos.x, this.pos.z, y + .35) - .06);
-    this.pos.y = damp(y, h, 18, dt);
-    rd.pitch = damp(rd.pitch, clamp(-Math.atan2((fl + fr - bl - br) / 2, 2 * l), -.35, .35), 12, dt);
-    rd.bank = damp(rd.bank, clamp(Math.atan2((fl + bl - fr - br) / 2, 2 * b), -.16, .16), 12, dt);
+    const pose = carPose(C,this.pos,ux,uz);
+    this.pos.y = damp(y,pose.y,18,dt);
+    rd.pitch = damp(rd.pitch,pose.pitch,12,dt);
+    rd.bank = damp(rd.bank,pose.bank,12,dt);
   }
 }
 

@@ -54,7 +54,7 @@ export class Traffic {
       this.sp.radius = HL(c.type) + 1;
       // 近处即使在背后也会投下影子，远车只保留视野内的。
       if (this.sp.center.distanceToSquared(cam.position) < 85 ** 2 || this.fr.intersectsSphere(this.sp)) {
-        this.pool.add(c.type, c.x, c.y, c.z, c.yaw, c.pitch, c.color, true, c.braking);
+        this.pool.add(c.type, c.x, c.y, c.z, c.yaw, c.pitch, 0, c.color, true, c.braking);
       }
     }
     this.sp.radius = 4;

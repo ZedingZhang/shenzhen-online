@@ -9,3 +9,42 @@ export const CAR_SIZE: Record<CarType,[halfLength:number,halfWidth:number,height
   scooter: [.9,.32,1.2],
 };
 export const parkedType = (code: number) => code < 560 ? 'sedan' : code < 920 ? 'suv' : 'van';
+
+/** 车辆局部坐标，+Z 向前，+X 向左。面包车前后轴到模型原点的距离不同。 */
+export const CAR_AXLES = { front: 1.42, rear: -1.42, halfTrack: .82 };
+export const VAN_AXLES = { front: 1.62, rear: -1.65, halfTrack: .82 };
+export const PARKED_STRIDE = 7; // x, y, z, yaw, 变体, pitch, bank
+type Sample = (dx: number, dz: number) => number;
+
+/** 用四个轮胎下的路面拟合支撑平面。sample 接收相对车心的世界坐标偏移。 */
+export function wheelPlane(ux: number, uz: number, axles: typeof CAR_AXLES, sample: Sample) {
+  const { front, rear, halfTrack } = axles;
+  const sx = uz * halfTrack, sz = -ux * halfTrack;
+  const fl = sample(ux * front + sx, uz * front + sz), fr = sample(ux * front - sx, uz * front - sz);
+  const bl = sample(ux * rear + sx, uz * rear + sz), br = sample(ux * rear - sx, uz * rear - sz);
+  const rise = (fl + fr - bl - br) / (2 * (front - rear));
+  const cross = (fl + bl - fr - br) / (4 * halfTrack);
+  const y = (fl + fr + bl + br) / 4 - rise * (front + rear) / 2;
+  // 模型和接触阴影都按 YXZ 旋转，横坡要在已俯仰的局部坐标中计算。
+  const pitch = -Math.atan(rise), bank = Math.atan(cross * Math.cos(pitch));
+  return { y, pitch, bank };
+}
+
+/** 静态车位只在生成街区时计算。折坡上轮胎旋转后的实际落点可能已跨到另一个地形三角形。 */
+export function parkedPose(ux: number, uz: number, axles: typeof CAR_AXLES, sample: Sample) {
+  const { front, rear, halfTrack } = axles;
+  const { pitch, bank } = wheelPlane(ux,uz,axles,sample);
+  if (Math.abs(pitch) > .35 || Math.abs(bank) > .35) return null;
+  const cp = Math.cos(pitch), sp = Math.sin(pitch), cb = Math.cos(bank), sb = Math.sin(bank);
+  // 将每个轮胎底点按 YXZ 旋转，反推该轮刚好触地时车心的高度。
+  const support = (x: number, z: number) => {
+    const side = x * cb, along = z * cp + x * sb * sp, rise = x * sb * cp - z * sp;
+    return sample(ux * along + uz * side, uz * along - ux * side) - rise;
+  };
+  const fl = support(halfTrack,front), fr = support(-halfTrack,front);
+  const bl = support(halfTrack,rear), br = support(-halfTrack,rear);
+  const y = Math.min(fl,fr,bl,br);
+  // 最低的一轮落地时，其他轮胎最多压入路面 3 cm，超出则不设车位和碰撞盒。
+  if (Math.max(fl,fr,bl,br) - y > .03) return null;
+  return { y, pitch, bank };
+}

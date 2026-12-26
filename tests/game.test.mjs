@@ -27,7 +27,7 @@ const { buildTile, massMesh } = await load('world/tilegen');
 const { GlassView } = await load('world/glass');
 const { Grass } = await load('world/trees');
 const { sedan, alloyWheel } = await load('world/sedan');
-const { CarPool, CAR_TYPES } = await load('world/vehicles');
+const { CarPool, CAR_TYPES, ParkedCars } = await load('world/vehicles');
 
 function flatCity() {
   return {
@@ -208,8 +208,8 @@ test('近远车共用实例池，切换细节不重复绘制，无非法几何�
   const pool = new CarPool(CAR_TYPES, 8);
   pool.begin(new Vector3());
   for (const type of CAR_TYPES) {
-    pool.add(type, 5, 0, 0, 0, 0, 0xff1010, true, true);
-    pool.add(type, 99, 0, 0, 0, 0, 0x222222, false);
+    pool.add(type, 5, 0, 0, 0, 0, 0, 0xff1010, true, true);
+    pool.add(type, 99, 0, 0, 0, 0, 0, 0x222222, false);
   }
   pool.end();
   for (const mesh of pool.group.children) {
@@ -223,6 +223,92 @@ test('近远车共用实例池，切换细节不重复绘制，无非法几何�
   for (const g of [...sedan(), alloyWheel(), ...pool.group.children.map(m => m.geometry)]) {
     for (const attr of Object.values(g.attributes)) assert.ok(attr.array.every(Number.isFinite));
   }
+});
+
+test('平地和斜坡车位按各车型轮距落地，过陡或四轮无法同时落地的位置不设车位', async () => {
+  const { CAR_AXLES, VAN_AXLES, parkedPose } = await load('world/vehicleSize');
+  const { carGeometry } = await load('world/vehicles');
+  for (const type of ['sedan','suv','van']) {
+    const axles = type === 'van' ? VAN_AXLES : CAR_AXLES;
+    for (const grade of [0,.12,-.12]) {
+      const road = (x,z) => 8.15 + grade*(x+.4*z);
+      const yaw = 1.2, pose = parkedPose(Math.sin(yaw),Math.cos(yaw),axles,road);
+      const g = new Group();
+      g.rotation.set(pose.pitch,yaw,pose.bank,'YXZ');
+      g.position.y = pose.y;
+      g.updateMatrix();
+      const vertices = carGeometry(type)[1].attributes.position;
+      const low = [Infinity,Infinity,Infinity,Infinity], p = new Vector3();
+      for (let i=0; i<vertices.count; i++) {
+        p.fromBufferAttribute(vertices,i);
+        const corner = (p.x > 0 ? 1 : 0) + (p.z > 0 ? 2 : 0);
+        p.applyMatrix4(g.matrix);
+        low[corner] = Math.min(low[corner],p.y-road(p.x,p.z));
+      }
+      for (const clearance of low) near(clearance,0,1e-5);
+    }
+  }
+  assert.equal(parkedPose(0,1,CAR_AXLES,(x,z) => z*.6),null);
+  assert.equal(parkedPose(0,1,CAR_AXLES,(x,z) => x*z*.05),null);
+});
+
+test('南头文化街坡道两辆路边车的四轮和接触阴影贴合路面，切换远景姿态不变', () => {
+  const city = City.from(...mapFiles(),false), t = city.tileOf(-2188,-1665);
+  const ox = city.bounds[0]+(t%city.nx)*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+  const parked = new ParkedCars();
+  parked.add(t,buildTile(city,t).props.parked,ox,oz);
+  const targets = [[-2187.98,-1668.53],[-2188.52,-1662.16]];
+  for (const far of [false,true]) {
+    parked.update(new Vector3(far ? -2290 : -2192,11,-1665));
+    let cars = 0, shadows = 0;
+    for (const mesh of parked.group.children) for (let i=0; i<mesh.count; i++) {
+      const matrix = new Matrix4();
+      mesh.getMatrixAt(i,matrix);
+      const center = new Vector3().setFromMatrixPosition(matrix);
+      if (!targets.some(([x,z]) => Math.hypot(center.x-x,center.z-z) < .02)) continue;
+      const shadow = !!mesh.geometry.attributes.curve;
+      if (shadow) shadows++;
+      else cars++;
+      const scale = new Vector3().setFromMatrixScale(matrix);
+      for (const side of [-.82,.82]) for (const axle of [-1.42,1.42]) {
+        const p = new Vector3(side/scale.x,0,axle/scale.z).applyMatrix4(matrix);
+        near(p.y,city.ground(p.x,p.z) + (shadow ? .026 : 0),.01);
+      }
+    }
+    assert.equal(cars,2);
+    assert.equal(shadows,far ? 0 : 2);
+  }
+});
+
+test('租车读档和下车后立即按坡向停稳，街区未加载也保留路面或桥面高度', async () => {
+  const { Game } = await load('game/game');
+  const city = City.from(...mapFiles(),false), p = actor(false);
+  const world = Object.assign(p.w,{city,solids:new Solids(city),scene:new Group()});
+  // 只需车辆根节点，省去依赖浏览器画布的车牌。
+  const car = Object.assign(Object.create(Ride.prototype),{
+    kind:'car',type:'sedan',pos:new Vector3(),group:new Group(),
+  });
+  car.group.rotation.order = 'YXZ';
+  const check = (heightAt) => {
+    car.group.updateMatrix();
+    for (const side of [-.798,.798]) for (const axle of [-1.42,1.42]) {
+      const q = new Vector3(side,0,axle).applyMatrix4(car.group.matrix);
+      near(q.y,heightAt(q.x,q.z),.001);
+    }
+  };
+  const x = -2187.98, z = -1668.53, y = city.ground(x,z), t = city.tileOf(x,z);
+  for (const yaw of [3.057,3.057-Math.PI]) {
+    Game.prototype.park.call({world},car,{x,y,z,yaw});
+    check((u,v) => city.ground(u,v));
+  }
+  city.raster.set(t,buildTile(city,t).raster);
+  p.mount(car);
+  car.pitch = car.bank = 0;
+  assert.equal(p.dismount(),car);
+  check((u,v) => city.ground(u,v));
+  Game.prototype.park.call({world},car,{x:-816.85,z:-1472.65,y:28.12,yaw:-3.133665});
+  check((u,v) => city.heightAt(u,v,28.12));
+  car.dispose();
 });
 
 function mapFiles() {
@@ -1170,7 +1256,7 @@ test('短拐点有近身箭头，坡道箭头朝上，拍照时全部隐藏', as
 test('南头文化街临停车辆与建筑留有间距，路过车流绕开车列和楼角', async t => {
   const {PerspectiveCamera} = await import('three');
   const {Traffic} = await load('world/traffic'), {Nav} = await load('world/nav');
-  const {CAR_SIZE,parkedType} = await load('world/vehicleSize');
+  const {CAR_SIZE,PARKED_STRIDE,parkedType} = await load('world/vehicleSize');
   const city = City.from(...mapFiles(),false), solids = new Solids(city);
   const x = -2190, z = -1691, y = city.ground(x,z), camera = new PerspectiveCamera(60,16/9,.1,3000);
   camera.position.set(x,y+2,z+7);
@@ -1183,7 +1269,7 @@ test('南头文化街临停车辆与建筑留有间距，路过车流绕开车�
     const cars = tile.props.parked;
     city.raster.set(id,tile.raster);
     solids.add(tile,ox,oz);
-    for (let i = 0; i < cars.length; i += 5) {
+    for (let i = 0; i < cars.length; i += PARKED_STRIDE) {
       const [u,h,v,yaw,code] = cars.subarray(i,i+5);
       const [hl,hw,height] = CAR_SIZE[parkedType(code)];
       for (const k of [-1,0,1]) {

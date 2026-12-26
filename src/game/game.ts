@@ -119,8 +119,7 @@ export class Game {
   park(r: Ride, at: Parked) {
     r.pos.set(at.x,this.world.city.spawnHeight(at.x,at.z,at.y),at.z);
     r.yaw = at.yaw;
-    r.sync();
-    r.setParked(this.world.solids);
+    r.park(this.world);
     this.world.scene.add(r.group);
     return r;
   }

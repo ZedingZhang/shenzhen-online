@@ -4,16 +4,24 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { tag, boxG, loft, type G } from './geometry';
 import { sedan, alloyWheel, licencePlate } from './sedan';
 import { Scooter } from './scooter';
-import { TYRE_RADIUS, WHEELBASE, type Chassis } from '../actors/dynamics';
+import { PLAYER_AXLES, TYRE_RADIUS, WHEELBASE, type Chassis } from '../actors/dynamics';
 import { env } from './materials';
 import { ContactShadows } from './contact';
 import { GlassView, GLASS as GLASS_GLSL } from './glass';
 
-import { CAR_SIZE, parkedType, type CarType } from './vehicleSize';
+import { CAR_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, type CarType } from './vehicleSize';
 export { CAR_SIZE, type CarType } from './vehicleSize';
 export const CAR_TYPES: CarType[] = ['sedan', 'suv', 'taxi', 'bus', 'van', 'scooter'];
 
-const wheels = (r: number, w: number, x: number, zs: number[]): G[] => zs.flatMap((z) => [-1, 1].flatMap((s) => [tag(new THREE.CylinderGeometry(r, r, w, 18).rotateZ(Math.PI / 2).translate(x * s, r, z), 0x17181a), tag(new THREE.CylinderGeometry(r * 0.62, r * 0.62, w + 0.02, 10).rotateZ(Math.PI / 2).translate(x * s, r, z), 0xa8adb2), tag(new THREE.CylinderGeometry(r * 0.2, r * 0.2, w + 0.04, 8).rotateZ(Math.PI / 2).translate(x * s, r, z), 0x44484c)]));
+const wheels = (r: number, w: number, x: number, zs: number[]): G[] => {
+  // 轮胎底部是正十八边形的一条边，用内切半径让这条边落在模型的 y=0 平面。
+  const segments = 18, y = r * Math.cos(Math.PI / segments);
+  return zs.flatMap((z) => [-1, 1].flatMap((s) => [
+    tag(new THREE.CylinderGeometry(r, r, w, segments).rotateZ(Math.PI / 2).translate(x * s, y, z), 0x17181a),
+    tag(new THREE.CylinderGeometry(r * .62, r * .62, w + .02, 10).rotateZ(Math.PI / 2).translate(x * s, y, z), 0xa8adb2),
+    tag(new THREE.CylinderGeometry(r * .2, r * .2, w + .04, 8).rotateZ(Math.PI / 2).translate(x * s, y, z), 0x44484c),
+  ]));
+};
 const lamps = (w: number, y: number, zf: number, zb: number, h = 0.12): G[] => [-1, 1].flatMap((s) => [tag(boxG(0.34, h, 0.1, s * (w - 0.22), y, zf), 0xf4f6f8, 1), tag(boxG(0.36, h, 0.08, s * (w - 0.2), y + 0.14, zb), 0xa01418, 2)]);
 const GLASS = 0x11161a, PLATE = 0xbfe8c4;
 
@@ -30,13 +38,13 @@ function model(t: CarType): [G, G] {
   }
   const paint: G[] = [], g: G[] = [];
   if (t === 'van') {
-    paint.push(loft([[-2.7, 0.86, 0.36, 1.98], [-2.6, 0.95, 0.26, 2.05], [0.9, 0.95, 0.24, 2.08], [1.5, 0.94, 0.24, 1.94], [2.15, 0.92, 0.26, 1.16], [2.55, 0.86, 0.3, 0.92], [2.7, 0.7, 0.4, 0.74]], 0.22)); g.push(tag(loft([[1.12, 0.84, 1.16, 1.92], [1.5, 0.85, 1.14, 1.87], [2.1, 0.82, 1.1, 1.24]], 0.3), GLASS), tag(boxG(1.93, 0.52, 0.8, 0, 1.5, 0.85), GLASS), ...wheels(0.34, 0.24, 0.82, [-1.65, 1.62]), ...lamps(0.9, 0.7, 2.58, -2.68));
+    paint.push(loft([[-2.7, 0.86, 0.36, 1.98], [-2.6, 0.95, 0.26, 2.05], [0.9, 0.95, 0.24, 2.08], [1.5, 0.94, 0.24, 1.94], [2.15, 0.92, 0.26, 1.16], [2.55, 0.86, 0.3, 0.92], [2.7, 0.7, 0.4, 0.74]], 0.22)); g.push(tag(loft([[1.12, 0.84, 1.16, 1.92], [1.5, 0.85, 1.14, 1.87], [2.1, 0.82, 1.1, 1.24]], 0.3), GLASS), tag(boxG(1.93, 0.52, 0.8, 0, 1.5, 0.85), GLASS), ...wheels(0.34, 0.24, VAN_AXLES.halfTrack, [VAN_AXLES.rear, VAN_AXLES.front]), ...lamps(0.9, 0.7, 2.58, -2.68));
   } else {
     const s = t === 'suv' ? 0.16 : t === 'taxi' ? 0.1 : 0, L = t === 'taxi' ? 0.97 : 1;
     paint.push(loft(([[-2.38, 0.66, 0.42, 0.82], [-2.28, 0.82, 0.3, 0.94], [-1.8, 0.91, 0.2, 1.0], [-0.8, 0.93, 0.17, 0.99], [0.7, 0.93, 0.17, 0.95], [1.5, 0.91, 0.19, 0.86], [2.05, 0.85, 0.22, 0.77], [2.3, 0.72, 0.28, 0.68], [2.38, 0.5, 0.36, 0.6]] as [number, number, number, number][]).map(([z, w, a, b]) => [z * L, w + s * 0.2, a + s * 0.4, b + s] as [number, number, number, number]), 0.44));
     const back = t === 'sedan' ? -1.95 : -2.2, rb = t === 'sedan' ? -1.05 : -1.75, top = 1.44 + s * 1.5; g.push(tag(loft([[back, 0.66, 0.86 + s, 0.98 + s], [rb, 0.7, 0.86 + s, top - 0.06], [-0.4, 0.72, 0.86 + s, top], [0.3, 0.71, 0.84 + s, top - 0.05], [1.25, 0.72, 0.8 + s, 0.9 + s]], 0.42), GLASS)); paint.push(loft([[rb - 0.12, 0.56, top - 0.12, top - 0.04], [rb + 0.1, 0.6, top - 0.1, top + 0.012], [-0.4, 0.62, top - 0.08, top + 0.03], [0.24, 0.6, top - 0.1, top - 0.015], [0.4, 0.55, top - 0.14, top - 0.07]], 0.5));
     for (const x of [-1, 1]) { paint.push(boxG(0.2, 0.12, 0.13, x * 0.98, 0.98 + s, 0.74)); for (const z of [0.02, -1.0]) g.push(tag(boxG(0.03, top - 0.98 - s, 0.07, x * 0.715, (top + 0.86 + s) / 2, z), 0x0c0e10)); }
-    g.push(...wheels(0.33 + s * 0.2, 0.23, 0.82, [-1.42 * L, 1.42 * L]), ...lamps(0.86, 0.66 + s, 2.22 * L, -2.32 * L), tag(boxG(0.9, 0.12, 0.05, 0, 0.42 + s, 2.36 * L), 0x1a1c1e), tag(boxG(0.44, 0.13, 0.03, 0, 0.5 + s, 2.4 * L), PLATE), tag(boxG(0.44, 0.13, 0.03, 0, 0.62 + s, -2.39 * L), PLATE)); if (t === 'taxi') g.push(tag(boxG(0.62, 0.16, 0.2, 0, top + 0.1, -0.35), 0xf2f6ff, 3));
+    g.push(...wheels(0.33 + s * 0.2, 0.23, CAR_AXLES.halfTrack, [CAR_AXLES.rear * L, CAR_AXLES.front * L]), ...lamps(0.86, 0.66 + s, 2.22 * L, -2.32 * L), tag(boxG(0.9, 0.12, 0.05, 0, 0.42 + s, 2.36 * L), 0x1a1c1e), tag(boxG(0.44, 0.13, 0.03, 0, 0.5 + s, 2.4 * L), PLATE), tag(boxG(0.44, 0.13, 0.03, 0, 0.62 + s, -2.39 * L), PLATE)); if (t === 'taxi') g.push(tag(boxG(0.62, 0.16, 0.2, 0, top + 0.1, -0.35), 0xf2f6ff, 3));
   }
   return [mergeGeometries(paint.map((q) => (q.attributes.glow ? q : tag(q, 0xffffff))))!, mergeGeometries(g)!];
 }
@@ -161,10 +169,10 @@ export class CarMesh {
     // 阿克曼转向，内侧前轮比外侧多转一点。
     const curvature = Math.tan(steer) / WHEELBASE;
     for (let i = 0; i < 4; i++) {
-      const side = (i & 1) ? 1 : -1, front = i >= 2, x = side * .798;
+      const side = (i & 1) ? 1 : -1, front = i >= 2, x = side * PLAYER_AXLES.halfTrack;
       const angle = front ? Math.atan(WHEELBASE * curvature / (1 - x * curvature)) : 0;
       this.euler.set(this.rotation * side, angle + (side > 0 ? 0 : Math.PI), 0);
-      this.transform.makeRotationFromEuler(this.euler).setPosition(x, TYRE_RADIUS, (front ? 1 : -1) * WHEELBASE / 2);
+      this.transform.makeRotationFromEuler(this.euler).setPosition(x, TYRE_RADIUS, front ? PLAYER_AXLES.front : PLAYER_AXLES.rear);
       this.wheels.setMatrixAt(i, this.transform);
     }
     this.wheels.instanceMatrix.needsUpdate = true;
@@ -265,12 +273,12 @@ export class CarPool {
     this.eye.copy(eye);
     for (const pair of this.batches.values()) for (const { mesh } of pair) mesh.count = 0;
   }
-  add(t: CarType, x: number, y: number, z: number, yaw: number, pitch: number, color: number, lit = true, braking = false) {
+  add(t: CarType, x: number, y: number, z: number, yaw: number, pitch: number, bank: number, color: number, lit = true, braking = false) {
     const pos = this.v.set(x, y, z);
     const { mesh, lamp } = this.batches.get(t)![pos.distanceToSquared(this.eye) < 72 ** 2 ? 0 : 1];
     const i = mesh.count;
     if (i >= mesh.instanceMatrix.count) return;
-    this.mat.compose(pos, this.q.setFromEuler(this.e.set(pitch, yaw, 0)), this.one);
+    this.mat.compose(pos, this.q.setFromEuler(this.e.set(pitch, yaw, bank)), this.one);
     mesh.setMatrixAt(i, this.mat);
     mesh.setColorAt(i, this.c.set(color));
     lamp.setXYZ(i, lit ? 1 : 0, braking ? 1 : 0, 0);
@@ -309,14 +317,13 @@ export class ParkedCars {
     this.pool.begin(cam);
     this.contacts.begin(cam);
     for (const { data, ox, oz } of this.tiles.values()) {
-      for (let i = 0; i < data.length; i += 5) {
+      for (let i = 0; i < data.length; i += PARKED_STRIDE) {
         const x = data[i] + ox, z = data[i + 2] + oz;
         if ((x - cam.x) ** 2 + (z - cam.z) ** 2 > 350 ** 2) continue;
-        const k = data[i + 4];
-        const type = parkedType(k);
-        const [hl, hw] = CAR_SIZE[type];
-        this.contacts.add(x, data[i + 1], z, data[i + 3], 0, 0, hw + .47, hl + .41);
-        this.pool.add(type, x, data[i + 1], z, data[i + 3], 0, PAINTS[Math.floor(k * 7.3) % PAINTS.length], false);
+        const y = data[i + 1], yaw = data[i + 3], k = data[i + 4], pitch = data[i + 5], bank = data[i + 6];
+        const type = parkedType(k), [hl, hw] = CAR_SIZE[type];
+        this.contacts.add(x, y, z, yaw, pitch, bank, hw + .47, hl + .41);
+        this.pool.add(type, x, y, z, yaw, pitch, bank, PAINTS[Math.floor(k * 7.3) % PAINTS.length], false);
       }
     }
     this.pool.end();

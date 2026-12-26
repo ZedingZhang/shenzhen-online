@@ -1,5 +1,5 @@
 // 路边障碍物与镜头避障。局部 +Z 为长轴，+X 为横轴，坐标单位是米。
-import { CAR_SIZE, parkedType } from './vehicleSize';
+import { CAR_SIZE, PARKED_STRIDE, parkedType } from './vehicleSize';
 import { Cells, type City } from './city';
 import type { TileOut } from './tilegen';
 import { clamp } from '../util/math';
@@ -92,8 +92,8 @@ export class Solids {
       if (kind < 4) put(t[i] + ox, t[i + 1], t[i + 2] + oz, 4.5 * t[i + 3], [.22, .45, .245, .17][kind] * t[i + 3]);
     }
     for (const k of ['lamp', 'light', 'bin', 'bench', 'stop', 'parked'] as const) {
-      const a = o.props[k];
-      for (let i = 0; i < a.length; i += 5) {
+      const a = o.props[k], stride = k === 'parked' ? PARKED_STRIDE : 5;
+      for (let i = 0; i < a.length; i += stride) {
         const x = a[i] + ox, y = a[i + 1], z = a[i + 2] + oz, yaw = a[i + 3], type = a[i + 4];
         if (k === 'parked') {
           const [hl,hw,height] = CAR_SIZE[parkedType(type)];
