@@ -196,11 +196,11 @@ export class City {
         Math.max(d.ax,d.bx)+pad, Math.max(d.az,d.bz)+pad], (x,z) => this.onDeck(d,x,z));
     }
   }
-  private treeDecks = new Set<DeckSeg>();
-  /** 树干在桥外时，树冠仍可能伸进桥面。只在生成瓦片时检查。 */
-  treeHitsDeck(x: number, y: number, z: number, radius: number, height: number) {
-    this.treeDecks.clear();
-    for (const d of this.dGrid.near(x-radius,z-radius,x+radius,z+radius,this.treeDecks)) {
+  private deckCandidates = new Set<DeckSeg>();
+  /** 在生成瓦片时检查树冠、灯杆和横臂是否与桥面相交。 */
+  intersectsDeck(x: number, y: number, z: number, radius: number, height: number) {
+    this.deckCandidates.clear();
+    for (const d of this.dGrid.near(x-radius,z-radius,x+radius,z+radius,this.deckCandidates)) {
       const dx = d.bx-d.ax, dz = d.bz-d.az;
       const t = clamp(((x-d.ax)*dx+(z-d.az)*dz)/(d.L*d.L));
       const deckY = d.ay+t*(d.by-d.ay);

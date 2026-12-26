@@ -215,6 +215,45 @@ test('兴海大道高架两侧护栏挡住高速车辆，匝道、桥下和行�
   }
 });
 
+test('兴海大道高架双向六条车道不受桥下灯杆阻挡，桥下仍有矮灯照明', async () => {
+  const { Nav } = await load('world/nav');
+  const { VehicleBody } = await load('world/vehiclePhysics');
+  const { Contact } = await load('world/collision');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), solids = new Solids(city);
+  const loaded = new Set(), car = new VehicleBody(), hit = new Contact();
+  let under = 0, lowered = 0;
+  for (const [id,from] of [[1546,1430],[1548,1100]]) {
+    for (const side of [-3.55,0,3.55]) for (let s=from; s<from+1700; s+=2) {
+      const q = nav.pose(city.roads[id],s,1,side,{});
+      const t = city.tileOf(q.x,q.z);
+      if (!loaded.has(t)) {
+        loaded.add(t);
+        const tile = buildTile(city,t), lamps = tile.props.lamp;
+        const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+        solids.add(tile,ox,oz);
+        for (let i=0;i<lamps.length;i+=5) {
+          const x=ox+lamps[i], y=lamps[i+1], z=oz+lamps[i+2];
+          if (!city.hasDeck(x,z) || city.ceilingAt(x,z,y)>y+9.2) continue;
+          assert.equal(lamps[i+4],1);
+          assert.ok(city.ceilingAt(x,z,y)>=y+3.82);
+          under++;
+        }
+        const signals = tile.props.light;
+        for (let i=0;i<signals.length;i+=5) {
+          const x=ox+signals[i], y=signals[i+1], z=oz+signals[i+2], ground=city.ground(x,z);
+          if (y>=ground) continue;
+          assert.ok(y+6.2<city.ceilingAt(x,z,ground));
+          assert.ok(y+5.39>ground+3.15);
+          lowered++;
+        }
+      }
+      car.set('sedan',q,Math.atan2(q.ux,q.uz),0);
+      assert.equal(solids.vehicleContact(car,hit),undefined);
+    }
+  }
+  assert.ok(under>0 && lowered>0);
+});
+
 test('宝石路只在有桥面的区段抬高车流，兴海大道高架不再长出树冠', async () => {
   const { Nav } = await load('world/nav');
   const city = City.from(...mapFiles(),false), nav = new Nav(city);
@@ -228,8 +267,8 @@ test('宝石路只在有桥面的区段抬高车流，兴海大道高架不再�
   const deck = nav.pose(road,5600,1,0,{});
   assert.equal(city.deckAt(deck.x,deck.z,deck.y).road,road.id);
   const q = nav.pose(city.roads[1546],1230,1,0,{});
-  assert.ok(city.treeHitsDeck(q.x,city.ground(q.x,q.z),q.z,3,10));
-  assert.ok(!city.treeHitsDeck(q.x,city.ground(q.x,q.z),q.z,3,2));
+  assert.ok(city.intersectsDeck(q.x,city.ground(q.x,q.z),q.z,3,10));
+  assert.ok(!city.intersectsDeck(q.x,city.ground(q.x,q.z),q.z,3,2));
   const t = city.tileOf(q.x,q.z), {trees} = buildTile(city,t);
   const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
   let count = 0;

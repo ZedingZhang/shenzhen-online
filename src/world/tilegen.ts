@@ -137,13 +137,37 @@ function box(o: Out, x: number, z: number, y0: number, y1: number, sx: number, s
 }
 const GREY: [number, number, number] = [150, 148, 142], WHITE: [number, number, number] = [214, 214, 210];
 
+/** 桥下净空足够时保留原路灯，否则改用 3.82 米庭院灯。模型与碰撞读取同一份数据。 */
+function fitLights(city: City, lights: number[], ox: number, oz: number, signal: boolean) {
+  let n = 0;
+  for (let i=0; i<lights.length; i+=5) {
+    const x=ox+lights[i], y=lights[i+1], z=oz+lights[i+2], yaw=lights[i+3];
+    if (signal) {
+      // 优先降低信号灯横臂，桥下路口仍可看到相位。灯箱底部给公交车留出净空。
+      const blocked = (base: number) => city.intersectsDeck(x,base,z,.14,6.2) ||
+        city.intersectsDeck(x+2.25*Math.cos(yaw),base+5.3,z-2.25*Math.sin(yaw),2.35,1.15);
+      if (blocked(y)) {
+        if (blocked(y-1.6)) continue;
+        lights[i+1] = y-1.6;
+      }
+    } else {
+      if (city.intersectsDeck(x,y,z,.26,3.82)) continue;
+      if (!lights[i+4] && (city.intersectsDeck(x,y,z,.14,9.2) ||
+          city.intersectsDeck(x+1.35*Math.sin(yaw),y+9,z+1.35*Math.cos(yaw),1.42,.46))) lights[i+4] = 1;
+    }
+    if (n!==i) lights.copyWithin(n,i,i+5);
+    n += 5;
+  }
+  lights.length = n;
+}
+
 /** 用树冠半径留出檐口。树干在棚外也可能穿过屋面，按高矮区分乔木和花灌木。 */
 function trimTrees(city: City, trees: number[], roofs: Building[], ox: number, oz: number) {
   const widths = [3.6,5.2,4.1,3.1], heights = [9.5,10,9.8,7.3];
   let n = 0;
   nextTree: for (let i=0; i<trees.length; i+=6) {
     const x=ox+trees[i], y=trees[i+1], z=oz+trees[i+2], scale=trees[i+3], kind=trees[i+5];
-    if (kind<4 && city.treeHitsDeck(x,y,z,scale*widths[kind],scale*heights[kind])) continue;
+    if (kind<4 && city.intersectsDeck(x,y,z,scale*widths[kind],scale*heights[kind])) continue;
     if (kind < 4) for (const b of roofs) {
       const r = scale*widths[kind], [x0,z0,x1,z1] = b.box;
       if (x<x0-r || x>x1+r || z<z0-r || z>z1+r || y+scale*heights[kind] < b.canopy!.top(x,z)-.6) continue;
@@ -454,6 +478,8 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   dressBuildings(city,nearby.filter(b => In(b.cx,b.cz)),ox,oz,raster,relief,bits,signs,P.ac);
   // 长廊可能跨越多个地块，立柱的模型和碰撞随脚下地块一起出现。
   trimTrees(city,trees,roofs,ox,oz);
+  fitLights(city,P.lamp,ox,oz,false);
+  fitLights(city,P.light,ox,oz,true);
   if (roofs.length) {
     const available = (x:number,z:number) => In(x,z) &&
       !platforms.some(p => (x-ox-p.x)**2 + (z-oz-p.z)**2 < p.r**2);
