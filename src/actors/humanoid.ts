@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { clamp, damp, lerp, pick, type Rng } from '../util/math';
 import { grip, plantFoot } from './grip';
-import { MAX_GRADE, walkFeet, WALK_STRIDE, type FootGround } from './walk';
+import { MAX_GRADE, runWeight, strideOf, walkFeet, type FootGround } from './walk';
 import { B, REST, type Look } from './figure';
 export { buildHumanGeometry, type Look } from './figure';
 
@@ -35,12 +35,17 @@ export function humanMaterial(plain = false) { // plain：给远处人群用，�
   };
   return m;
 }
-/** 走一整个步态周期前进的距离 */
-export const strideOf = (speed: number) => lerp(WALK_STRIDE, 3.0, clamp((speed - 2.4) / 2.2));
+export { strideOf };
 export class Human {
   group = new THREE.Group(); mesh: THREE.SkinnedMesh; bones: THREE.Bone[] = []; action: Action = 'move'; phase = 0; private t = Math.random() * 20; private cur = new Float32Array(17 * 3); private tgt = new Float32Array(17 * 3); private py = 0.93; private pz = 0; pedal = 0; lookYaw = 0; lookPitch = 0; /** 由剧情驱动的人物的行走速度 */ pace = 0; air = 0; seatY = 0.46; /** 1 撑伞 2 双手抱箱子 */ hold: 0 | 1 | 2 = 0; /** 眨眼倒计时、眼皮开合、马尾摆动 */ private blinkT = 1 + Math.random() * 4; private lid = 1; private tx = 0; private tz = 0;
-  private stepWeight = 1;
+  private stepWeight?: number;
   private grade = 0;
+  // 左脚在 1/4 周期着地，右脚在 3/4 周期着地。
+  get stepIndex() { return Math.floor(this.phase/Math.PI+.5); }
+  resetSteps() {
+    this.phase = this.grade = 0;
+    this.stepWeight = undefined;
+  }
   constructor(geo: THREE.BufferGeometry, height = 1) {
     sharedMat ??= humanMaterial();
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
@@ -53,12 +58,24 @@ export class Human {
     this.mesh.geometry.dispose();
   }
   private set(b: number, x: number, y = 0, z = 0) { this.tgt[b * 3] = x; this.tgt[b * 3 + 1] = y; this.tgt[b * 3 + 2] = z; }
-  /** speed 为实际水平速度（米/秒）。步行路人可传入局部地面采样器。 */
+  /** speed 为实际水平速度（米/秒）。在地面行走或跑步时传入局部地面采样器。 */
   update(dt: number, speed: number, floor?: FootGround) {
+    if (this.air > 0 && this.stepWeight !== undefined) {
+      // 起跳从实际的支撑姿势过渡，避免突然回到未求解的直腿姿势。
+      this.py = this.bones[B.root].position.y;
+      for (let i=B.legL; i<=B.footR; i++) {
+        const { x,y,z } = this.bones[i].rotation;
+        this.cur[i*3] = x; this.cur[i*3+1] = y; this.cur[i*3+2] = z;
+      }
+      this.stepWeight = undefined;
+    }
     this.t += dt; const t = this.t, S = (b: number, x: number, y = 0, z = 0) => this.set(b, x, y, z), breathe = Math.sin(t * 1.7) * 0.018; let k = 16, baseY = .93, pz = 0;
     if (this.action === 'move' || this.action === 'phone') {
-      const w = clamp(speed / 1.2), run = clamp((speed - 2.4) / 2.2), stride = strideOf(speed); this.phase += (speed / stride) * Math.PI * 2 * dt; const p = this.phase, s = Math.sin(p);
-      if (!floor) {
+      const w = clamp(speed / 1.2), run = runWeight(speed);
+      const stride = strideOf(speed)*(floor ? this.group.scale.y : 1);
+      this.phase += (speed / stride) * Math.PI * 2 * dt;
+      const p = this.phase, s = Math.sin(p);
+      if (!floor && !this.air) {
         const A = w * lerp(0.46, 0.88, run);
         const leg = (q: number, th: number, sh: number, ft: number) => { const sn = Math.sin(q), sw = Math.max(0, Math.cos(q + 0.25)); const hip = -A * sn - 0.12 * run - 0.02 * w, kn = 0.05 + w * (lerp(0.1, 0.32, run) + Math.pow(sw, 1.3) * lerp(0.78, 1.5, run)); S(th, hip); S(sh, kn); S(ft, clamp(-(hip + kn) * 0.75 + w * Math.max(0, -sn) * 0.45, -0.5, 0.7)); return 0.415 * Math.cos(hip) + 0.415 * Math.cos(hip + kn); };
         const a = leg(p, B.legL, B.shinL, B.footL), b = leg(p + Math.PI, B.legR, B.shinR, B.footR); baseY = Math.max(a, b) + 0.1 + run * w * 0.05 * Math.abs(Math.cos(p));
@@ -66,7 +83,12 @@ export class Human {
       S(B.root, 0.02 * w + 0.12 * run, -s * 0.1 * w, Math.cos(p) * 0.025 * w); S(B.spine, 0.02 + breathe * 0.5 + 0.05 * run, s * 0.09 * w); S(B.chest, breathe + 0.03 * run, s * 0.12 * w); S(B.neck, -0.04 * run); S(B.head, -0.02 - 0.1 * run + this.lookPitch, this.lookYaw - s * 0.08 * w);
       const as = w * lerp(0.42, 0.85, run), el = lerp(0.16, 1.45, run) * w + 0.12; S(B.armL, as * s + 0.04 - 0.1 * run, 0, 0.09 + 0.06 * run); S(B.foreL, -el - Math.max(0, -s) * 0.25 * w); S(B.armR, -as * s + 0.04 - 0.1 * run, 0, -0.09 - 0.06 * run); S(B.foreR, -el - Math.max(0, s) * 0.25 * w); S(B.handL, 0); S(B.handR, 0);
       if (w < 0.05) { const id = Math.sin(t * 0.5) * 0.03; S(B.root, 0, 0, id * 0.5); S(B.legL, 0.0, 0, 0.035 - id * 0.5); S(B.legR, 0.0, 0, -0.035 - id * 0.5); baseY = 0.93; S(B.head, this.lookPitch + Math.sin(t * 0.7) * 0.03, this.lookYaw + Math.sin(t * 0.37) * 0.12); }
-      if (this.air > 0.05) { const q = clamp(this.air * 2); S(B.legL, -0.75 * q); S(B.shinL, 1.0 * q); S(B.legR, 0.15 * q); S(B.shinR, 0.75 * q); S(B.armL, -0.5 * q, 0, 0.7 * q); S(B.armR, -0.5 * q, 0, -0.7 * q); baseY = 0.93; }
+      if (this.air > 0) {
+        const q = clamp(.25 + this.air*1.5);
+        S(B.legL,-.75*q); S(B.shinL,q); S(B.footL,-.35*q-.12*run);
+        S(B.legR,.15*q); S(B.shinR,.75*q); S(B.footR,-.28*q);
+        S(B.armL,-.5*q,0,.7*q); S(B.armR,-.5*q,0,-.7*q);
+      }
       if (this.action === 'phone') { S(B.armR, -0.75, 0, 0.12); S(B.foreR, -1.45); S(B.handR, -0.2, 0.4); S(B.head, 0.42, -0.08); }
       if (this.hold === 1) { S(B.armR, -0.02, 0, 0.1); S(B.foreR, -2.25); S(B.handR, 0.3); } else if (this.hold === 2) for (const b of [0, 1]) { S(b ? B.armR : B.armL, -0.55, 0, b ? -0.12 : 0.12); S(b ? B.foreR : B.foreL, -1.0, b ? 0.25 : -0.25); }
       k = w > 0.05 ? 26 : 11;
@@ -92,9 +114,10 @@ export class Human {
     for (let i = 0; i < 51; i++) this.cur[i] = damp(this.cur[i], this.tgt[i], k, dt); for (let i = 0; i < 17; i++) this.bones[i].rotation.set(this.cur[i * 3], this.cur[i * 3 + 1], this.cur[i * 3 + 2]);
     this.py = damp(this.py, baseY, Math.max(k, 14), dt); this.pz = damp(this.pz, pz, 14, dt); this.bones[0].position.set(0, this.py, this.pz);
     if (floor) {
-      this.stepWeight = damp(this.stepWeight,clamp(speed/.9),16,dt);
+      const weight = clamp(speed/.9);
+      this.stepWeight = damp(this.stepWeight ?? weight,weight,16,dt);
       this.grade = damp(this.grade,clamp(floor(0,.5)-floor(0,-.5),-MAX_GRADE,MAX_GRADE),14,dt);
-      walkFeet(this.bones,this.phase,this.stepWeight,this.grade,floor);
+      walkFeet(this.bones,this.phase,this.stepWeight,this.grade,floor,speed);
     }
     if (this.hold === 1 && this.action === 'move') grip(this.bones, -1, -.2, 1.25, .16);
     // 眨眼：眼白压扁，睫毛翻成向下的弧；打瞌睡时一直闭着

@@ -4,6 +4,7 @@ import { Human, buildHumanGeometry, type Look } from './humanoid';
 import { RideBike } from './bike';
 import { helmet } from './helmet';
 import { B } from './figure';
+import { footGround } from './walk';
 import { Chassis, PLAYER_AXLES, bikeBrake } from './dynamics';
 import type { Solids } from '../world/solids';
 import type { World } from '../world/world';
@@ -66,7 +67,7 @@ export class Ride {
 }
 
 export class Player {
-  pos = new THREE.Vector3(); yaw = 0; vy = 0; grounded = true; /** 带符号的水平速度 */ speed = 0; human: Human; ride: Ride | null = null; frozen = false; stamina = 1; exhausted = false; energyFactor = 1; private airT = 0; private lean = 0; private pedal = 0; private stepAcc = 0; readonly chassis = new Chassis(); private jumpBuffer = 0; private wetHint = 0; odo = 0;
+  pos = new THREE.Vector3(); yaw = 0; vy = 0; grounded = true; /** 带符号的水平速度 */ speed = 0; human: Human; ride: Ride | null = null; frozen = false; stamina = 1; exhausted = false; energyFactor = 1; private airT = 0; private lean = 0; private pedal = 0; readonly chassis = new Chassis(); private jumpBuffer = 0; private wetHint = 0; odo = 0;
   onStep: (run: boolean) => void = () => {}; onLand: () => void = () => {}; onCrash: (v: number, car: boolean) => void = () => {}; onWater: () => void = () => {};
   constructor(public w: World, private traffic: Traffic, look: Look) { this.human = new Human(buildHumanGeometry(look), look.height); this.human.group.rotation.order = 'YXZ'; }
   setLook(l: Look) { this.human.mesh.geometry.dispose(); this.human.mesh.geometry = buildHumanGeometry(l); this.human.group.scale.setScalar(l.height); }
@@ -85,7 +86,8 @@ export class Player {
     this.bikeSteer = 0;
     this.tireWet = null;
     this.chassis.reset();
-    this.vy = this.speed = this.lean = this.stepAcc = this.airT = this.jumpBuffer = this.human.air = 0;
+    this.human.resetSteps();
+    this.vy = this.speed = this.lean = this.airT = this.jumpBuffer = this.human.air = 0;
     this.grounded = true;
   }
   place(x: number, z: number, yaw = this.yaw, y?: number) {
@@ -160,7 +162,7 @@ export class Player {
     const [ax, ay] = this.frozen ? [0, 0] : input.axis(), k = input.keys;
     const sprint = !this.frozen && (k.has('ShiftLeft') || k.has('ShiftRight'));
     const brake = !this.frozen && k.has('Space');
-    const x = this.pos.x, z = this.pos.z;
+    const x = this.pos.x, z = this.pos.z, wasGrounded = this.grounded;
     const roadWet = this.ride && this.w.sky.wet.uWet.value > .001 ? this.groundWet() : 0;
     if (!this.ride && !this.frozen && input.enabled && input.hit('Space')) this.jumpBuffer = 0.12;
     this.wetHint -= dt;
@@ -184,8 +186,16 @@ export class Player {
       this.human.pedal = this.pedal;
     }
     this.ride?.mesh?.animate(signed, this.speed, this.chassis, brake, this.bikeSteer);
-    this.human.update(dt, this.ride ? 0 : Math.min(Math.abs(this.speed), distance / dt));
+    const speed = this.ride ? 0 : Math.min(Math.abs(this.speed),distance/dt);
+    const human = this.human;
+    const floor = !this.ride && this.grounded && (human.action === 'move' || human.action === 'phone')
+      ? footGround(this.w.city,this.pos,this.yaw,human.group.scale.y) : undefined;
+    // 跳跃姿势左腿在前，从左脚触地开始恢复步态。
+    if (floor && !wasGrounded) human.phase = Math.PI/2;
+    const step = human.stepIndex;
+    human.update(dt,speed,floor);
     this.sync();
+    if (floor && wasGrounded && speed > .5 && human.stepIndex !== step) this.onStep(speed > 4.4);
   }
   private walk(dt: number, ax: number, ay: number, input: Input, camYaw: number, sprintKey: boolean, brake: boolean, wet: number) {
     const moving = ax !== 0 || ay !== 0, slow = input.keys.has('KeyC') || input.keys.has('ControlLeft'), L = Math.hypot(ax, ay) || 1, dir = Math.atan2((-ax / L) * Math.cos(camYaw) + (ay / L) * Math.sin(camYaw), (ax / L) * Math.sin(camYaw) + (ay / L) * Math.cos(camYaw)), C = this.w.city; let vx = 0, vz = 0; const rd = this.ride;
@@ -212,10 +222,9 @@ export class Player {
       this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
     }
     vx = Math.sin(this.yaw) * this.speed; vz = Math.cos(this.yaw) * this.speed; const sp = sprintKey && !this.exhausted && !brake && moving && Math.abs(this.speed) > 4 && rd?.kind !== 'scooter'; this.stamina = clamp(this.stamina + (sp ? -dt / (rd ? 30 : 18) : dt / 8)); if (this.stamina <= 0) this.exhausted = true; else if (this.stamina > 0.3) this.exhausted = false;
-    const travelled = this.move(vx * dt, vz * dt); const g = C.heightAt(this.pos.x, this.pos.z, this.pos.y);
+    this.move(vx * dt, vz * dt); const g = C.heightAt(this.pos.x, this.pos.z, this.pos.y);
     if (this.grounded) { if (g < this.pos.y - 0.7) this.grounded = false; else this.pos.y = damp(this.pos.y, g, 18, dt); } if (!this.grounded) { this.pos.y += this.vy * dt - 6.75 * dt * dt; this.vy -= 13.5 * dt; this.airT += dt; if (this.pos.y <= g && this.vy <= 0) { this.pos.y = g; this.grounded = true; if (this.airT > 0.25) this.onLand(); this.airT = 0; this.vy = 0; } } this.human.air = this.grounded || rd ? 0 : this.airT;
     if (rd) { const e = 0.6, f = C.heightAt(this.pos.x + Math.sin(this.yaw) * e, this.pos.z + Math.cos(this.yaw) * e, this.pos.y + 0.2), b = C.heightAt(this.pos.x - Math.sin(this.yaw) * e, this.pos.z - Math.cos(this.yaw) * e, this.pos.y + 0.2); rd.pitch = damp(rd.pitch, clamp(-Math.atan2(f - b, 2 * e), -0.35, 0.35), 9, dt); }
-    if (!rd && this.grounded && this.speed > 0.5) { this.stepAcc += travelled; const st = this.speed > 3 ? 1.35 : 0.72; if (this.stepAcc > st) { this.stepAcc -= st; this.onStep(this.speed > 4.4); } }
   }
   private move(dx: number, dz: number) {
     const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.14)), r = this.ride ? 0.42 : 0.3, C = this.w.city, x0 = this.pos.x, z0 = this.pos.z;
@@ -227,7 +236,6 @@ export class Player {
       this.pos.x = p.x; this.pos.z = p.z; if (this.grounded) { const h = C.heightAt(p.x, p.z, this.pos.y); if (h > this.pos.y - 0.75) this.pos.y = h > this.pos.y ? Math.min(h, this.pos.y + 0.1) : Math.max(h, this.pos.y - 0.1); }
     }
     const want = Math.hypot(dx, dz), got = Math.hypot(this.pos.x - x0, this.pos.z - z0); if (want > 1e-4 && got < want * 0.6) { if (this.ride && Math.abs(this.speed) > 6) this.onCrash(Math.abs(this.speed), false); this.speed *= this.ride ? 0.8 : 0.9; }
-    return got;
   }
   private drive(dt: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number) {
     const C = this.w.city, rd = this.ride!, [hl, hw, height] = CAR_SIZE[rd.type];

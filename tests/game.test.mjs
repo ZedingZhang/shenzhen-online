@@ -526,6 +526,112 @@ async function streetCrowd(city,solids,model) {
   return { crowd, nav, tick };
 }
 
+function shoeGaps(model,city) {
+  // 测变形后的整圈鞋底，包括弧形鞋尖，避免只测脚踝高度漏掉前掌穿地。
+  const pos = model.attributes.position, v = new Vector3(), soles = [[],[]];
+  for (let i=0; i<pos.count; i++) {
+    if (pos.getY(i) <= .03) soles[pos.getX(i)>0 ? 0 : 1].push(i);
+  }
+  return (h,y) => {
+    h.group.updateMatrixWorld(true);
+    return soles.map(indices => {
+      let gap = Infinity;
+      for (const i of indices) {
+        h.mesh.getVertexPosition(i,v).applyMatrix4(h.mesh.matrixWorld);
+        gap = Math.min(gap,v.y-city.heightAt(v.x,v.z,y));
+      }
+      return gap;
+    });
+  };
+}
+
+test('主角在南头文化街慢走、常速和冲刺上下坡，脚步与鞋底触地同步，停稳后双脚贴地', async () => {
+  const { Nav } = await load('world/nav');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), solids = new Solids(city);
+  const t = city.tileOf(-2185,-1662), tile = buildTile(city,t);
+  city.raster.set(t,tile.raster);
+  solids.add(tile,city.bounds[0]+t%city.nx*city.tile,city.bounds[1]+Math.floor(t/city.nx)*city.tile);
+  const p = new Player({city,solids},{push:()=>null},randomLook(makeRng(123)));
+  const h = p.human, gaps = shoeGaps(h.mesh.geometry,city);
+  for (const dir of [-1,1]) for (const [keys,speed,fps,s] of [
+    [['KeyC'],1.45,60,.92],[[],3.7,30,1],[['ShiftLeft'],6.6,20,1.08],[['ShiftRight'],6.6,144,.94],
+  ]) {
+    const q = nav.pose(city.roads[9097],dir<0 ? 282 : 273,dir,-dir*5.3,{});
+    const yaw = Math.atan2(q.ux,q.uz), go = controls(0,1,...keys), stop = controls();
+    h.group.scale.setScalar(s);
+    p.place(q.x,q.z,yaw);
+    const start = p.pos.y, steps = [0,0];
+    p.onStep = () => {
+      const foot = h.stepIndex%2 ? 0 : 1;
+      assert.ok(gaps(h,p.pos.y)[foot] < .004);
+      steps[foot]++;
+    };
+    let air = 0;
+    for (let frame=0; frame<fps*1.5; frame++) {
+      p.update(1/fps,go,yaw);
+      const min = Math.min(...gaps(h,p.pos.y));
+      assert.ok(min >= 0,`dir=${dir} speed=${speed} frame=${frame} gap=${min}`);
+      // 跑步蹬地后有短暂腾空，走路始终至少有一只脚支撑。
+      air = min > .004 ? air+1 : 0;
+      assert.ok(air <= (speed < 2 ? 0 : Math.ceil(.12*fps)));
+    }
+    near(p.speed,speed,.01);
+    assert.ok((start-p.pos.y)*dir > .15);
+    assert.ok(steps.every(n => n>0));
+    for (let i=0; i<fps; i++) p.update(1/fps,stop,yaw);
+    assert.ok(gaps(h,p.pos.y).every(d => d >= 0 && d < .004));
+  }
+});
+
+test('主角过坡顶、起跳、落地和斜坡转身时鞋底不穿地，空中不播放脚步', () => {
+  const p = actor(false), city = p.w.city, h = p.human;
+  city.ground = city.heightAt = (x,z) => .055*x+.18*z-.32*Math.max(0,z);
+  const gaps = shoeGaps(h.mesh.geometry,city);
+  for (const key of ['KeyC','ShiftLeft']) {
+    h.group.scale.setScalar(.92);
+    p.place(0,-2,0);
+    const input = controls(0,1,key);
+    let landed = 0, peak = 0;
+    p.onLand = () => landed++;
+    p.onStep = () => assert.ok(p.grounded);
+    for (let i=0; i<420; i++) {
+      const wasGrounded = p.grounded;
+      p.update(1/144,i===230 ? controls(0,1,key,'Space') : input,i<370 ? 0 : Math.PI/2);
+      const min = Math.min(...gaps(h,p.pos.y));
+      assert.ok(min >= 0,`${key} frame=${i} gap=${min}`);
+      if (p.grounded && (!wasGrounded || key==='KeyC')) assert.ok(min < .005);
+      if (!p.grounded) peak = Math.max(peak,min);
+    }
+    assert.equal(landed,1);
+    assert.ok(peak > .6);
+  }
+});
+
+test('坡面接触阴影跟随纵横坡度，左右脚的水花从落脚处溅起', () => {
+  const p = actor(false,1), city = p.w.city, fx = new MotionFx(city);
+  city.ground = city.heightAt = (x,z) => .08*x-.14*z;
+  const input = controls(0,1,'ShiftLeft'), yaw = .63;
+  p.place(0,0,yaw);
+  let count = 0;
+  p.onStep = () => {
+    const foot = p.human.boneWorld(count++%2 ? 'footR' : 'footL');
+    const i = fx.index;
+    fx.step(p,1,false);
+    near(fx.pos.getX(i),foot.x,1e-5);
+    near(fx.pos.getZ(i),foot.z,1e-5);
+    near(fx.pos.getY(i),city.heightAt(foot.x,foot.z)+.04,1e-5);
+  };
+  for (let i=0; i<60; i++) p.update(1/60,input,yaw);
+  assert.ok(count>=3);
+  fx.update(1/60,p,{cars:[]},{list:[]},p.pos,[],1,0,720,false);
+  const matrix = new Matrix4();
+  fx.contacts.mesh.getMatrixAt(0,matrix);
+  for (const x of [-1,1]) for (const z of [-1,1]) {
+    const v = new Vector3(x,0,z).applyMatrix4(matrix);
+    near(v.y-city.heightAt(v.x,v.z),.026,1e-5);
+  }
+});
+
 test('南头文化街上下坡时两只鞋都不穿地，支撑脚着地，摆动脚有抬起', async () => {
   const { buildHumanGeometry } = await load('actors/humanoid');
   const city = City.from(...mapFiles(),false), tile = city.tileOf(-2185,-1662);
@@ -533,11 +639,7 @@ test('南头文化街上下坡时两只鞋都不穿地，支撑脚着地，摆�
   const model = buildHumanGeometry(randomLook(makeRng(6*977+31)));
   const { crowd, nav, tick } = await streetCrowd(city,new Solids(city),model);
   const e = nav.edgesOf(9097).find(e => e.s0 < 272 && e.s1 > 283);
-  // 测变形后的整圈鞋底，包括弧形鞋尖，避免只测脚踝高度漏掉前掌穿地。
-  const pos = model.attributes.position, v = new Vector3(), soles = [[],[]];
-  for (let i=0; i<pos.count; i++) {
-    if (pos.getY(i) <= .03) soles[pos.getX(i)>0 ? 0 : 1].push(i);
-  }
+  const measure = shoeGaps(model,city);
   const p = crowd.list[0];
   for (const [dir,s,fps,rain,phone] of [[-1,.94,60,false,false],[1,1.07,20,true,false],[-1,1,30,false,true]]) {
     crowd.clear();
@@ -550,16 +652,8 @@ test('南头文化街上下坡时两只鞋都不穿地，支撑脚着地，摆�
     for (let frame=0; frame<fps*4; frame++) {
       tick(q.x-5,q.z,1/fps);
       const h = crowd.rigs[p.rig].h;
-      h.group.updateMatrixWorld(true);
-      const gaps = soles.map((indices,foot) => {
-        let gap = Infinity;
-        for (const i of indices) {
-          h.mesh.getVertexPosition(i,v).applyMatrix4(h.mesh.matrixWorld);
-          gap = Math.min(gap,v.y-city.heightAt(v.x,v.z,p.y));
-        }
-        lifted[foot] = Math.max(lifted[foot],gap);
-        return gap;
-      });
+      const gaps = measure(h,p.y);
+      gaps.forEach((gap,foot) => lifted[foot] = Math.max(lifted[foot],gap));
       const contact = Math.min(...gaps);
       assert.ok(contact >= 0 && contact < .004, `dir=${dir} frame=${frame} gap=${contact}`);
     }

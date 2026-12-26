@@ -4,6 +4,7 @@ import { CAR_KINDS, K, Surf, type City, type Road } from './city';
 import type { At, Edge, Nav } from './nav';
 import type { Block, Traffic } from './traffic';
 import { Human, buildHumanGeometry, randomLook, strideOf } from '../actors/humanoid';
+import { footGround } from '../actors/walk';
 import { CLIP, CrowdMesh } from '../actors/crowdmesh';
 import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
 import { FootPath } from './footPath';
@@ -231,22 +232,16 @@ export class Peds {
       if (!p.on) continue;
       const ground = this.city.heightAt(p.x,p.z,p.y);
       p.y = Math.abs(ground-p.y) > 1.6 ? ground : damp(p.y,ground,14,dt);
-      const phaseStep = (p.v / strideOf(p.v)) * Math.PI * 2 * dt;
-      p.phase += phaseStep/p.s;
+      const phaseStep = (p.v / (strideOf(p.v)*p.s)) * Math.PI * 2 * dt;
+      p.phase += phaseStep;
       if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: 0.35, vx: dt ? (p.x-x)/dt : 0, vz: dt ? (p.z-z)/dt : 0 });
       if (p.d > 47) {
         this.sp.center.set(p.x, p.y+1, p.z);
         if (!this.fr.intersectsSphere(this.sp)) continue;
       }
       const umbrella = this.rain && this.city.ceilingAt(p.x,p.z,p.y) === Infinity;
-      const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
-      // 近景保留躯干过路缘时的缓动，脚底单独补齐身体和实际路面的高度差。
       const base = p.rig < 0 ? ground : p.y;
-      // 在人物脚下的同一层取样。桥边探到下方马路时，不能把腿拉下桥。
-      const floor = (dx: number, dz: number) => {
-        const y = this.city.heightAt(p.x+p.s*(dx*cos+dz*sin),p.z+p.s*(dz*cos-dx*sin),ground);
-        return ((Math.abs(y-ground) > .32 ? ground : y)-base)/p.s;
-      };
+      const floor = footGround(this.city,p,p.yaw,p.s,ground);
       if (p.rig < 0) {
         const clip = umbrella ? CLIP.umbrella : p.phone ? CLIP.phone : CLIP.walk;
         // 合批人物只传入纵横坡度，鞋底和阴影共用同一个变换。

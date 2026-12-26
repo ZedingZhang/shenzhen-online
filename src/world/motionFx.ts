@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Player, Ride } from '../actors/player';
+import { footGround } from '../actors/walk';
 import { WHEELBASE } from '../actors/dynamics';
 import type { Traffic } from './traffic';
 import type { Peds } from './peds';
@@ -26,7 +27,7 @@ export class MotionFx {
   private liveUntil = 0;
   private budget = 0;
   private dirty = false;
-  private side = 1;
+  private foot = new THREE.Vector3();
 
   constructor(private city: City) {
     const geo = new THREE.BufferGeometry();
@@ -87,14 +88,12 @@ export class MotionFx {
   /** 与脚步声共用落地事件，停在墙边不会原地溅水。 */
   step(p: Player, wet: number, land: boolean) {
     if (p.ride || wet < .38) return;
-    const { x, y, z } = p.pos;
+    const { x, z } = land ? p.pos : p.human.boneWorld(p.human.stepIndex%2 ? 'footL' : 'footR',this.foot);
+    const y = this.city.heightAt(x,z,p.pos.y);
     if (!this.hard(x, z, y)) return;
-    this.side *= -1;
     for (let i = 0; i < (land ? 22 : 7); i++) {
       const a = this.rng() * 6.283, v = (.35 + this.rng() * 1.2) * wet;
-      const side = land ? 0 : .12 * this.side;
-      this.spawn(x + Math.cos(p.yaw) * side, y + .04, z - Math.sin(p.yaw) * side,
-        Math.sin(a) * v, v * .84, Math.cos(a) * v, DROPS);
+      this.spawn(x,y+.04,z,Math.sin(a) * v, v * .84, Math.cos(a) * v, DROPS);
     }
   }
   private hard(x: number, z: number, y: number) {
@@ -130,8 +129,11 @@ export class MotionFx {
     const sh = this.contacts;
     sh.begin(eye);
     if (!p.ride && p.human.group.visible) {
-      const { x, y, z } = p.pos, h = p.grounded ? y : this.city.heightAt(x,z,y);
-      sh.add(x,h,z,p.yaw,0,0,.52,.42,.49 / (1 + Math.abs(y - h)),false);
+      const { x, y, z } = p.pos, h = this.city.heightAt(x,z,y);
+      const floor = footGround(this.city,p.pos,p.yaw,1,h);
+      const pitch = -Math.atan(floor(0,.5)-floor(0,-.5));
+      const bank = Math.atan((floor(.5,0)-floor(-.5,0))*Math.cos(pitch));
+      sh.add(x,h,z,p.yaw,pitch,bank,.52,.42,.49 / (1 + Math.abs(y - h)),false);
     }
     for (const r of rides) if (r) {
       const { x, y, z } = r.pos, [hl, hw] = CAR_SIZE[r.type];
