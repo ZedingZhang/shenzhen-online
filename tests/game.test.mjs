@@ -513,11 +513,11 @@ test('道路退界只裁掉伸进街道的一侧，保留高架下建筑、雨�
   assert.equal(clearStreetFronts(map),0);
 });
 
-async function streetCrowd(city,solids) {
+async function streetCrowd(city,solids,model) {
   const { Peds } = await load('world/peds'), { Nav } = await load('world/nav');
   const nav = new Nav(city), cam = new PerspectiveCamera();
   const people = Array.from({length:14},() => ({
-    near:new BoxGeometry(),mid:new BoxGeometry(),far:new BoxGeometry(),height:1,
+    near:model ?? new BoxGeometry(),mid:new BoxGeometry(),far:new BoxGeometry(),height:1,
   }));
   const crowd = new Peds(city,nav,people,6,1,solids);
   crowd.setMax(6);
@@ -525,6 +525,88 @@ async function streetCrowd(city,solids) {
   const tick = (x,z,dt=1/30) => crowd.update(dt,x,city.ground(x,z),z,cam,{cars:[]},{r:.4,v:0});
   return { crowd, nav, tick };
 }
+
+test('南头文化街上下坡时两只鞋都不穿地，支撑脚着地，摆动脚有抬起', async () => {
+  const { buildHumanGeometry } = await load('actors/humanoid');
+  const city = City.from(...mapFiles(),false), tile = city.tileOf(-2185,-1662);
+  city.raster.set(tile,buildTile(city,tile).raster);
+  const model = buildHumanGeometry(randomLook(makeRng(6*977+31)));
+  const { crowd, nav, tick } = await streetCrowd(city,new Solids(city),model);
+  const e = nav.edgesOf(9097).find(e => e.s0 < 272 && e.s1 > 283);
+  // 测变形后的整圈鞋底，包括弧形鞋尖，避免只测脚踝高度漏掉前掌穿地。
+  const pos = model.attributes.position, v = new Vector3(), soles = [[],[]];
+  for (let i=0; i<pos.count; i++) {
+    if (pos.getY(i) <= .03) soles[pos.getX(i)>0 ? 0 : 1].push(i);
+  }
+  const p = crowd.list[0];
+  for (const [dir,s,fps,rain,phone] of [[-1,.94,60,false,false],[1,1.07,20,true,false],[-1,1,30,false,true]]) {
+    crowd.clear();
+    crowd.rain = rain;
+    const t = dir < 0 ? 282 : 274, q = nav.pose(e.r,t,dir,-dir*5.3,{});
+    const y = city.heightAt(q.x,q.z,city.ground(q.x,q.z));
+    Object.assign(p,{on:true,e,t,s,dir,phone,side:-dir,phase:0,pace:1.4,v:1.4,
+      x:q.x,z:q.z,y,yaw:Math.atan2(q.ux,q.uz)});
+    const lifted = [0,0];
+    for (let frame=0; frame<fps*4; frame++) {
+      tick(q.x-5,q.z,1/fps);
+      const h = crowd.rigs[p.rig].h;
+      h.group.updateMatrixWorld(true);
+      const gaps = soles.map((indices,foot) => {
+        let gap = Infinity;
+        for (const i of indices) {
+          h.mesh.getVertexPosition(i,v).applyMatrix4(h.mesh.matrixWorld);
+          gap = Math.min(gap,v.y-city.heightAt(v.x,v.z,p.y));
+        }
+        lifted[foot] = Math.max(lifted[foot],gap);
+        return gap;
+      });
+      const contact = Math.min(...gaps);
+      assert.ok(contact >= 0 && contact < .004, `dir=${dir} frame=${frame} gap=${contact}`);
+    }
+    assert.ok(lifted.every(h => h > .045));
+    assert.ok((y-p.y)*dir > .4);
+  }
+});
+
+test('平地支撑期间鞋底不会随身体向前滑动，步幅适应身高', async () => {
+  const road = { id:0,kind:16,w:3,p:[0,-40,0,40],n:[0,0,1,1] };
+  const city = { ...flatCity(),roads:[road],nodeCount:2,roadsIn:()=>[0],wet:()=>false };
+  const { crowd, nav, tick } = await streetCrowd(city,new Solids(city));
+  const p = crowd.list[0];
+  for (const s of [.94,1.07]) {
+    crowd.clear();
+    Object.assign(p,{on:true,e:nav.edges[0],t:40,x:0,z:0,s,phase:.4*Math.PI*2,pace:1.4,v:1.4});
+    tick(6,0,1/60);
+    const h = crowd.rigs[p.rig].h, start = h.boneWorld('footL');
+    for (let i=0; i<8; i++) {
+      tick(6,0,1/60);
+      near(h.boneWorld('footL').distanceTo(start),0,.001);
+    }
+    assert.ok(p.z > .19);
+  }
+});
+
+test('路人切换为合批模型后仍按行进方向取纵横坡度，桥上不采下层地面', async () => {
+  const road = { id:0,kind:16,w:3,p:[-40,0,40,0],n:[0,0,1,1] };
+  const city = { ...flatCity(),roads:[road],nodeCount:2,roadsIn:()=>[0],wet:()=>false,
+    surface:()=>Surf.Walk,heightAt:(x,z,y) => y > 5 ? 8+.12*x+.07*z : 0 };
+  const { crowd, nav, tick } = await streetCrowd(city,new Solids(city));
+  const p = crowd.list[0];
+  Object.assign(p,{on:true,e:nav.edges[0],t:40,y:8,yaw:Math.PI/2,pace:1.4,v:1.4});
+  tick(0,4);
+  assert.equal(p.rig,0);
+  const phase = p.phase;
+  for (const distance of [32,46]) {
+    crowd.setMax(6);
+    tick(0,distance);
+    assert.equal(p.rig,-1);
+    const mesh = crowd.mesh.body.find(m => m.count > 0), anim = mesh.geometry.attributes.anim;
+    near(anim.getZ(0),-.07,1e-6);
+    near(anim.getW(0),.12,1e-6);
+    near(anim.getY(0)*Math.PI*2,p.phase,1e-6);
+    assert.ok(p.phase > phase);
+  }
+});
 
 test('南头文化街两个方向的行人绕过树干并走过楼角，保持在人行道上', async () => {
   const city = City.from(...mapFiles(),false), solids = new Solids(city);

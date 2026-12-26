@@ -3,9 +3,8 @@ import * as THREE from 'three';
 import { CAR_KINDS, K, Surf, type City, type Road } from './city';
 import type { At, Edge, Nav } from './nav';
 import type { Block, Traffic } from './traffic';
-import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
+import { Human, buildHumanGeometry, randomLook, strideOf } from '../actors/humanoid';
 import { CLIP, CrowdMesh } from '../actors/crowdmesh';
-import { strideOf } from '../actors/humanoid';
 import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
 import { FootPath } from './footPath';
 import { Solids } from './solids';
@@ -230,25 +229,44 @@ export class Peds {
       const x = p.x, z = p.z;
       this.move(p,dt,px,py,pz,me.r);
       if (!p.on) continue;
-      const h = this.city.heightAt(p.x, p.z, p.y); p.y = Math.abs(h - p.y) > 1.6 ? h : damp(p.y, h, 14, dt); p.phase += (p.v / strideOf(p.v)) * Math.PI * 2 * dt; if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: 0.35, vx: dt ? (p.x-x)/dt : 0, vz: dt ? (p.z-z)/dt : 0 });
+      const ground = this.city.heightAt(p.x,p.z,p.y);
+      p.y = Math.abs(ground-p.y) > 1.6 ? ground : damp(p.y,ground,14,dt);
+      const phaseStep = (p.v / strideOf(p.v)) * Math.PI * 2 * dt;
+      p.phase += phaseStep/p.s;
+      if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: 0.35, vx: dt ? (p.x-x)/dt : 0, vz: dt ? (p.z-z)/dt : 0 });
       if (p.d > 47) {
         this.sp.center.set(p.x, p.y+1, p.z);
         if (!this.fr.intersectsSphere(this.sp)) continue;
       }
       const umbrella = this.rain && this.city.ceilingAt(p.x,p.z,p.y) === Infinity;
+      const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
+      // 近景保留躯干过路缘时的缓动，脚底单独补齐身体和实际路面的高度差。
+      const base = p.rig < 0 ? ground : p.y;
+      // 在人物脚下的同一层取样。桥边探到下方马路时，不能把腿拉下桥。
+      const floor = (dx: number, dz: number) => {
+        const y = this.city.heightAt(p.x+p.s*(dx*cos+dz*sin),p.z+p.s*(dz*cos-dx*sin),ground);
+        return ((Math.abs(y-ground) > .32 ? ground : y)-base)/p.s;
+      };
       if (p.rig < 0) {
         const clip = umbrella ? CLIP.umbrella : p.phone ? CLIP.phone : CLIP.walk;
-        M.person(p.k,p.d > 45,p.x,p.y,p.z,p.yaw,p.s,clip,p.phase);
+        // 合批人物只传入纵横坡度，鞋底和阴影共用同一个变换。
+        const across = floor(.5,0)-floor(-.5,0), along = floor(0,.5)-floor(0,-.5);
+        M.person(p.k,p.d > 45,p.x,base,p.z,p.yaw,p.s,clip,p.phase,across,along);
       } else {
         const h = this.rigs[p.rig].h;
         h.action = p.phone && !umbrella ? 'phone' : 'move';
         h.hold = umbrella ? 1 : 0;
+        h.group.position.set(p.x,base,p.z);
+        h.group.rotation.y = p.yaw;
+        h.phase = p.phase-phaseStep;
+        const f = Math.atan2(px-p.x,pz-p.z)-p.yaw, a = Math.atan2(Math.sin(f),Math.cos(f));
+        h.lookYaw = damp(h.lookYaw,p.d < 3.5 && Math.abs(a) < 1.2 ? a*.7 : 0,5,dt);
+        h.update(dt,p.v,floor);
       }
-      if (umbrella) M.addUmbrella(p.x,p.y,p.z,p.yaw,p.s,p.umb);
+      if (umbrella) M.addUmbrella(p.x,base,p.z,p.yaw,p.s,p.umb);
     }
     for (const c of traffic.cars) if (c.on && c.type === 'scooter') { const d = Math.hypot(c.x - px, c.z - pz); this.sp.center.set(c.x,c.y+1,c.z); if (d < 190 && (d <= 47 || this.fr.intersectsSphere(this.sp))) M.person(c.seed % LOOKS, d > 45, c.x - Math.sin(c.yaw) * 0.05, c.y - 0.12, c.z - Math.cos(c.yaw) * 0.05, c.yaw, 1, CLIP.ride, 0.9 + (c.seed % 5) * 0.02); }
     M.end();
-    for (const r of this.rigs) if (r.p) { const p = r.p, h = r.h; h.group.position.set(p.x, p.y, p.z); h.group.rotation.y = p.yaw; h.phase = p.phase - (p.v / strideOf(p.v)) * Math.PI * 2 * dt; const f = Math.atan2(px - p.x, pz - p.z) - p.yaw, a = Math.atan2(Math.sin(f), Math.cos(f)); h.lookYaw = damp(h.lookYaw, p.d < 3.5 && Math.abs(a) < 1.2 ? a * 0.7 : 0, 5, dt); h.update(dt, p.v); }
     return blocks;
   }
   private bind() { const near = this.list.filter((p) => p.on && p.d < 26).sort((a, b) => a.d - b.d).slice(0, this.rigCount), keep = new Set(near); for (const r of this.rigs) if (r.p && !keep.has(r.p)) { r.p.rig = -1; r.p = null; r.h.group.visible = false; } for (const p of near) { if (p.rig >= 0) continue; const i = this.rigs.findIndex((r) => !r.p); if (i < 0) break; const r = this.rigs[i]; r.p = p; p.rig = i; r.h.mesh.geometry = this.geos[p.k]; r.h.group.scale.setScalar(p.s); r.h.phase = p.phase; r.h.group.visible = true; } }
