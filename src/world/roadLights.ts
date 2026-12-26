@@ -1,6 +1,7 @@
 // 把玩家的近光、制动灯和倒车灯投到路面与墙上。无需为每盏车灯再渲染一次场景。
 import { Vector4 } from 'three';
 import type { Player } from '../actors/player';
+import { CAR_SIZE } from './vehicleSize';
 
 export const roadLights = {
   uCar: { value: new Vector4(0, 0, 0, 0) },      // 车身中心、半长
@@ -17,7 +18,7 @@ export function aimLights(p: Player | null, night = 0, wet = 0) {
   const red = (dark * .14 + (mesh.braking ? .74 : 0)) * (p.driving ? 1 : .42);
   const reverse = p.speed < -.1 ? 1 : 0;
   if (beam + red + reverse < .01) return;
-  car.set(pos.x, pos.y, pos.z, p.driving ? 2.38 : .9);
+  car.set(pos.x, pos.y, pos.z, p.driving ? CAR_SIZE[p.ride.type][0] : .9);
   roadLights.uAxes.value.set(Math.sin(yaw), Math.cos(yaw), Math.tan(-pitch), Math.tan(bank));
   roadLights.uBeam.value.set(beam, red, reverse, p.driving ? .69 : 0);
 }

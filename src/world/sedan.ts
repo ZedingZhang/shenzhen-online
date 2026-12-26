@@ -9,7 +9,7 @@ const AXLE = WHEELBASE / 2;
 type P = [number, number, number];
 
 /** 由有序截线生成连续曲面，可在折边处拆开以获得硬法线。 */
-function surface(rows: P[][], flip = false) {
+export function surface(rows: P[][], flip = false) {
   const n = rows[0].length, indices: number[] = [];
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(rows.flat(2), 3));
@@ -41,16 +41,26 @@ function belt(z: number) {
   return { w: w + (w1 - w) * t, h: h + (h1 - h) * t };
 }
 // z、车顶半宽、车顶边缘高度
-const CABIN: P[] = [
+const FASTBACK: P[] = [
   [-1.82, .85, .937], [-1.61, .75, 1.016], [-1.27, .695, 1.187], [-.92, .68, 1.333],
   [-.75, .674, 1.377], [-.53, .677, 1.402], [-.18, .684, 1.416], [.075, .692, 1.402],
   [.27, .698, 1.353], [.6, .715, 1.183], [.97, .755, .964], [1.18, .84, .848],
 ];
 
-let shell: [G, G] | undefined;
-export function sedan(): [G, G] {
-  if (shell) return shell;
-  const paint: G[] = [], trim: G[] = [];
+const SUV: P[] = [
+  [-2.22,.85,.945], [-2.08,.78,1.166], [-1.87,.736,1.494], [-1.58,.728,1.604],
+  [-1.26,.73,1.628], [-.87,.732,1.64], [-.18,.736,1.646], [.16,.738,1.628],
+  [.35,.738,1.578], [.73,.748,1.286], [1.048,.772,.99], [1.18,.84,.848],
+];
+
+export type Shell = [paint:G,trim:G,windows:G];
+const shells = new Map<boolean, Shell>();
+export function sedan(suv = false): Shell {
+  const cached = shells.get(suv);
+  if (cached) return cached;
+  const CABIN = suv ? SUV : FASTBACK;
+  const paint: G[] = [], trim: G[] = [], windows: G[] = [];
+  const pane = (g: G, rear = false) => windows.push(tag(g,GLASS,rear ? 9 : 8));
   const metal = (g: G) => paint.push(tag(g, WHITE));
   const part = (g: G, color = TRIM, lamp = 0) => trim.push(tag(g, color, lamp));
   const box = (w: number, h: number, d: number, x: number, y: number, z: number, c = TRIM, lamp = 0) => part(boxG(w, h, d, x, y, z), c, lamp);
@@ -64,7 +74,7 @@ export function sedan(): [G, G] {
     const { w, h } = belt(z);
     return [-1, -.92, -.67, 0, .67, .92, 1].map((u): P => [u * (w - .054), h + .046 * (1 - u * u), z]);
   };
-  metal(surface(cuts.filter(z => z <= -1.82).map(cap), true));
+  metal(surface(cuts.filter(z => z <= CABIN[0][0]).map(cap), true));
   metal(surface(cuts.filter(z => z >= 1.18).map(cap), true));
   box(1.42, .12, 4.32, 0, .21, 0);
 
@@ -93,7 +103,13 @@ export function sedan(): [G, G] {
     const range = (i: number, j: number, k: number, offset = 0) => CABIN.slice(i, j + 1).map((_, p) => edge(i + p, k, offset));
     const panel = (i: number, j: number) => surface(CABIN.slice(i, j + 1).map((_, p) => [edge(i + p, 0), edge(i + p, 1)]), s < 0);
     metal(panel(0, 2));
-    part(panel(2, 10), GLASS, 8);
+    pane(panel(2,6),true);
+    pane(panel(6,10));
+    // 从驾驶位和对面车窗能看到的门内板与三角柱。
+    part(surface(CABIN.map(([z],i) => [[.842*s,.252,z],edge(i,0)]),s>0));
+    for (const [a,b] of [[0,2],[10,11]]) {
+      part(surface(CABIN.slice(a,b+1).map((_,i) => [edge(i+a,0),edge(i+a,1)]),s>0));
+    }
     metal(panel(10, 11));
     // 门框、B 柱、三角窗、齐平门把手、后视镜。
     part(strip(range(2, 10, 0, .002), .018));
@@ -101,6 +117,12 @@ export function sedan(): [G, G] {
     metal(strip(range(1, 11, .982), .028));
     part(strip(range(2, 10, .94, .006), .013));
     for (const i of [2, 6, 10]) part(strip([edge(i, .02, .006), edge(i, .98, .006)], i === 6 ? .032 : .016));
+    if (suv) {
+      part(strip([edge(3,.02,.006),edge(3,.98,.006)],.026));
+      metal(strip([edge(4,.94),edge(2,.02)],.036));
+      part(strip([[-.565*s,1.674,-1.57],[-.565*s,1.733,-1.27],[-.565*s,1.73,-.105],[-.565*s,1.647,.23]],.019),RIM);
+      box(.038,.094,1.962,.904*s,.234,0);
+    }
     for (const z of [-1.21, -.18, .933]) {
       const { w, h } = belt(z);
       const path: P[] = [[(w - .053) * s, h, z], [w * s, h - .066, z], [(w - .012) * s, .627, z + .02]];
@@ -128,13 +150,27 @@ export function sedan(): [G, G] {
     const width = i === 0 || i === CABIN.length - 1 ? belt(z).w - .054 : w;
     return [width * u, y + (1 - u * u) * (i > 2 && i < 9 ? .056 : .046), z];
   }));
-  part(surface(roof.slice(0, 5), true), GLASS, 8);
+  pane(surface(roof.slice(0,5),true),true);
+  part(surface(roof.slice(4,9)));
+  // 挡风玻璃底部接到仪表台和行李厢盖，补齐仅从车内才能看到的面。
+  for (const front of [false,true]) {
+    const edge = front ? roof.at(-1)! : roof[0];
+    const row = (y:number,z:number) => edge.map(([x]): P => [x,y,z]);
+    const top = front ? (suv ? .994 : .838) : .89;
+    const end = front ? .804 : -1.053;
+    part(surface([edge,row(top,end),row(.239,end)],!front));
+  }
   metal(surface(roof.slice(4, 6), true));
   part(surface(roof.slice(5, 8), true), 0x19252e, 8);
   metal(surface(roof.slice(7, 9), true));
-  part(surface(roof.slice(8), true), GLASS, 8);
-  box(.52, .021, .036, 0, 1.41, -.877, 0x550807, 5);
-  metal(loft([[-.68, .016, 1.435, 1.509], [-.615, .032, 1.436, 1.501], [-.476, .015, 1.44, 1.455]], .55, 10));
+  pane(surface(roof.slice(8), true));
+  if (suv) {
+    metal(loft([[-1.955,.641,1.617,1.66],[-1.62,.698,1.582,1.689],[-1.239,.65,1.60,1.68]],.36));
+    box(.56,.027,.045,0,1.624,-1.946,0x550807,5);
+  } else {
+    box(.52, .021, .036, 0, 1.41, -.877, 0x550807, 5);
+    metal(loft([[-.68, .016, 1.435, 1.509], [-.615, .032, 1.436, 1.501], [-.476, .015, 1.44, 1.455]], .55, 10));
+  }
 
   for (const s of [-1, 1]) {
     const z = s * 2.36, { w, h } = belt(z);
@@ -169,7 +205,8 @@ export function sedan(): [G, G] {
   box(1.014, .122, .045, 0, .286, 2.362);
   for (let i = 0; i < 3; i++) box(.953, .008, .016, 0, .247 + i * .034, 2.384, RIM);
   box(1.51, .047, .17, 0, .172, 2.297);
-  shell = [mergeGeometries(paint)!, mergeGeometries(trim)!];
+  const shell: Shell = [mergeGeometries(paint)!, mergeGeometries(trim)!, mergeGeometries(windows)!];
+  shells.set(suv,shell);
   return shell;
 }
 

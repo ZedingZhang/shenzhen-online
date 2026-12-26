@@ -1,8 +1,10 @@
 // 米、秒、弧度。车辆坐标 +Z 向前，+X 向左。渲染层只读取这些状态。
 import { clamp, damp, smooth } from '../util/math';
+import { VAN_AXLES, type CarType } from '../world/vehicleSize';
 
 export const WHEELBASE = 2.84;
 export const PLAYER_AXLES = { front: WHEELBASE / 2, rear: -WHEELBASE / 2, halfTrack: .798 };
+export const playerAxles = (type: CarType) => type === 'van' ? VAN_AXLES : PLAYER_AXLES;
 export const TYRE_RADIUS = 0.34;
 const towardZero = (v: number, change: number) => Math.abs(v) <= change ? 0 : v - Math.sign(v) * change;
 
@@ -25,7 +27,7 @@ export class Chassis {
   }
 
   /** 单轨模型，先算纵向附着力，再给转向分配剩余抓地力。步长不超过 1/120 秒。 */
-  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number) {
+  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number, wheelbase = WHEELBASE) {
     const grip = (soft ? 0.66 : 1) * (1 - 0.30 * clamp(wet));
     const speed = Math.abs(v), top = soft ? 7 : boost ? 33 : 25;
     const braking = ay * v < 0;
@@ -55,7 +57,7 @@ export class Chassis {
 
     const limit = 0.60 / (1 + 1.3 * (speed / 10.5) ** 2);
     this.steer = damp(this.steer, -ax * limit, ax ? 6.8 : 10.5, dt);
-    const request = next * Math.tan(this.steer) / WHEELBASE;
+    const request = next * Math.tan(this.steer) / wheelbase;
     const accel = (next - v) / dt;
     const load = Math.min(0.92, Math.abs(accel) / (11.8 * grip));
     const sideGrip = 10.2 * grip * Math.sqrt(1 - load * load);

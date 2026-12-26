@@ -33,6 +33,10 @@ export function mapPlaces(g: Game) {
     const car = r === g.car;
     places.push({ name:car ? '你租的车' : '你的电动车', x:r.pos.x, z:r.pos.z, tag:'车', pin:car ? '车' : '电' });
   }
+  if (g.streetCar && g.streetCar !== g.player.ride) {
+    const { x,z } = g.streetCar.pos;
+    places.push({ name:'上次开的车',x,z,tag:'车',pin:'驾' });
+  }
   const stall = g.rolls.counter;
   places.push({ x:stall.x, z:stall.z, name:ROLLS, tag:'饭', pin:'饭' });
   for (const q of city.stations) {

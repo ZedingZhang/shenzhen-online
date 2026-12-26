@@ -28,6 +28,11 @@ export class Audio {
   horn(v = 1) { this.tone(415, 0.4, 0.09 * v, 'sawtooth'); this.tone(523, 0.4, 0.07 * v, 'sawtooth'); }
   metro() { [784, 988, 1175].forEach((f, i) => this.tone(f, 0.7, 0.09, 'sine', i * 0.2)); this.burst(2.6, 0.24, 'lowpass', 420, 0.7, 0.8); }
   land() { this.burst(0.16, 0.4, 'lowpass', 400); }
+  carDoor() {
+    this.burst(.06,.16,'bandpass',1870,1.1);
+    this.burst(.21,.45,'lowpass',420,.9,.11);
+    this.tone(97,.17,.19,'sine',.11,this.sfx,-42);
+  }
   click() { this.tone(880, 0.05, 0.08, 'triangle'); }
   open() { this.tone(520, 0.08, 0.07, 'triangle'); this.tone(780, 0.1, 0.07, 'triangle', 0.05); }
   good() { [660, 880, 1320].forEach((f, i) => this.tone(f, 0.25, 0.1, 'triangle', i * 0.08)); }

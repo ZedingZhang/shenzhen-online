@@ -2,6 +2,7 @@
 import type { Order } from './jobs';
 import type { Destination } from './places';
 import type { Look } from '../actors/humanoid';
+import type { StreetCar } from '../world/parking';
 import { clamp } from '../util/math';
 /** 高度只用于区分桥上、桥下。旧存档缺少 y 时仍在地面恢复。 */
 export interface Parked { x: number; y?: number; z: number; yaw: number }
@@ -9,7 +10,9 @@ export interface Save {
   /** 缺少字段时按旧存档恢复主线，null 表示玩家主动清除了导航。 */
   destination?: Destination | null;
   order?: Order;
-  riding?: 'car' | 'scooter';
+  riding?: 'car' | 'scooter' | 'street';
+  /** 挪过的路边车，最后一辆是最近驾驶的车。 */
+  street?: StreetCar[];
   v: 1; name: string; look: Look; day: number; hour: number; x: number; y?: number; z: number; yaw: number; money: number; sat: number; energy: number; mood: number; home: string | null; quest: number;
   scooter: null | { own: boolean; until: number; at: Parked | null }; car: null | { until: number; at: Parked | null; color: number };
   office: null | { level: number; perf: number; days: number; last: number }; rider: { n: number; good: number; on: number }; driver: { n: number; rate: number }; sights: Record<string, { day: number; hour: number; img: string }>; volunteer: { n: number; last: number }; flags: Record<string, number>; metro: number; meals: number; log: string[];
@@ -27,6 +30,9 @@ export function load(): Save | null {
     const d = s.destination;
     if (d != null && (!Number.isFinite(d.x) || !Number.isFinite(d.z) || typeof d.name !== 'string'))
       delete s.destination;
+    if (s.street !== undefined && (!Array.isArray(s.street) || !s.street.every(c =>
+      c && Number.isSafeInteger(c.slot) && Number.isInteger(c.code) && c.code >= 0 && c.code < 1000 &&
+      [c.x,c.y,c.z,c.yaw,c.pitch,c.bank].every(Number.isFinite)))) delete s.street;
     const a = s.order;
     if (a !== undefined && (!a?.o || !['ride','food'].includes(a.kind) || ![0,1].includes(a.stage) ||
         typeof a.o.from !== 'string' || typeof a.o.to !== 'string' ||

@@ -1,5 +1,6 @@
 // 路边障碍物与镜头避障。局部 +Z 为长轴，+X 为横轴，坐标单位是米。
 import { CAR_SIZE, PARKED_STRIDE, parkedType } from './vehicleSize';
+import { carReach, slotAt, StreetParking, type StreetCar } from './parking';
 import { Cells, type City } from './city';
 import type { TileOut } from './tilegen';
 import { clamp } from '../util/math';
@@ -8,8 +9,35 @@ interface Point { x: number; z: number }
 interface Entrance extends Point { y: number; yaw: number }
 interface Solid extends Point {
   y: number; height: number;
+  car?: StreetCar;
   /** hl 为 0 时是半径 hw 的立柱，其余为有方向的矩形。 */
   hl: number; hw: number; ux: number; uz: number;
+}
+
+// 新车位要给整个车身留出空间，包括转角处两辆斜停车辆的四个角。
+function overlapsCar(a: Solid, b: Solid) {
+  if (a.y > b.y+b.height || a.y+a.height < b.y) return false;
+  if (!b.hl) return pushBox({x:b.x,z:b.z},b.hw,a.x,a.z,a.ux,a.uz,a.hl,a.hw);
+  // 分离轴检测。两个矩形的长、短轴中有一条投影不相交就能停下。
+  const dx = a.x-b.x, dz = a.z-b.z;
+  const c = Math.abs(a.ux*b.ux+a.uz*b.uz), s = Math.abs(a.ux*b.uz-a.uz*b.ux);
+  return Math.abs(dx*a.ux+dz*a.uz) < a.hl+c*b.hl+s*b.hw &&
+    Math.abs(dx*a.uz-dz*a.ux) < a.hw+c*b.hw+s*b.hl &&
+    Math.abs(dx*b.ux+dz*b.uz) < b.hl+c*a.hl+s*a.hw &&
+    Math.abs(dx*b.uz-dz*b.ux) < b.hw+c*a.hw+s*a.hl;
+}
+
+function indexCar(cells: Cells<Solid>, car: StreetCar, check?: Set<Solid>) {
+  const { x,y,z,yaw,code } = car, [hl,hw,height] = CAR_SIZE[parkedType(code)];
+  const ux = Math.sin(yaw), uz = Math.cos(yaw);
+  const rx = Math.abs(ux)*hl + Math.abs(uz)*hw, rz = Math.abs(uz)*hl + Math.abs(ux)*hw;
+  const box = { x,y,z,ux,uz,hl,hw,height,car };
+  if (check) {
+    check.clear();
+    for (const other of cells.near(x-rx,z-rz,x+rx,z+rz,check)) if (overlapsCar(box,other)) return false;
+  }
+  cells.add([x-rx,z-rz,x+rx,z+rz],box);
+  return true;
 }
 
 /** 圆与有方向矩形的最小分离位移。外角为圆角，沿车尾擦过不会撞上虚空。 */
@@ -36,11 +64,13 @@ export class Solids {
   private m = new Map<number, Cells<Solid>>();
   private hits = new Set<Solid>();
   private parked = new Set<Solid>();
+  private relocated = new Cells<Solid>(6);
+  private parkingVersion = -1;
   private entrances = new Map<number, Entrance[]>();
   private shops: (Entrance & { halfWidth:number; halfDepth:number })[] = [];
   addShop(shop: Entrance & { halfWidth:number; halfDepth:number }) { this.shops.push(shop); }
   private supports: (Point & { y: number })[] = [];
-  constructor(private city: City) {}
+  constructor(private city: City, readonly parking = new StreetParking()) {}
   addSupports(points: (Point & { y: number })[]) { this.supports.push(...points); }
 
   addEntrance(m: Entrance) {
@@ -91,14 +121,11 @@ export class Solids {
       const kind = t[i + 5];
       if (kind < 4) put(t[i] + ox, t[i + 1], t[i + 2] + oz, 4.5 * t[i + 3], [.22, .45, .245, .17][kind] * t[i + 3]);
     }
-    for (const k of ['lamp', 'light', 'bin', 'bench', 'stop', 'parked'] as const) {
-      const a = o.props[k], stride = k === 'parked' ? PARKED_STRIDE : 5;
-      for (let i = 0; i < a.length; i += stride) {
+    for (const k of ['lamp', 'light', 'bin', 'bench', 'stop'] as const) {
+      const a = o.props[k];
+      for (let i = 0; i < a.length; i += 5) {
         const x = a[i] + ox, y = a[i + 1], z = a[i + 2] + oz, yaw = a[i + 3], type = a[i + 4];
-        if (k === 'parked') {
-          const [hl,hw,height] = CAR_SIZE[parkedType(type)];
-          put(x,y,z,height,hw,hl,yaw);
-        } else if (k === 'bench' || k === 'bin') {
+        if (k === 'bench' || k === 'bin') {
           put(x, y, z, .96, k === 'bench' ? .85 : .46, .23, yaw);
         } else if (k === 'stop') {
           const ux = Math.sin(yaw), uz = Math.cos(yaw);
@@ -110,6 +137,17 @@ export class Solids {
         }
       }
     }
+    // 只与本地固定街景和已接受的原车位做比较。换车、离开街区再回来都不会重新刷出重叠的车。
+    const a = o.props.parked;
+    let n = 0;
+    for (let i = 0; i < a.length; i += PARKED_STRIDE) {
+      const x = a[i]+ox, z = a[i+2]+oz;
+      const car = { slot:slotAt(x,z), x,y:a[i+1],z, yaw:a[i+3],code:a[i+4],pitch:a[i+5],bank:a[i+6] };
+      if (!indexCar(cells,car,this.hits)) continue;
+      if (i !== n) a.copyWithin(n,i,i+PARKED_STRIDE);
+      n += PARKED_STRIDE;
+    }
+    if (n !== a.length) o.props.parked = a.subarray(0,n);
     this.m.set(o.t, cells);
   }
   remove(t: number) { this.m.delete(t); }
@@ -128,11 +166,32 @@ export class Solids {
     const i1 = Math.min(c.nx - 1, Math.floor((x1 + 5 - ox) / tile)), j1 = Math.min(c.nz - 1, Math.floor((z1 + 5 - oz) / tile));
     this.hits.clear();
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.m.get(j * c.nx + i)?.near(x0, z0, x1, z1, this.hits);
+    // 只在换车或读档时重建挪过的车位，车流与路人每帧仍只查询相邻网格。
+    if (this.parking.current) {
+      for (const s of this.hits) if (s.car && this.parking.vacant(s.car.slot)) this.hits.delete(s);
+      if (this.parkingVersion !== this.parking.version) {
+        this.relocated = new Cells<Solid>(6);
+        for (const car of this.parking.parked) indexCar(this.relocated,car);
+        this.parkingVersion = this.parking.version;
+      }
+      this.relocated.near(x0,z0,x1,z1,this.hits);
+    }
     for (const s of this.parked) {
       const pad = s.hl + s.hw;
       if (s.x >= x0-pad && s.x <= x1+pad && s.z >= z0-pad && s.z <= z1+pad) this.hits.add(s);
     }
     return this.hits;
+  }
+  streetCarNear(p: Point & { y:number }, range: number) {
+    let nearest: StreetCar | null = null;
+    for (const { car } of this.query(p.x-range,p.z-range,p.x+range,p.z+range)) {
+      if (!car) continue;
+      const d = carReach(p,car,car.yaw,parkedType(car.code));
+      if (d >= range || this.city.ray(p.x,p.y+1,p.z,car.x,car.y+1,car.z) < 1) continue;
+      range = d;
+      nearest = car;
+    }
+    return nearest && { car:nearest, distance:range };
   }
   push(p: Point, y: number, r: number) {
     let hit = false;

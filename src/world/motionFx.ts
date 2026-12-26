@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Player, Ride } from '../actors/player';
 import { footGround } from '../actors/walk';
-import { WHEELBASE } from '../actors/dynamics';
+import { playerAxles } from '../actors/dynamics';
 import type { Traffic } from './traffic';
 import type { Peds } from './peds';
 import { CAR_SIZE } from './vehicles';
@@ -108,14 +108,15 @@ export class MotionFx {
     const mode = wet > .22 && hard ? SPRAY : !hard && wet < .35 ? DUST : p.chassis.slip > .35 && wet < .2 ? SMOKE : -1;
     if (mode < 0) { this.budget = 0; return; }
     const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw), sign = Math.sign(p.speed);
+    const axles = p.driving ? playerAxles(p.ride.type) : null;
     const amount = clamp((speed - 3) / 14) * (p.driving ? 1 : .43) * (cheap ? .42 : 1);
     this.budget += dt * amount * (mode === SPRAY ? 285 * wet : mode === SMOKE ? p.chassis.slip * 140 : 90);
     const n = Math.min(MAX, Math.floor(this.budget));
     this.budget -= n;
     for (let i = 0; i < n; i++) {
       const side = this.rng() < .5 ? 1 : -1;
-      const arm = (p.driving ? WHEELBASE * .5 : .56) + speed * dt * this.rng();
-      const offset = (p.driving ? .81 : .04) * side;
+      const arm = (axles ? (sign > 0 ? -axles.rear : axles.front) : .56) + speed * dt * this.rng();
+      const offset = (axles?.halfTrack ?? .04) * side;
       const sx = x - fx * arm * sign + fz * offset, sz = z - fz * arm * sign - fx * offset;
       const h = y + .09 + Math.sin(p.ride.pitch) * arm * sign + offset * Math.sin(p.ride.bank);
       const drop = mode === SPRAY && this.rng() > .32;

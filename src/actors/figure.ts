@@ -187,7 +187,7 @@ type Body = (y: number) => { x: number; f: number; k: number; c: number };
 const TORSO = [ // y, 半宽, 前, 后
   [0.845, 0.171, 0.118, 0.123], [0.9, 0.168, 0.117, 0.121], [0.96, 0.155, 0.111, 0.109], [1.03, 0.142, 0.107, 0.095], [1.1, 0.141, 0.108, 0.095], [1.18, 0.146, 0.112, 0.101], [1.26, 0.153, 0.115, 0.107], [1.33, 0.158, 0.112, 0.109], [1.38, 0.158, 0.104, 0.106], [1.415, 0.151, 0.092, 0.1], [1.442, 0.133, 0.079, 0.089], [1.464, 0.105, 0.066, 0.075], [1.482, 0.073, 0.056, 0.062],
 ];
-function buildClothes(b: Mesher, L: Look, fem: boolean) {
+function buildClothes(b: Mesher, L: Look, fem: boolean, steering: boolean) {
   const lod = b.lod, S = L.slim, nk = fem ? 0.89 : 1, hood = L.top === 'hoodie', camo = L.top === 'camo', shirt = L.top === 'shirt', tc = L.topCol, bulk = hood ? 1.1 : camo ? 1.05 : shirt ? 1.02 : 1, cloth = camo ? K.camo : K.cloth, trim = hood ? shade(tc, 0.82) : L.topCol2 === tc ? 0xf4f4f0 : L.topCol2, ringer = L.top === 'tee' && (L.topCol2 >> 3) % 3 !== 0, sd = (L.topCol2 & 255) * 0.13;
   const body: Body = (y) => { const w = fem ? 1 - 0.07 * bump(y - 1.07, 0.09) + 0.035 * bump(y - 0.88, 0.07) : 1, up = smooth(1.49, 1.44, y), g = lerp(1, bulk, up); return { x: table(TORSO, y, 1, true) * lerp(nk, S, up) * w * g, f: table(TORSO, y, 2, true) * g * lerp(nk, fem ? 0.98 : 1, up), k: table(TORSO, y, 3, true) * g * lerp(nk, 1, up), c: y > 1.4 ? (y - 1.4) * -0.05 : 0.003 }; };
   const tw = (y: number): W => (y < 0.94 ? [0, 0] : y < 1.12 ? [0, 1, smooth(0.94, 1.12, y)] : y < 1.32 ? [1, 2, smooth(1.12, 1.32, y)] : y < 1.45 ? [2, 2] : [2, 3, clamp((y - 1.45) * 6, 0, 0.25)]), TILT = -0.32, tilt = (y: number) => TILT * smooth(1.4, 1.48, y);
@@ -226,9 +226,25 @@ function buildClothes(b: Mesher, L: Look, fem: boolean) {
       sleeve = b.loft([...cap, A(0.42, 0.0515, 0, 0), A(0.6, 0.049, 0, 1), A(0.78, 0.0475, 0.12, 0), A(0.9, 0.0465, 0.3, 0), A(1, 0.046, 0.5), F(0.09, 0.046, 0.7, 0), F(0.2, 0.0455, 0.88, 0), F(0.4, 0.0425, 1, 1), F(0.62, 0.0395, 1, 0), F(0.78, hood ? 0.0395 : 0.036, 1, 0), F(0.83, c0 * 1.08, 1, 0), F(0.83, c0 * 1.09, 1, 0, cf), F(0.985, c0, 1, undefined, cf), F(0.985, c0 * 0.88, 1, 0, shade(cf, 0.75)), F(0.9, c0 * 0.8, 1, 0, shade(cf, 0.5))], 18, { disp: (a, y) => sf(a, y) + 0.0028 * bump(y - el.y, 0.05) * Math.sin(y * 130 + a * 2) });
     }
     b.weld(torso, sleeve, 0.045); b.kind = K.skin; const sk = L.skin, q = (c: V3, rx: number, rz: number, w: W, l?: Lod): Ring => ({ c, rx: rx * am, rz: rz * am, w, col: sk, u: side, lod: l });
-    const hx = X(wr.x), hy = (d: number) => wr.y - d, HW: W = [h, h], arm: Ring[] = long ? [q(at(el, wr, 0.86), 0.022, 0.028, [f, f], 0)] : [q(at(sh, el, 0.45), 0.0425, 0.045, [u, u]), q(at(sh, el, 0.75), 0.0385, 0.041, [u, f, 0.1], 0), q(at(sh, el, 0.92), 0.0365, 0.0385, [u, f, 0.35], 0), q(at(el, wr, 0.04), 0.0365, 0.039, [u, f, 0.62], 1), q(at(el, wr, 0.2), 0.0375, 0.042, [u, f, 0.9], 0), q(at(el, wr, 0.4), 0.0345, 0.0395, [f, f], 1), q(at(el, wr, 0.7), 0.0255, 0.031, [f, f], 0)];
+    const hx = steering ? wr.x : X(wr.x), hy = (d: number) => wr.y - d, HW: W = [h, h], arm: Ring[] = long ? [q(at(el, wr, 0.86), 0.022, 0.028, [f, f], 0)] : [q(at(sh, el, 0.45), 0.0425, 0.045, [u, u]), q(at(sh, el, 0.75), 0.0385, 0.041, [u, f, 0.1], 0), q(at(sh, el, 0.92), 0.0365, 0.0385, [u, f, 0.35], 0), q(at(el, wr, 0.04), 0.0365, 0.039, [u, f, 0.62], 1), q(at(el, wr, 0.2), 0.0375, 0.042, [u, f, 0.9], 0), q(at(el, wr, 0.4), 0.0345, 0.0395, [f, f], 1), q(at(el, wr, 0.7), 0.0255, 0.031, [f, f], 0)];
     b.loft([...arm, q(at(el, wr, 0.93), 0.02, 0.0265, [f, h, 0.2]), q([hx, hy(0.008), wr.z + 0.001], 0.0185, 0.0265, [f, h, 0.7], 0), q([hx, hy(0.028), wr.z + 0.003], 0.0175, 0.032, HW, 0), q([hx - s * 0.001, hy(0.055), wr.z + 0.003], 0.0165, 0.0385, HW), q([hx - s * 0.002, hy(0.079), wr.z + 0.002], 0.0135, 0.039, HW, 0), q([hx - s * 0.003, hy(0.09), wr.z + 0.002], 0.009, 0.035, HW, 0), ...(lod ? [q([hx - s * 0.012, hy(0.155), wr.z + 0.002], 0.008, 0.024, HW)] : [])], 14, { capB: true });
-    if (!lod) {
+    if (steering) {
+      // 四指绕过方向盘圆管，拇指从内侧扣住。横截面沿折弯后的指节转动。
+      const finger = (z:number, r:number, path:number[][]) => {
+        const centers: V3[] = path.map(([x,d]) => [hx-s*x,hy(d),wr.z+z]);
+        const axes: V3[] = path.map((_,i) => {
+          const a = path[Math.max(0,i-1)], e = path[Math.min(path.length-1,i+1)];
+          const dx = e[0]-a[0], dy = e[1]-a[1], l = Math.hypot(dx,dy);
+          return [s*dy/l,-dx/l,0];
+        });
+        const radii = path.map((_,i) => r*(i===path.length-1 ? .48 : 1));
+        b.sweep(centers,axes,radii,radii,HW,sk,{seg:8});
+      };
+      for (let i=0;i<4;i++) finger((.028-i*.017)*am,.0084*am,[
+        [0,.078],[.004,.094],[.017,.103],[.036,.103],[.051,.094],[.056,.082],[.055,.073+i*.003],
+      ]);
+      finger(.032*am,.011*am,[[.002,.023],[.015,.039],[.034,.046],[.049,.052],[.053,.06]]);
+    } else if (!lod) {
       ([[0.0275, 0.06, 0.0079], [0.0095, 0.068, 0.0082], [-0.0085, 0.063, 0.0078], [-0.0255, 0.049, 0.0069]] as const).forEach(([z, ln, r], i) => { const c = 1 + i * 0.12, pts = [[0, 0.076], [0.001, 0.09], [0.0035 * c, 0.09 + ln * 0.36], [0.0095 * c, 0.09 + ln * 0.7], [0.0165 * c, 0.09 + ln * 0.95], [0.0185 * c, 0.09 + ln]]; b.sweep(pts.map(([x, d]): V3 => [hx - s * (0.002 + x), hy(d), wr.z + 0.002 + z * am * (1 - d * 0.6)]), pts.map((): V3 => [s, 0, 0]), [1.02, 1.05, 1, 0.94, 0.8, 0.32].map((k) => k * r * am), [0.95, 1, 0.96, 0.9, 0.75, 0.3].map((k) => k * r * am), HW, (j) => (j > 3 ? mix(sk, 0xe08a78, 0.16) : sk), { seg: 6 }); });
       const th = [[0.002, 0.02, 0.018], [0.007, 0.042, 0.036], [0.012, 0.064, 0.0455], [0.016, 0.083, 0.047], [0.017, 0.09, 0.046]]; b.sweep(th.map(([x, d, z]): V3 => [hx - s * x, hy(d), wr.z + z * am]), th.map((): V3 => [s, 0, 0.5]), [0.0125, 0.0115, 0.0098, 0.0085, 0.0035].map((v) => v * am), [0.0125, 0.0112, 0.0092, 0.0075, 0.003].map((v) => v * am), HW, sk, { seg: 6 });
     }
@@ -289,6 +305,6 @@ function buildBag(b: Mesher, bg: number, on: (x: number, y: number, off: number,
   }
 }
 
-export function buildHumanGeometry(L: Look, lod: Lod = 0): THREE.BufferGeometry {
-  const b = new Mesher(lod), fem = L.slim < 0.97; buildHead(b, L, fem); buildHair(b, L); if (L.top === 'camo') buildCap(b); buildClothes(b, L, fem); return b.build();
+export function buildHumanGeometry(L: Look, lod: Lod = 0, steering = false): THREE.BufferGeometry {
+  const b = new Mesher(lod), fem = L.slim < 0.97; buildHead(b, L, fem); buildHair(b, L); if (L.top === 'camo') buildCap(b); buildClothes(b, L, fem, steering); return b.build();
 }

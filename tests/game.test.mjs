@@ -1824,3 +1824,346 @@ test('周五面试未通过，面试官、任务页和再次按 E 都提示周�
   assert.match(text.at(-1),/已面试.*周一/);
   assert.equal(saved,1);
 });
+
+// 游戏里车牌是 CanvasTexture。这里只需空画布，车身、座位、骨骼与物理仍使用正式实现。
+function carCanvas(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis,'document');
+  const ctx = {
+    createLinearGradient:()=>({ addColorStop() {} }),fillRect() {},strokeRect() {},fillText() {},
+  };
+  Object.defineProperty(globalThis,'document',{configurable:true,value:{
+    createElement:() => ({ getContext:()=>ctx }),
+  }});
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis,'document',previous);
+    else delete globalThis.document;
+  });
+}
+
+function testParking(p = actor(false)) {
+  const parked = new ParkedCars(), city = p.w.city;
+  Object.assign(city,{ tileOf:()=>10,raster:new Map([[10,1]]),spawnHeight:()=>0,wet:()=>false });
+  const solids = new Solids(city,parked.parking), scene = new Group();
+  Object.assign(p.w,{ scene,solids,props:{parked},bikeNear:()=>null });
+  scene.add(p.human.group,parked.group);
+  const data = new Float32Array([0,0,0,0,100,0,0, 5,0,0,0,805,0,0, 10,0,0,0,924,0,0]);
+  const add = () => {
+    solids.add({t:10,trees:[],props:{parked:data,lamp:[],light:[],bench:[],stop:[],bin:[]}},0,0);
+    parked.add(10,data,0,0);
+  };
+  const eye = new Vector3(0,3,2);
+  const counts = () => {
+    parked.update(eye);
+    let cars = 0, shadows = 0;
+    for (const m of parked.group.children) {
+      if (m.geometry.attributes.curve) shadows += m.count;
+      else cars += m.count;
+    }
+    return [cars,shadows];
+  };
+  add();
+  return {p,parked,solids,add,counts};
+}
+
+test('路边车不会和树干、另一辆车重叠，开走再加载也不会补出第二辆车', () => {
+  const {solids} = testParking();
+  const add = () => {
+    const data = new Float32Array([
+      0,0,0,0,107,0,0,       // 左侧车头有树
+      5,0,0,0,790,0,0,
+      7,0,2,Math.PI/4,98,0,0, // 斜穿前车一角
+      12,0,0,0,924,0,0,
+    ]);
+    const props = { parked:data,lamp:[],light:[],bench:[],stop:[],bin:[] };
+    solids.add({t:10,trees:[.8,0,2.1,1,0,0],props},0,0);
+    assert.deepEqual(Array.from(props.parked),[5,0,0,0,790,0,0,12,0,0,0,924,0,0]);
+  };
+  add();
+  assert.equal(solids.push({x:0,z:0},0,.3),false);
+  assert.equal(solids.push({x:7,z:2},0,.3),false);
+  const car = solids.streetCarNear({x:6.4,y:0,z:0},1.45).car;
+  assert.equal(car.code,790);
+  solids.parking.select(car);
+  solids.remove(10);
+  add();
+  assert.equal(solids.push({x:5,z:0},0,.3),false);
+  assert.equal(solids.push({x:12,z:0},0,.3),true);
+});
+
+test('路边车按车身边缘选最近一辆，不能隔墙、跨楼层或在空中上车', async () => {
+  const {Game} = await load('game/game');
+  const {p,solids} = testParking();
+  const g = Object.assign(Object.create(Game.prototype),{player:p,world:p.w,bikes:[]});
+  const prompt = () => g.vehicleAction()?.text;
+  assert.equal(prompt(), '开车 · 轿车');
+  p.place(2.64,0);
+  assert.equal(prompt(), '开车 · SUV');
+  p.place(10,-3.55);
+  assert.equal(prompt(), '开车 · 面包车');
+  p.pos.y = 5;
+  assert.equal(prompt(),undefined);
+  p.pos.y = 0;
+  p.grounded = false;
+  assert.equal(prompt(),undefined);
+  p.grounded = true;
+  p.w.city.ray = () => .35;
+  assert.equal(prompt(),undefined);
+  p.w.city.ray = () => 1;
+  assert.equal(solids.streetCarNear(p.pos,1.45).car.code,924);
+  p.pos.z = -4.5;
+  assert.equal(prompt(),undefined);
+});
+
+test('上车和换车同步释放原车位的模型、阴影和碰撞，地块重载后仍能开回旧车', () => {
+  const {p,solids,parked,add,counts} = testParking();
+  const parking = parked.parking;
+  const hit = (x,z) => solids.push({x,z},0,.32);
+  const at = (x,z) => solids.streetCarNear({x,y:0,z},1.45)?.car;
+  assert.deepEqual(counts(),[3,3]);
+  const first = at(-1.5,0);
+  assert.ok(hit(0,0));
+  assert.ok(solids.ray(-2,1,0,4,0,0)<1);
+  parking.select(first);
+  assert.deepEqual(counts(),[2,2]);
+  assert.equal(hit(0,0),false);
+  assert.equal(solids.ray(-2,1,0,4,0,0),1);
+  assert.equal(at(-1.5,0),undefined);
+  Object.assign(parking.current,{x:14,z:18,yaw:1.4});
+  parking.select(at(6.62,0));
+  assert.equal(first.x,0);
+  assert.equal(hit(14,18),true);
+  assert.equal(hit(5,0),false);
+  assert.equal(at(14,19.4).slot,first.slot);
+  assert.deepEqual(counts(),[2,2]);
+  const saved = JSON.parse(JSON.stringify(parking.snapshot()));
+  solids.remove(10); parked.remove(10);
+  parking.restore();
+  assert.deepEqual(counts(),[0,0]);
+  parking.restore(saved);
+  add();
+  assert.deepEqual(counts(),[2,2]);
+  assert.equal(hit(0,0),false);
+  assert.equal(hit(5,0),false);
+  assert.equal(hit(14,18),true);
+  parking.select(at(14,19.4));
+  assert.equal(hit(14,18),false);
+  assert.equal(hit(5,0),true);
+  assert.equal(parking.snapshot().length,2);
+  assert.equal(at(6.6,0).code,805);
+  parking.restore();
+  assert.deepEqual(counts(),[3,3]);
+  assert.equal(hit(0,0),true);
+  assert.equal(p.ride,null);
+});
+
+test('坐在路边车里叫租车和电动车，交付位置避开当前车头和车尾', async () => {
+  const { Jobs } = await load('game/jobs');
+  const { CAR_SIZE } = await load('world/vehicleSize');
+  const player = actor(true), world = player.w;
+  world.city.nearestRoad = () => ({ x:2.88,z:0,ux:0,uz:1,r:{w:8,kind:4} });
+  world.city.wet = () => false;
+  const jobs = new Jobs({ player,world,traffic:player.traffic });
+  // 模拟面包车停在路边。第一处可容纳行人的空位距车心 4 米，放下轿车会相互穿插。
+  player.ride.type = 'van';
+  const car = jobs.spot('car');
+  assert.ok(Math.abs(car.z) >= CAR_SIZE.van[0]+CAR_SIZE.sedan[0]);
+  world.city.nearestRoad = () => ({ x:4.78,z:0,ux:0,uz:1,r:{w:8,kind:4} });
+  const scooter = jobs.spot('scooter');
+  assert.ok(Math.abs(scooter.z) >= CAR_SIZE.van[0]+CAR_SIZE.scooter[0]);
+});
+
+test('开路边车保留租车和导航，行驶中不能跳车，读档时坐在原车内且车速归零', async t => {
+  carCanvas(t);
+  const {Game} = await load('game/game'), {Jobs} = await load('game/jobs');
+  const {newSave,load:restore} = await load('game/state');
+  const {FollowCam} = await load('actors/player');
+  const desc = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  let value;
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:() => value,setItem:(_,s) => { value = s; },
+  }});
+  t.after(() => {
+    if (desc) Object.defineProperty(globalThis,'localStorage',desc);
+    else delete globalThis.localStorage;
+  });
+  const {p,solids} = testParking();
+  const ui = {showHud(){},toast(){},prompt(){}};
+  const g = Object.assign(Object.create(Game.prototype),{
+    player:p,world:p.w,bikes:[],npcs:[],ui,cam:new FollowCam(new PerspectiveCamera()),
+    audio:{click(){},carDoor(){},motor(){}},check(){},setDest(d){this.dest=d;},
+    goTo:async (x,z,yaw,y)=>{p.place(x,z,yaw,y);return true;},
+  });
+  g.jobs = new Jobs(g);
+  const s = newSave('司机',randomLook(makeRng(75)));
+  Object.assign(s,{x:11.6,z:0,money:0,car:{at:{x:25,z:0,y:0,yaw:0},until:2,color:0x7ea6c4},
+    destination:{x:10,z:78,name:'自选目的地'}});
+  await g.begin(s,false);
+  const rental = g.car;
+  const act = g.vehicleAction();
+  assert.equal(act.key,'F');
+  act.run();
+  assert.equal(p.ride,g.streetCar);
+  assert.equal(p.ride.type,'van');
+  assert.equal(g.car,rental);
+  assert.equal(solids.push({x:10,z:0},0,.3),false);
+  const drive = controls(0,1);
+  for (let i=0;i<100;i++) p.update(1/60,drive,0);
+  assert.ok(p.pos.z>6 && p.speed>6);
+  g.input = controls(0,0,'KeyF');
+  g.keys(1/60);
+  assert.equal(p.driving,true);
+  g.save();
+  const saved = restore();
+  assert.equal(saved.riding,'street');
+  assert.equal(saved.money,0);
+  assert.deepEqual(saved.destination,s.destination);
+  assert.equal(saved.car.at.x,25);
+  assert.equal(saved.street.length,1);
+  assert.equal(saved.street[0].code,924);
+  assert.equal(saved.street[0].z,p.pos.z);
+  await g.begin(saved,false);
+  assert.equal(p.driving,true);
+  assert.equal(p.speed,0);
+  assert.equal(p.ride.type,'van');
+  assert.equal(p.pos.z,saved.street[0].z);
+  assert.equal(solids.push({x:10,z:0},0,.3),false);
+  // 网约车乘客只上租用的车，不能通过换车绕过租约。
+  g.jobs.active = {kind:'ride',stage:0,o:{ax:p.pos.x,az:p.pos.z}};
+  assert.equal(g.jobs.act(),null);
+  g.jobs.active = null;
+  g.leaveRide();
+  assert.ok(!p.driving && !restore().riding);
+  assert.equal(solids.push({x:10,z:saved.street[0].z},0,.3),true);
+  assert.equal(g.vehicleAction().text,'开车 · 面包车');
+  p.place(1.6,0);
+  g.vehicleAction().run();
+  assert.equal(p.ride.type,'sedan');
+  assert.equal(restore().street.length,2);
+  g.leaveRide();
+  p.place(11.6,saved.street[0].z);
+  g.vehicleAction().run();
+  assert.equal(p.ride.type,'van');
+  assert.equal(restore().street.length,2);
+  value = JSON.stringify({...saved,street:[{slot:123,code:-2}]});
+  const invalid = restore();
+  assert.equal(invalid.street,undefined);
+  assert.equal(invalid.car.color,0x7ea6c4);
+  g.clearRides();
+});
+
+test('驾驶位随坡度和悬架运动，主角握住方向盘，切换内外视角和下车不丢失外观', async t => {
+  carCanvas(t);
+  const { FollowCam } = await load('actors/player');
+  const { B } = await load('actors/figure');
+  const { WHEEL } = await load('actors/driving');
+  const { p,solids } = testParking(), scene = p.w.scene;
+  const cam = new FollowCam(new PerspectiveCamera(58,16/9,.2,26000));
+  const input = (...keys) => ({...controls(0,0,...keys),dx:0,dy:0,wheel:0,sensitivity:1});
+  for (const [type,height] of [['sedan',1],['suv',.95],['van',1]]) {
+    const r = new Ride('car',type,0xffffff);
+    scene.add(r.group);
+    r.pos.set(42,0,53); r.pitch=-.155; r.bank=.062; r.yaw=1.96;
+    r.setParked(solids);
+    p.setLook({...randomLook(makeRng(73)),height,hairStyle:4,bag:0x143859,slim:height===1?1:.92});
+    const h = p.human, normal = h.mesh.geometry;
+    p.mount(r);
+    assert.notEqual(h.mesh.geometry,normal);
+    assert.ok(h.group.visible && r.mesh.windows.transparent);
+    const q = new Vector3();
+    for (const steer of [-.6,0,.6]) {
+      Object.assign(p.chassis,{steer,pitch:.028,roll:-.041,braking:steer<0});
+      h.update(.1,0);
+      p.sync(0);
+      scene.updateMatrixWorld(true);
+      for (const side of [-1,1]) {
+        const bone = h.bones[side>0 ? B.handL : B.handR];
+        q.set(-side*.032,-.073,0);
+        bone.localToWorld(q); r.mesh.wheel.worldToLocal(q);
+        near(q.x,side*WHEEL.radius,.001);
+        near(q.y,0,.001);
+        near(q.z,0,.001);
+      }
+      // 用实际蒙皮后的鞋底和最高的丸子头顶点检查车外穿模。
+      const local = r.mesh.body.matrixWorld.clone().invert().multiply(h.mesh.matrixWorld);
+      let min=Infinity, max=-Infinity;
+      for (let i=0;i<h.mesh.geometry.attributes.position.count;i++) {
+        h.mesh.getVertexPosition(i,q).applyMatrix4(local);
+        min=Math.min(min,q.y+.54); max=Math.max(max,q.y+.54);
+      }
+      assert.ok(min>.21 && max<({sedan:1.429,suv:1.63,van:1.9})[type]);
+    }
+    cam.update(1/60,input('KeyV'),p);
+    assert.ok(cam.cam.position.distanceTo(h.boneWorld('eye'))<.16);
+    assert.ok(cam.cam.getWorldDirection(q).dot(r.group.getWorldDirection(new Vector3()))>.96);
+    cam.update(1/60,input('KeyV'),p);
+    assert.ok(cam.cam.position.distanceTo(p.pos)>3);
+    assert.ok(h.group.visible);
+    cam.update(1/60,input('KeyV'),p);
+    assert.equal(p.dismount(),r);
+    cam.update(1/60,input(),p);
+    assert.ok(h.group.visible && h.mesh.geometry===normal);
+    assert.ok(cam.cam.position.distanceTo(p.pos)>.9);
+    assert.ok(solids.push({x:42,z:53},0,.3));
+    r.dispose();
+  }
+});
+
+test('路边车高速上坡和下坡时车身沿坡面前进，不随车速下陷或悬空', t => {
+  carCanvas(t);
+  const { p } = testParking(), C = p.w.city;
+  for (const slope of [.13,-.13]) {
+    C.heightAt = C.ground = (_x,z) => z*slope;
+    const r = new Ride('car','sedan',0xffffff);
+    r.pos.set(30,0,0);
+    r.park(p.w);
+    p.mount(r);
+    p.speed = 17;
+    const drive = controls(0,1);
+    for (let i=0;i<120;i++) {
+      p.update(1/60,drive,0);
+      near(p.pos.y,C.ground(p.pos.x,p.pos.z),.003);
+      near(r.pitch,-Math.atan(slope),.001);
+    }
+    assert.ok(p.pos.z>30);
+    assert.equal(p.dismount(),r);
+    r.dispose();
+  }
+});
+
+test('南头文化街驾驶位车辆压到路沿时，四轮独立贴地，停稳后没有车轮悬空', async t => {
+  carCanvas(t);
+  const { TYRE_RADIUS } = await load('actors/dynamics');
+  const city = City.from(...mapFiles(),false), p = actor(false);
+  p.w.city=city; p.w.solids=new Solids(city);
+  for (const [type,x,z,yaw] of [
+    ['sedan',-2187.61747,-1672.815,3.0569272],
+    ['van',-2186.898437,-1681.28751,3.0569272],
+    ['suv',-2193.3899,-1770.931573,-2.9918668],
+  ]) {
+    const id=city.tileOf(x,z);
+    if (!city.raster.has(id)) city.raster.set(id,buildTile(city,id).raster);
+    const r=new Ride('car',type,0xffffff);
+    r.yaw=yaw; r.pos.set(x,city.ground(x,z),z);
+    r.park(p.w);
+    const check=()=>{
+      r.group.updateMatrix();
+      const m=new Matrix4(), materials=new Set();
+      for (let i=0;i<4;i++) {
+        r.mesh.wheels.getMatrixAt(i,m);
+        const q=new Vector3().setFromMatrixPosition(m);
+        q.y-=TYRE_RADIUS;
+        q.applyMatrix4(r.group.matrix);
+        materials.add(city.surface(q.x,q.z));
+        near(q.y,city.heightAt(q.x,q.z,r.pos.y),.003);
+      }
+      assert.equal(materials.size,2);
+    };
+    check();
+    p.mount(r);
+    for (let i=0;i<28;i++) p.update(1/60,controls(0,0,'Space'),0);
+    check();
+    assert.equal(p.dismount(),r);
+    check();
+    r.dispose();
+  }
+});

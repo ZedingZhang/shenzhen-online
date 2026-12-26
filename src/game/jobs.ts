@@ -4,6 +4,7 @@ import { Style, type Poi } from '../world/city';
 import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
 import { Ride } from '../actors/player';
 import { CAR_SIZE } from '../world/vehicles';
+import { carReach } from '../world/parking';
 import { BUGS, CHAT, PAY, PERF, PLACES, RANK, ROLLS, type Quiz } from './data';
 import { officeHours } from './progress';
 import { add, weatherOf } from './state';
@@ -114,11 +115,11 @@ export class Jobs {
     this.active.rider = rider;
   }
   cancel(silent = false) { const a = this.active; if (!a) return; a.rider?.dispose(); this.active = null; this.g.ui.job(null); this.g.questTarget(); if (!silent) { add(this.g.s, 'mood', -4); this.g.ui.toast('订单已取消', 'bad'); this.g.save(); } }
-  bump(v: number) { const g = this.g, fix = Math.round(v * v * 0.5); if (v > 7 && g.player.driving) { g.s.money = Math.max(0, g.s.money - fix); g.ui.toast(`碰擦了一下，维修费 ¥${fix}`, 'bad'); } if (this.active?.kind === 'ride' && this.active.stage === 1) { this.active.bumps++; g.ui.caption('乘客', pick(['“哎哟！师傅稳一点！”', '“我还不想这么快见到同事……”', '“安全带系好了，没事，没事。”']), 3); } }
+  bump(v: number) { const g = this.g, fix = Math.round(v * v * 0.5); if (v > 7 && g.player.driving) { g.s.money = Math.max(0, g.s.money - fix); g.ui.toast(`碰擦了一下，维修费 ¥${fix}`, 'bad'); } if (g.player.ride === g.car && this.active?.kind === 'ride' && this.active.stage === 1) { this.active.bumps++; g.ui.caption('乘客', pick(['“哎哟！师傅稳一点！”', '“我还不想这么快见到同事……”', '“安全带系好了，没事，没事。”']), 3); } }
   /** 走到取送点时可以做的事 */
   act(): { text: string; run: () => Promise<void> } | null {
     const a = this.active; if (!a) return null; const g = this.g, p = g.player, x = a.stage ? a.o.bx : a.o.ax, z = a.stage ? a.o.bz : a.o.az, d = Math.hypot(p.pos.x - x, p.pos.z - z); if (a.kind === 'food') { if (d > 7 || Math.abs(p.speed) > 6) return null; return a.stage ? { text: '送达', run: () => this.done() } : { text: `取餐  ${a.o.from}`, run: async () => { await g.ui.fade('“您的餐齐了，慢走”', () => { g.pass(3); }, 300); a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.good(); } }; }
-    if (!p.driving || d > 11 || Math.abs(p.speed) > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { a.rider.dispose(); a.rider = null; } a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
+    if (!p.driving || p.ride !== g.car || d > 11 || Math.abs(p.speed) > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { a.rider.dispose(); a.rider = null; } a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
   }
   private async done() {
     const g = this.g, a = this.active!, s = g.s, late = a.left < 0; this.active = null; g.ui.job(null);
@@ -127,7 +128,7 @@ export class Jobs {
     g.questTarget(); g.check(); g.save();
   }
   update(dt: number) {
-    const a = this.active; if (!a) return; const g = this.g; a.left -= dt; if (a.rider) { const p = g.player.pos, h = a.rider, dx = p.x - h.group.position.x, dz = p.z - h.group.position.z; h.group.visible = Math.hypot(dx, dz) < 160; h.action = Math.hypot(dx, dz) < 40 ? 'wave' : 'phone'; h.update(dt, 0); } if (a.kind === 'ride' && a.stage === 1) { a.chatT -= dt; if (a.chatT <= 0) { a.chatT = 26 + Math.random() * 16; g.ui.caption('乘客', pick(CHAT), 6); } }
+    const a = this.active; if (!a) return; const g = this.g; a.left -= dt; if (a.rider) { const p = g.player.pos, h = a.rider, dx = p.x - h.group.position.x, dz = p.z - h.group.position.z; h.group.visible = Math.hypot(dx, dz) < 160; h.action = Math.hypot(dx, dz) < 40 ? 'wave' : 'phone'; h.update(dt, 0); } if (a.kind === 'ride' && a.stage === 1 && g.player.ride === g.car) { a.chatT -= dt; if (a.chatT <= 0) { a.chatT = 26 + Math.random() * 16; g.ui.caption('乘客', pick(CHAT), 6); } }
   }
   hud(distance: string) {
     const a = this.active;
@@ -141,11 +142,14 @@ export class Jobs {
   private spot(kind: 'scooter' | 'car') {
     const g = this.g, C = g.world.city, p = g.player.pos, car = kind === 'car';
     const [hl, hw, h] = CAR_SIZE[car ? 'sedan' : 'scooter'];
+    const driving = g.player.ride?.kind === 'car' ? g.player.ride : null;
     const usable = (x: number, z: number, yaw: number) => {
       const y = C.heightAt(x,z,C.ground(x,z)+.3);
       for (const step of [0,-1,1]) {
         const q = { x: x + Math.sin(yaw)*step*(hl-hw), z: z + Math.cos(yaw)*step*(hl-hw) };
         if ((q.x-p.x)**2 + (q.z-p.z)**2 < (hw+.68)**2 || C.wet(q.x,q.z)) return false;
+        // 正在开的车已从停车碰撞中移除。叫车时也要避开它的车头和车尾。
+        if (driving && carReach({ ...q,y },p,driving.yaw,driving.type) < hw+.07) return false;
         if (Math.abs(C.heightAt(q.x,q.z,y)-y) > .55 || C.resolve(q,y,hw+.07,h) ||
             g.world.solids.push(q,y,hw+.07) || g.traffic.push(q,y,hw+.07)) return false;
       }

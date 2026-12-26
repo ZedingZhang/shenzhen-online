@@ -1,0 +1,42 @@
+import { CAR_SIZE, type CarType } from './vehicleSize';
+
+export interface StreetCar {
+  slot: number; code: number;
+  x: number; y: number; z: number; yaw: number; pitch: number; bank: number;
+}
+
+// 用原车位的厘米坐标作键。瓦片的装卸顺序、数组下标和车开到哪儿都不会改变它。
+export const slotAt = (x: number, z: number) => Math.round(x*100) * 1e7 + Math.round(z*100);
+
+/** 同一份车位变更供场景批次、碰撞和存档使用。最近一辆由 Ride 接管，其他车仍走批量绘制。 */
+export class StreetParking {
+  private moved = new Map<number, StreetCar>();
+  current?: StreetCar;
+  version = 0;
+  get parked() { return this.moved.values(); }
+  vacant(slot: number) { return slot === this.current?.slot || this.moved.has(slot); }
+  select(car: StreetCar) {
+    if (this.current) this.moved.set(this.current.slot, this.current);
+    this.moved.delete(car.slot);
+    // 查询结果仍由原瓦片的碰撞格持有，存档更新车身坐标时不能改动它。
+    this.current = { ...car };
+    this.version++;
+  }
+  restore(cars: StreetCar[] = []) {
+    this.moved.clear();
+    for (const car of cars) this.moved.set(car.slot,car);
+    this.current = cars.at(-1);
+    if (this.current) this.moved.delete(this.current.slot);
+    this.version++;
+  }
+  snapshot() { return this.current ? [...this.parked,this.current] : undefined; }
+}
+
+/** 到车身边缘的距离。两车并排时优先选最近一辆，桥上桥下分开判断。 */
+export function carReach(p: { x:number; y:number; z:number }, q: { x:number; y:number; z:number },
+    yaw: number, type: CarType) {
+  const [hl,hw] = CAR_SIZE[type], dx = p.x-q.x, dz = p.z-q.z;
+  if (Math.abs(p.y-q.y) > 1.05) return Infinity;
+  const ux = Math.sin(yaw), uz = Math.cos(yaw);
+  return Math.hypot(Math.max(0,Math.abs(dx*ux+dz*uz)-hl),Math.max(0,Math.abs(dx*uz-dz*ux)-hw));
+}
