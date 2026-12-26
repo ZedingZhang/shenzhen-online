@@ -69,7 +69,7 @@ test('72 km/h 制动，湿地距离增加，手刹与油门同时按下仍能停
 });
 
 test('刹停与倒车之间有驻车时间，静止打方向不转动车身', () => {
-  const ch = new Chassis(), step = v => ch.step(1 / 120, v, -1, -1, false, false, 0, false, 0);
+  const ch = new Chassis(), step = v => ch.step(1 / 120, v, -1, -1, false, 0, false, 0);
   let v = step(.01);
   for (let i = 0; i < 30; i++) v = step(v);
   assert.equal(v, 0);
@@ -80,7 +80,7 @@ test('刹停与倒车之间有驻车时间，静止打方向不转动车身', ()
   assert.equal(ch.lateral, 0);
   assert.equal(ch.pitch, 0);
   for (const slope of [-.18, .18]) {
-    for (let i = 0; i < 240; i++) assert.equal(ch.step(1 / 120, 0, 0, 0, false, false, 1, false, slope), 0);
+    for (let i = 0; i < 240; i++) assert.equal(ch.step(1 / 120, 0, 0, 0, false, 1, false, slope), 0);
   }
 });
 
@@ -123,10 +123,42 @@ test('跳跃高度与帧率无关，落地只触发一次，传送清除滞空�
   }
 });
 
-test('三种汽车的普通油门均可达到车型极速，Shift 缩短加速时间，松开后不突然减速', () => {
+test('三种汽车行驶中按下或松开左右 Shift 均不改变车速和轨迹', () => {
+  for (const type of ['sedan','suv','van']) {
+    const base = actor(), shifted = actor();
+    base.ride.type = shifted.ride.type = type;
+    const gas = controls(0,1), input = controls(0,1);
+    for (const key of ['ShiftLeft',null,'ShiftRight',null]) {
+      input.keys.clear();
+      if (key) input.keys.add(key);
+      for (let i=0;i<240;i++) {
+        base.update(1/60,gas,0);
+        shifted.update(1/60,input,0);
+        assert.equal(shifted.speed,base.speed);
+        assert.ok(shifted.pos.equals(base.pos));
+      }
+    }
+  }
+});
+
+test('步行、骑单车和电动车时 Shift 仍能提速', () => {
+  for (const kind of [null,'bike','scooter']) {
+    const speed = (...keys) => {
+      const p = actor(false), input = controls(0,1,...keys);
+      if (kind) p.mount(new Ride(kind,'scooter',0xffcc22));
+      for (let i=0;i<60;i++) p.update(1/60,input,0);
+      p.ride?.dispose();
+      return p.speed;
+    };
+    const normal = speed();
+    assert.ok(speed('ShiftLeft')>normal && speed('ShiftRight')>normal);
+  }
+});
+
+test('三种汽车按住 W 均可达到车型极速，刹停距离符合制动力', () => {
   for (const [type,top,minTime,maxTime] of [['sedan',210,6,8],['suv',195,8,10],['van',160,12,16]]) {
-    const accelerate = (boost, hz) => {
-      const p = actor(), gas = controls(0,1,...boost ? ['ShiftLeft'] : []);
+    for (const hz of [30,60]) {
+      const p = actor(), gas = controls(0,1);
       p.ride.type = type;
       p.w.city.bounds = [-6000,-6000,6000,6000];
       let hundred = 0;
@@ -144,10 +176,8 @@ test('三种汽车的普通油门均可达到车型极速，Shift 缩短加速�
       for (let i=0;i<8*hz && p.speed>0;i++) p.update(1/hz,controls(0,-1),0);
       assert.equal(p.speed,0);
       near(p.pos.z-from,initial**2/(2*9.5),.004);
-      return hundred;
-    };
-    const regular = accelerate(false,30), sport = accelerate(true,60);
-    assert.ok(regular>minTime && regular<maxTime && sport>0 && sport<regular);
+      assert.ok(hundred>minTime && hundred<maxTime);
+    }
   }
 });
 

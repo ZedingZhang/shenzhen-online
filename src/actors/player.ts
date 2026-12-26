@@ -236,7 +236,7 @@ export class Player {
   update(dt: number, input: Input, camYaw: number) {
     if (dt <= 0) return;
     const [ax, ay] = this.frozen ? [0, 0] : input.axis(), k = input.keys;
-    const sprint = !this.frozen && (k.has('ShiftLeft') || k.has('ShiftRight'));
+    const sprint = !this.driving && !this.frozen && (k.has('ShiftLeft') || k.has('ShiftRight'));
     const brake = !this.frozen && k.has('Space');
     const x = this.pos.x, z = this.pos.z, wasGrounded = this.grounded;
     const roadWet = this.w.sky?.wet.uWet.value>.001 ? this.groundWet() : 0;
@@ -254,7 +254,7 @@ export class Player {
       }
       const wet = this.tireWet ?? roadWet;
       if (this.driving) {
-        impact = Math.max(impact,this.drive(h,ax,ay,brake,sprint,wet));
+        impact = Math.max(impact,this.drive(h,ax,ay,brake,wet));
         pedestrianHit = Math.max(pedestrianHit,this.body.pedestrianHit);
       } else this.moveOutsideCar(h,ax,ay,input,camYaw,sprint,brake,wet);
     }
@@ -396,13 +396,13 @@ export class Player {
     if (this.ride && Math.abs(this.speed)>6) this.onCrash(Math.abs(this.speed),false);
     this.speed *= this.ride ? .8 : .9;
   }
-  private drive(dt: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number) {
+  private drive(dt: number, ax: number, ay: number, hand: boolean, wet: number) {
     const C = this.w.city, rd = this.ride!, [hl] = CAR_SIZE[rd.type];
     const { x, z, y } = this.pos, s = C.surface(x, z);
     const soft = (s === Surf.Grass || s === Surf.Wood || s === Surf.Median || s === Surf.Sand || s === Surf.Wetland || s === Surf.Dirt || s === Surf.Farm) && !C.deckAt(x, z, y);
     const ch = this.chassis;
     const a = this.body;
-    let v = ch.step(dt,this.speed,ax,ay,hand,boost,wet,soft,-rd.pitch,rd.type);
+    let v = ch.step(dt,this.speed,ax,ay,hand,wet,soft,-rd.pitch,rd.type);
     const mid = this.yaw + ch.yawRate * dt * .5, fx = Math.sin(mid), fz = Math.cos(mid);
     const forward = (v + this.speed) * .5;
     const lateral = ch.lateral;

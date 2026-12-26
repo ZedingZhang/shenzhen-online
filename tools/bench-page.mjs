@@ -80,7 +80,7 @@ export async function sampleScene({scene, quality, frames, warmup, uncapped}) {
     };
     for (let i=0; i<warmup; i++) { step(); await nextFrame(); }
     if (uncapped) await drain();
-    if (drive) { input.keys.add('KeyW'); input.keys.add('ShiftLeft'); p.speed = 13; }
+    if (drive) { input.keys.add('KeyW'); p.speed = 13; }
     // 主场景渲染会重新清零，合并此前已经提交的倒影和环境贴图工作。
     let extraCalls = 0, extraTriangles = 0;
     r.info.reset = () => {
