@@ -33,7 +33,7 @@
   figcaption{margin-top:14px;gap:6px 20px}
   #hint{color:var(--muted);font-size:13px}
   @media(max-width:700px){
-    header{display:grid;grid-template-columns:1fr}nav{display:grid;grid-template-columns:repeat(3,1fr)}
+    header{display:grid;grid-template-columns:1fr}nav{display:grid;grid-template-columns:repeat(2,1fr)}
     button{font-size:14px;min-height:44px;padding:4px}
     .label{font-size:12px;top:6px;padding:2px 7px}
     #before{left:6px}#after{right:6px}
@@ -47,6 +47,7 @@
       <button type="button" data-shot="bay" aria-pressed="true">深圳湾</button>
       <button type="button" data-shot="car" aria-pressed="false">雨夜轿车</button>
       <button type="button" data-shot="scooter" aria-pressed="false">外卖骑行</button>
+      <button type="button" data-shot="canopy" aria-pressed="false">操场长廊</button>
     </nav>
   </header>
   <figure>
@@ -68,7 +69,8 @@
   const captions = {
     bay: '傍晚的人才公园，湖面映出春笋和沿岸楼群。',
     car: '科苑路雨夜，留意车窗、轮毂、尾灯和湿路上的反光。',
-    scooter: '同一位骑手，双手握住车把，双脚踏在踏板上。新版展示接单时的外卖箱。'
+    scooter: '同一位骑手，双手握住车把，双脚踏在踏板上。新版展示接单时的外卖箱。',
+    canopy: '南头文化街的操场边，约 148 米长的雨棚沿坡度抬升，立柱落在步道两侧。'
   };
   const frame = document.querySelector('.frame');
   const slider = document.querySelector('input');
@@ -92,6 +94,8 @@
     }
     document.getElementById('detail').textContent = captions[name];
   };
+  const view = [...buttons].find(b => b.dataset.shot === location.hash.slice(1));
+  view?.click();
   divide();
 </script>
 </html>

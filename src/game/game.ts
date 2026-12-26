@@ -26,7 +26,7 @@ import { Guide } from './guide';
 import type { Door, Sites } from './sites';
 import { ShopSigns } from './shopsigns';
 import { Jobs, orderTarget } from './jobs';
-import { completed, currentQuest } from './progress';
+import { completed, currentQuest, officeHours } from './progress';
 import { routeLength, type Destination } from './places';
 import { Screens } from './screens';
 import { HOMES, MENUS, PLACES, QUESTS, ROLLS, SIGHTS } from './data';
@@ -59,11 +59,11 @@ export class Game {
     this.effects = new MotionFx(C);
     world.scene.add(this.effects.group);
     this.player.onStep = (run) => {
-      const wet = world.sky.wet.uWet.value;
+      const wet = this.player.groundWet();
       audio.step(C.surface(this.player.pos.x, this.player.pos.z), run, wet > .4);
       this.effects.step(this.player, wet, false);
     };
-    this.player.onLand = () => { audio.land(); this.effects.step(this.player, world.sky.wet.uWet.value, true); };
+    this.player.onLand = () => { audio.land(); this.effects.step(this.player, this.player.groundWet(), true); };
     this.player.onWater = () => ui.toast('前面是水，过不去'); this.player.onCrash = (v, car) => this.crash(v, car); this.traffic.onHonk = (c) => { const d = Math.hypot(c.x - this.player.pos.x, c.z - this.player.pos.z); if (d < 40) audio.horn(1 - d / 45); }; input.onLockLost = () => { if (this.running && !ui.busy && !this.busy && !this.shotMode && performance.now() - this.shown > 900) this.screens.pause(); }; ui.onModal = open => { if (open) audio.motor(null); else this.shown = performance.now(); };
     const o = QUALITY[engine.quality];
     this.traffic.setMax(o.cars);
@@ -349,7 +349,12 @@ export class Game {
     const bs = this.world.bikeNear(x, z, 2.6); if (bs) put(1.4, 2, '扫一辆共享单车  ¥1.5', () => { if (this.pay(1.5, '共享单车')) { const r = new Ride('bike', 'scooter', BIKE_COLORS[bs.kind], this.world.props.borrowBike(bs.id)); this.park(r, { x: bs.x, z: bs.z, yaw: bs.yaw }); p.mount(r); } }, 'F');
     for (const m of this.world.metroAt) if (Math.abs(m.x - x) < 6) put(D(m) - 2.6, 2, `进站  ${m.name} ${m.ref}口`, () => this.screens.metro(m.name));
     if (s.home) { const h = HOMES.find((q) => q.id === s.home)!, d = this.homeDoor.get(h.id)!; put(D(d), 2.4, this.canSleep() ? '回屋睡觉' : '回屋休息', () => this.rest()); }
-    put(D(this.officeDoor), 2.6, s.office ? '上班打卡' : `进${PLACES.office.name}`, () => this.jobs.office()); put(D(this.hallDoor), 2.6, `进${PLACES.hall.name}`, () => this.hall());
+    if (D(this.officeDoor) < 2.6) {
+      const hours = officeHours(s);
+      const text = hours.open ? (s.office ? '上班打卡' : `进${PLACES.office.name}`) : (s.office ? '查看打卡时间' : '查看面试时间');
+      put(D(this.officeDoor),2.6,text,() => this.jobs.office());
+    }
+    put(D(this.hallDoor), 2.6, `进${PLACES.hall.name}`, () => this.hall());
     const counter = this.rolls.counter;
     if ((x-counter.x)*counter.nx + (z-counter.z)*counter.nz > -1.25)
       put(D(counter), 2.1, '点餐  ' + ROLLS, () => this.eat('rolls', ROLLS));
@@ -378,13 +383,13 @@ export class Game {
     p.frozen = !live || this.shotMode; p.energyFactor = clamp(Math.min(s.energy, s.sat) / 25, 0.45, 1); this.crashT -= dt; w.sky.weather = weatherOf(s.day, s.hour);
     if (!paused) { p.update(dt, I, this.cam.yaw); if (this.shotMode) this.screens.shotFrame(dt); else if (this.cine) this.cineFrame(); else this.cam.update(dt, I, p); const me: Block = { x: p.pos.x, z: p.pos.z, y: p.pos.y, r: p.driving ? 1.6 : 0.45, vx: Math.sin(p.yaw) * p.speed, vz: Math.cos(p.yaw) * p.speed, me: true }; this.engine.camera.updateMatrixWorld(); const bl = [...this.blocks, me]; if (this.car && p.ride !== this.car) bl.push({ x: this.car.pos.x, z: this.car.pos.z, y: this.car.pos.y, r: 1.4, vx: 0, vz: 0 }); this.traffic.density = this.flow(); this.traffic.update(dt, w.time, p.pos.x, p.pos.z, this.engine.camera, bl); this.peds.density = this.crowd(); this.peds.rain = w.sky.rain > 0.35; this.blocks = this.peds.update(dt, p.pos.x, p.pos.y, p.pos.z, this.engine.camera, this.traffic, { r: p.driving ? 1.5 : 0.4, v: p.speed }); if (live) this.jobs.update(dt); this.npcFrame(dt); }
     this.shops.update(dt, p.pos.x, p.pos.z);
-    // 第三人称镜头通常在车厢外。分别判断镜头、人物上方有没有桥面。
+    // 镜头在车厢外。雨丝按落点遮挡，伞、脚步与声音按人物位置判断。
     const eye = this.engine.camera.position;
     this.hostel?.update(w.scene, w.city, eye);
     this.rolls.update(w.scene,w.city,eye,paused ? 0 : dt,this.engine.renderer.domElement.height);
-    const roof = w.city.ceilingAt(eye.x, eye.z, eye.y - 1.5) < Infinity;
-    w.update(dt, s.hour, p.pos, roof);
-    const covered = p.driving || w.city.ceilingAt(p.pos.x, p.pos.z, p.pos.y) < Infinity;
+    w.update(dt, s.hour, p.pos);
+    const sheltered = p.sheltered;
+    const covered = p.driving || sheltered;
     const umbrella = !covered && !p.ride && w.sky.rain > .35 && p.human.action === 'move';
     if (!p.ride) p.human.hold = umbrella ? 1 : 0;
     this.umb(umbrella);
@@ -398,7 +403,7 @@ export class Game {
     const rides = [this.car, this.scooter, ...this.bikes];
     if (p.ride?.kind === 'bike') rides.push(p.ride);
     this.effects.update(paused ? 0 : dt, p, this.traffic, this.peds, eye, rides,
-      w.sky.wet.uWet.value, w.sky.night, this.engine.renderer.domElement.height, this.engine.quality === 'low');
+      p.groundWet(sheltered), w.sky.night, this.engine.renderer.domElement.height, this.engine.quality === 'low');
     this.navigate(dt, live); if (live && !this.shotMode) this.keys(dt); this.hud(dt); this.ambient(dt, covered); w.render(this.fadeV); this.saveT += dt; if (this.saveT > 40 && live) { this.saveT = 0; this.save(); }
   }
   private umbrella: THREE.Mesh | null = null;

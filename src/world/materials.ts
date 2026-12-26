@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import * as T from '../engine/textures';
 import { fractal } from '../engine/textures';
 import { LAMP_GLSL, type LampField } from './lampField';
+import { RAIN_COVER, SHELTER_WET, type RainCover } from './rainCover';
 import { roadLights, LIGHT_GLSL } from './roadLights';
 
 /** 所有城市材质共用的随时间变化的参数 */
@@ -80,13 +81,13 @@ vec2 ripples(vec2 point) {
   return r * (wave * (1. - age) * .048 / max(.02,d));
 }`;
 
-export function groundMaterial(lamps: LampField): THREE.MeshStandardMaterial {
+export function groundMaterial(lamps: LampField, cover: RainCover): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 }), { tMap, tNor } = groundMaps(), ex: [number, number, number][] = [[L.concrete, 2, 0xd9d6cf], [L.stone, 3, 0xc9c4ba], [L.concrete, 6, 0xe2dfd8]];
   const tint = [...SURF, ...Array.from({ length: 9 }, () => SURF[0]), ...ex].map(([l, s, c]) => { const q = new THREE.Color(c); return [new THREE.Vector4(q.r, q.g, q.b, l), 1 / s] as const; });
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { ...env, ...lamps.uniforms, tMap, tNor, uTint: { value: tint.map((t) => t[0]) }, uRep: { value: tint.map((t) => t[1]) } });
+    Object.assign(s.uniforms, { ...env, ...cover.uniforms, ...lamps.uniforms, tMap, tNor, uTint: { value: tint.map((t) => t[0]) }, uRep: { value: tint.map((t) => t[1]) } });
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float surf; attribute vec2 guv; flat varying int vS; varying vec2 vG; varying vec3 vW; varying vec3 vWN;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvS = int(surf + .5); vG = guv; vW = (modelMatrix * vec4(position, 1.)).xyz; vWN = normal;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nflat varying int vS; varying vec2 vG; varying vec3 vW; varying vec3 vWN; uniform highp sampler2DArray tMap, tNor; uniform vec4 uTint[33]; uniform float uRep[33]; uniform float uWet, uTime, uRain; ${NOISE} ${RIPPLES} ${LIGHT_GLSL} ${LAMP_GLSL} float gPud, gHard; vec3 gNor;`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nflat varying int vS; varying vec2 vG; varying vec3 vW; varying vec3 vWN; uniform highp sampler2DArray tMap, tNor; uniform vec4 uTint[33]; uniform float uRep[33]; uniform float uWet, uTime, uRain; ${NOISE} ${RIPPLES} ${RAIN_COVER} ${LIGHT_GLSL} ${LAMP_GLSL} float gPud, gHard, gWet; vec3 gNor;`)
       .replace('#include <color_fragment>', `
         vec4 tn = uTint[vS]; float rep = uRep[vS]; vec3 uvw = vec3(vG * rep, tn.w); vec4 tx = texture(tMap, uvw); float macro = vn(vW.xz * .021) * .6 + vn(vW.xz * .11 + 9.) * .4, dist = length(vViewPosition);
         gNor = texture(tNor, uvw).xyz * 2. - 1.; int ly = int(tn.w + .5);
@@ -95,11 +96,13 @@ export function groundMaterial(lamps: LampField): THREE.MeshStandardMaterial {
         if (vS == 1 || vS == 10) { float st = vn(vW.xz * vec2(.7, .7)) * vn(vW.xz * .09); tx.rgb *= 1.06 - st * .32; }
         diffuseColor.rgb *= tx.rgb * tn.rgb;
         gHard = (ly == 3 || ly == 4 || ly == 6 || ly == 7) ? .25 : 1.; gPud = 0.;
+        gWet = uWet;
         if (uWet > .01) {
-          gPud = uWet * gHard * smoothstep(.42, .72, vn(vW.xz * .33) * .65 + vn(vW.xz * 1.3) * .35) * step(.9, vWN.y);
-          diffuseColor.rgb *= 1. - uWet * (.32 * gHard + .12);
+          if (dist < 23.) gWet *= 1. - (1. - ${SHELTER_WET}) * rainCover(vW) * (1. - smoothstep(17.,23.,dist));
+          gPud = gWet * gHard * smoothstep(.42, .72, vn(vW.xz * .33) * .65 + vn(vW.xz * 1.3) * .35) * step(.9, vWN.y);
+          diffuseColor.rgb *= 1. - gWet * (.32 * gHard + .12);
         }`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (vS == 12) roughnessFactor = .08; roughnessFactor = mix(roughnessFactor, mix(.38, .04, gPud), uWet * gHard);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (vS == 12) roughnessFactor = .08; roughnessFactor = mix(roughnessFactor, mix(.38, .04, gPud), gWet * gHard);')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         if (vWN.y > .5) {
           float k = (1. - gPud * .91) * (1. - smoothstep(12., 90., dist)) * .8;
@@ -114,7 +117,7 @@ export function groundMaterial(lamps: LampField): THREE.MeshStandardMaterial {
         if (vWN.y > .5) totalEmissiveRadiance += lampLight(vW);`)
       // HDR 缓冲内不透明物体的 alpha 平时为 1。复用这个通道标记湿路，无需额外几何通道。
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
-        if (gHard > .5 && vWN.y > .95) gl_FragColor.a = 1. - (.22*uWet + .58*gPud);`);
+        if (gHard > .5 && vWN.y > .95) gl_FragColor.a = 1. - (.22*gWet + .58*gPud);`);
   };
   return m;
 }
@@ -164,7 +167,14 @@ void facade(inout vec3 col){
   else if (st == 5.) { fh = 5.2; bw = 6.; ww = .84; wh = .62; sill = .16; wall = pal(r2, vec3(.86, .85, .82), vec3(.4, .4, .42), vec3(.78, .7, .6), vec3(.68, .7, .72)); }
   else if (st == 6.) { fh = 4.4; bw = 4.; ww = .82; wh = .42; sill = .36; wall = pal(r2, vec3(.84, .83, .79), vec3(.72, .74, .74), vec3(.8, .76, .68), vec3(.64, .68, .72)); }
   else if (st == 7.) { fh = 3.7; bw = 3.6; ww = .72; wh = .5; sill = .28; wall = pal(r2, vec3(.86, .84, .8), vec3(.72, .42, .34), vec3(.84, .78, .66), vec3(.76, .78, .78)); }
-  else if (st == 8. || st == 9.) { wall = vec3(.84, .85, .86); fR = .45; col = wall * (.88 + .14 * grime); if (st == 9.) { col *= mix(1., .9, step(.97, fract(v / 2.4))); if (band(v, H * .6, H * .68, .05) > .5) col = vec3(.2, .4, .6); } return; }
+  else if (st == 8.) { // 雨棚的压边和滴水槽
+    float lip = smoothstep(.065,.085,v) * (1. - smoothstep(H-.075,H-.05,v));
+    vec3 frame = mix(vec3(.085,.21,.22),vec3(.15,.24,.34),r1);
+    col = mix(frame,vec3(.79,.85,.83),lip) * (.87 + .18*grime);
+    fR = .48;
+    return;
+  }
+  else if (st == 9.) { wall = vec3(.84, .85, .86); fR = .45; col = wall * (.88 + .14 * grime); col *= mix(1., .9, step(.97, fract(v / 2.4))); if (band(v, H * .6, H * .68, .05) > .5) col = vec3(.2, .4, .6); return; }
   else if (st == 10.) { wall = v < H * .75 ? vec3(.62, .3, .22) : vec3(.28, .3, .24); bw = 3.2; ww = .3; }
   else if (st == 11.) { fh = 3.3; bw = 4.5; ww = .86; wh = .78; sill = .1; wall = vec3(.6, .59, .56); }
   float nb = max(1., floor(W / bw + .5)), nf = max(1., floor(H / fh + .5)); if (st == 12.) nf = max(1., floor(H / 3. + .5)); vec2 cs = vec2(W / nb, H / nf), c = vU / cs, id = floor(c), f = c - id, fw = clamp(fwidth(c), vec2(1e-4), vec2(1.)); float far = smoothstep(.3, .85, max(fw.x, fw.y)), rnd = h12(id + sd * 511.), rn2 = h12(id * 1.7 + sd * 91. + 4.);

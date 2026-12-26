@@ -83,6 +83,9 @@ export class Solids {
       part(3.33,3.38,4.96,.16,.16);
       part(0,0,.2,2.49,3.69,2.81);
     }
+    const posts = o.posts;
+    if (posts) for (let i=0; i<posts.length; i+=4)
+      put(ox+posts[i],posts[i+1],oz+posts[i+2],posts[i+3],.22);
     const t = o.trees;
     for (let i = 0; i < t.length; i += 6) {
       const kind = t[i + 5];

@@ -12,7 +12,7 @@ export const CURB = 0.15;
 export const WATER_DROP = 1.0;
 export const BRES = 384; // 每块瓦片的地表类别栅格边长，1 米一格
 
-export interface Building { id: number; style: Style; h: number; min: number; base: number; seed: number; name: string; rings: Float32Array[]; box: [number, number, number, number]; cx: number; cz: number; area: number }
+export interface Building { canopy?: Canopy; id: number; style: Style; h: number; min: number; base: number; seed: number; name: string; rings: Float32Array[]; box: [number, number, number, number]; cx: number; cz: number; area: number }
 export interface Road { id: number; kind: number; name: string; lanes: number; w: number; oneway: boolean; crossing: boolean; raised: boolean; sidewalk: boolean; /** 折线 x,z */ p: Float32Array; /** 桥面高度，贴地为 null */ y: Float32Array | null; /** [顶点序号, 节点号] 交替 */ n: number[]; len: number }
 export interface Station { name: string; x: number; z: number; ent: [number, number, string][]; lines: number[] }
 export interface Line { name: string; color: string; stops: string[] }
@@ -27,17 +27,61 @@ export type CityFiles = [json: ArrayBuffer, terrain: ArrayBuffer, tiles: ArrayBu
 export const CAR_KINDS = 15; // 道路种类 0..14 走汽车
 export const K = { motorway: 0, trunk: 1, primary: 2, secondary: 3, tertiary: 4, residential: 5, unclassified: 6, living: 7, service: 8, motorwayLink: 9, trunkLink: 10, primaryLink: 11, secondaryLink: 12, tertiaryLink: 13, busway: 14, pedestrian: 15, footway: 16, path: 17, cycleway: 18, steps: 19, track: 20 } as const;
 
+const EMPTY: readonly never[] = [];
 /** 均匀网格索引 */
 export class Cells<T> {
   private m = new Map<number, T[]>();
   constructor(readonly s: number) {}
   private k(i: number, j: number) { return (i + 5000) * 10007 + (j + 5000); }
   add(b: Box, v: T) { const s = this.s; for (let i = Math.floor(b[0] / s); i <= Math.floor(b[2] / s); i++) for (let j = Math.floor(b[1] / s); j <= Math.floor(b[3] / s); j++) { const k = this.k(i, j), a = this.m.get(k); if (a) a.push(v); else this.m.set(k, [v]); } }
-  at(x: number, z: number): readonly T[] { return this.m.get(this.k(Math.floor(x / this.s), Math.floor(z / this.s))) ?? []; }
+  at(x: number, z: number): readonly T[] { return this.m.get(this.k(Math.floor(x / this.s), Math.floor(z / this.s))) ?? EMPTY; }
   near(x0: number, z0: number, x1: number, z1: number, out = new Set<T>()): Set<T> { const s = this.s; for (let i = Math.floor(x0 / s); i <= Math.floor(x1 / s); i++) for (let j = Math.floor(z0 / s); j <= Math.floor(z1 / s); j++) { const a = this.m.get(this.k(i, j)); if (a) for (const v of a) out.add(v); } return out; }
 }
 export const inRing = (r: ArrayLike<number>, x: number, z: number) => { let c = false; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) if (r[i + 1] > z !== r[j + 1] > z && x < ((r[j] - r[i]) * (z - r[i + 1])) / (r[j + 1] - r[i + 1]) + r[i]) c = !c; return c; };
 const ringArea = (r: ArrayLike<number>) => { let a = 0; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) a += r[j] * r[i + 1] - r[i] * r[j + 1]; return a / 2; };
+
+function underRoof(b: Building, x: number, z: number) {
+  if (!inRing(b.rings[0],x,z)) return false;
+  for (let i=1; i<b.rings.length; i++) if (inRing(b.rings[i],x,z)) return false;
+  return true;
+}
+
+/** 雨棚保留刚性的斜平面。长廊沿长轴取坡度，并按沿边和内部采样抬高，保证上坡一侧的净空。 */
+export class Canopy {
+  static readonly thickness = .38;
+  dx = 0;
+  dz = 0;
+  private elevation = 0;
+  top(x: number, z: number) { return this.elevation + this.dx*x + this.dz*z; }
+
+  constructor(city: City, b: Building) {
+    const r = b.rings[0];
+    let span = 15;
+    for (let i = 0, j = r.length-2; i < r.length; j = i, i += 2) {
+      const x = r[i]-r[j], z = r[i+1]-r[j+1], len = Math.hypot(x,z);
+      if (len <= span) continue;
+      span = len;
+      const rise = city.ground(r[i],r[i+1]) - city.ground(r[j],r[j+1]);
+      const slope = Math.abs(rise) < .7 ? 0 : clamp(rise/len,-.16,.16);
+      this.dx = x/len*slope;
+      this.dz = z/len*slope;
+    }
+    let highest = -Infinity, sum = 0, n = 0;
+    const sample = (x: number,z: number) => {
+      const y = city.ground(x,z) - this.dx*x - this.dz*z;
+      highest = Math.max(highest,y);
+      sum += y; n++;
+    };
+    for (let i = 0, j = r.length-2; i < r.length; j = i, i += 2) {
+      const x = r[i]-r[j], z = r[i+1]-r[j+1], steps = Math.max(1, Math.ceil(Math.hypot(x,z)/5));
+      for (let k = 0; k < steps; k++) sample(r[j]+x*k/steps,r[j+1]+z*k/steps);
+    }
+    const [x0,z0,x1,z1] = b.box;
+    for (let z = z0+3; z < z1; z += 6) for (let x = x0+3; x < x1; x += 6)
+      if (inRing(r,x,z)) sample(x,z);
+    this.elevation = Math.max(sum/n + b.h,highest + Math.max(3.3,b.h-1.4));
+  }
+}
 
 /** 一段桥面，供行走、行车和镜头查询 */
 export interface DeckSeg { ax: number; az: number; ay: number; bx: number; bz: number; by: number; hw: number; L: number; road: number }
@@ -46,6 +90,7 @@ export class City {
   bounds: Box; tile: number; cell: number; nx: number; nz: number; gw: number; gh: number; kinds: string[];
   buildings: Building[] = []; roads: Road[] = []; decks: Deck[]; stations: Station[]; lines: Line[]; pois: Poi[] = []; places: Place[]; border: number[]; treeRows: number[][]; landmarks: Json['landmarks']; nodeCount: number;
   private nearbyWalls = new Set<number>();
+  private canopies = new Cells<Building>(48);
   private bGrid = new Cells<number>(48); private dGrid = new Cells<DeckSeg>(48); private rGrid = new Cells<number>(96);
   /** 近处瓦片的 1 米地表类别栅格，由世界模块装入 */ readonly raster = new Map<number, Uint8Array>();
   constructor(j: Json, readonly terrain: Int16Array, readonly tiles: Int16Array, readonly tileIdx: Uint32Array, withPois = true) {
@@ -54,6 +99,11 @@ export class City {
     j.buildings.forEach((b, id) => {
       const rings = b[6].map(un), r = rings[0], box: Box = [1e9, 1e9, -1e9, -1e9]; for (let i = 0; i < r.length; i += 2) { box[0] = Math.min(box[0], r[i]); box[1] = Math.min(box[1], r[i + 1]); box[2] = Math.max(box[2], r[i]); box[3] = Math.max(box[3], r[i + 1]); }
       this.buildings.push({ id, style: b[0], h: b[1] / 10, min: b[2] / 10, base: b[3] / 10, seed: b[4] / 1000, name: S(b[5]), rings, box, cx: (box[0] + box[2]) / 2, cz: (box[1] + box[3]) / 2, area: Math.abs(ringArea(r)) }); this.bGrid.add(box, id);
+      if (b[0] === Style.Canopy) {
+        const roof = this.buildings[id];
+        roof.canopy = new Canopy(this,roof);
+        this.canopies.add(box,roof);
+      }
     });
     j.roads.forEach((r, id) => {
       const p = un(r[6]); let len = 0; for (let i = 2; i < p.length; i += 2) { const ax = p[i - 2], az = p[i - 1], bx = p[i], bz = p[i + 1], e = r[3] / 20 + 1; len += Math.hypot(bx - ax, bz - az); if (r[0] < 20) this.rGrid.add([Math.min(ax, bx) - e, Math.min(az, bz) - e, Math.max(ax, bx) + e, Math.max(az, bz) + e], id); }
@@ -105,8 +155,30 @@ export class City {
     return y;
   }
   private onDeck(d: DeckSeg, x: number, z: number): number | null { const ux = (d.bx - d.ax) / d.L, uz = (d.bz - d.az) / d.L, px = x - d.ax, pz = z - d.az, t = px * ux + pz * uz, s = px * uz - pz * ux; if (t < -d.hw * 0.5 || t > d.L + d.hw * 0.5 || Math.abs(s) > d.hw) return null; return d.ay + (d.by - d.ay) * clamp(t / d.L) + 0.02; }
-  /** 头顶最低的桥底 */
-  ceilingAt(x: number, z: number, y: number): number { let c = Infinity; for (const d of this.dGrid.at(x, z)) { const q = this.onDeck(d, x, z); if (q !== null && q > y + 1.6) c = Math.min(c, q - 0.9); } return c; }
+  /** 雨天遮挡和相机限高共用最近的桥底或雨棚底面。 */
+  ceilingAt(x: number, z: number, y: number): number {
+    let c = Infinity;
+    for (const d of this.dGrid.at(x,z)) {
+      const q = this.onDeck(d,x,z);
+      if (q !== null && q > y+1.6) c = Math.min(c,q-.9);
+    }
+    for (const b of this.canopies.at(x,z)) {
+      const bottom = b.canopy!.top(x,z) - Canopy.thickness;
+      if (bottom > y && bottom < c && underRoof(b,x,z)) c = bottom;
+    }
+    return c;
+  }
+  /** 降雨先碰到最上面一层。只遍历相机周围有顶面的位置，保留桥上和桥下的高度差。 */
+  rainSurfaces(x0: number, z0: number, x1: number, z1: number,
+      visit: (box: Box, height: (x: number,z: number) => number | null) => void) {
+    for (const b of this.canopies.near(x0,z0,x1,z1))
+      visit(b.box, (x,z) => underRoof(b,x,z) ? b.canopy!.top(x,z) : null);
+    for (const d of this.dGrid.near(x0,z0,x1,z1)) {
+      const pad = 1.12*d.hw; // 含桥段端点沿纵向延伸的半个半宽
+      visit([Math.min(d.ax,d.bx)-pad, Math.min(d.az,d.bz)-pad,
+        Math.max(d.ax,d.bx)+pad, Math.max(d.az,d.bz)+pad], (x,z) => this.onDeck(d,x,z));
+    }
+  }
   hasDeck(x: number, z: number) {
     for (const deck of this.dGrid.at(x,z)) if (this.onDeck(deck,x,z) !== null) return true;
     return false;
@@ -142,8 +214,19 @@ export class City {
   /** 线段与建筑求交，返回 0..1，未命中为 1 */
   ray(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
     let t = 1; for (const id of this.bGrid.near(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz))) {
-      const b = this.buildings[id], y0 = b.base + (b.style === Style.Canopy ? b.h - 0.6 : b.min), y1 = b.base + b.h;
-      for (const g of b.rings) for (let i = 0, j = g.length - 2; i < g.length; j = i, i += 2) { const ex = g[i] - g[j], ez = g[i + 1] - g[j + 1], dx = bx - ax, dz = bz - az, d = dx * ez - dz * ex; if (Math.abs(d) < 1e-9) continue; const u = ((g[j] - ax) * ez - (g[j + 1] - az) * ex) / d, v = ((g[j] - ax) * dz - (g[j + 1] - az) * dx) / d; if (u > 0 && u < t && v >= -0.001 && v <= 1.001) { const y = ay + (by - ay) * u; if (y > y0 && y < y1) t = u; } }
+      const b = this.buildings[id], cover = b.canopy;
+      // 对斜棚使用相对棚面的高度，在这个坐标系里上下表面仍为两个水平面。
+      const start = cover ? ay-cover.top(ax,az) : ay, end = cover ? by-cover.top(bx,bz) : by;
+      const y0 = cover ? -Canopy.thickness : b.base+b.min, y1 = cover ? 0 : b.base+b.h;
+      if (Math.max(start,end) < y0 || Math.min(start,end) > y1) continue;
+      if (cover && start !== end) {
+        const u = ((start < y0 ? y0 : y1) - start)/(end-start);
+        if (u > 0 && u < t) {
+          const x = ax+(bx-ax)*u, z = az+(bz-az)*u;
+          if (underRoof(b,x,z)) t = u;
+        }
+      }
+      for (const g of b.rings) for (let i = 0, j = g.length - 2; i < g.length; j = i, i += 2) { const ex = g[i] - g[j], ez = g[i + 1] - g[j + 1], dx = bx - ax, dz = bz - az, d = dx * ez - dz * ex; if (Math.abs(d) < 1e-9) continue; const u = ((g[j] - ax) * ez - (g[j + 1] - az) * ex) / d, v = ((g[j] - ax) * dz - (g[j + 1] - az) * dx) / d; if (u > 0 && u < t && v >= -0.001 && v <= 1.001) { const y = start + (end - start) * u; if (y > y0 && y < y1) t = u; } }
     }
     return t;
   }

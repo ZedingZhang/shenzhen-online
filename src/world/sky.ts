@@ -1,6 +1,7 @@
 // 天空、太阳/月亮、昼夜光照、云、雨。
 import * as THREE from 'three';
 import { clamp, damp, lerp, makeRng, smooth } from '../util/math';
+import { RAIN_COVER, type RainCover } from './rainCover';
 import type { Atmo } from '../engine/renderer';
 
 export type Weather = 'sunny' | 'cloudy' | 'rain';
@@ -65,7 +66,7 @@ export class Sky {
   private rainMesh: THREE.LineSegments; private rainMat: THREE.ShaderMaterial;
   private pm: THREE.PMREMGenerator; private envScene = new THREE.Scene(); private envRT: THREE.WebGLRenderTarget | null = null; private envKey = '';
 
-  constructor(scene: THREE.Scene, r: THREE.WebGLRenderer) {
+  constructor(scene: THREE.Scene, r: THREE.WebGLRenderer, cover: RainCover) {
     this.scene = scene;
     this.mat = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false, vertexShader: 'varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * mat4(mat3(modelViewMatrix)) * vec4(position, 1.); gl_Position = p.xyww; }', fragmentShader: SKY_FRAG,
       uniforms: { uTop: { value: new THREE.Color() }, uMid: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() }, uSun: { value: this.sunDir }, uMoon: { value: new THREE.Vector3(0.3, 0.6, -0.7).normalize() }, uTime: { value: 0 }, uCloud: { value: 0 }, uNight: { value: 0 }, uSunVis: { value: 1 }, uEnv: { value: 0 } } });
@@ -83,9 +84,10 @@ export class Sky {
     // 雨滴在世界空间绕相机循环，风速和雨丝长度随种子变化。靠近镜头时淡出。
     this.rainMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
-      uniforms: { uTime: { value: 0 }, uA: { value: 0 }, uCol: { value: new THREE.Color() } },
+      uniforms: { ...cover.uniforms, uTime: { value: 0 }, uA: { value: 0 }, uCol: { value: new THREE.Color() } },
       vertexShader: /* glsl */ `
         uniform float uTime;
+        ${RAIN_COVER}
         attribute float e;
         varying float vA;
         void main() {
@@ -96,6 +98,8 @@ export class Sky {
           float dist = length(rel);
           vA = mix(.36, 1., e) * mix(.48, 1., seed)
              * smoothstep(1.7, 5.8, dist) * (1. - smoothstep(12., 18., dist));
+          // 同一滴雨的两个端点查同一处，避免一端在棚内时产生长拖影。
+          vA *= 1. - rainCover(cameraPosition + rel);
           rel += e * speed * (.021 + .008 * seed);
           gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * rel, 1.);
         }`,
@@ -140,7 +144,7 @@ export class Sky {
   }
 
   /** hour: 0..24 */
-  update(hour: number, dt: number, time: number, focus: THREE.Vector3, sheltered: boolean) {
+  update(hour: number, dt: number, time: number, focus: THREE.Vector3) {
     let i = 0; while (i < KEYS.length - 2 && KEYS[i + 1].t <= hour) i++;
     const a = KEYS[i], b = KEYS[i + 1], t = clamp((hour - a.t) / (b.t - a.t)), C = (x: number, y: number) => new THREE.Color(x).lerp(new THREE.Color(y), t), u = this.mat.uniforms;
     const tc = this.weather === 'rain' ? 1 : this.weather === 'cloudy' ? 0.72 : 0.12; this.cloud = damp(this.cloud, tc, 0.5, dt); this.rain = damp(this.rain, this.weather === 'rain' ? 1 : 0, 0.6, dt);
@@ -159,7 +163,7 @@ export class Sky {
     this.exposure = lerp(a.exp, b.exp, t);
     this.fog.color.copy(u.uHor.value).lerp(u.uMid.value, 0.35); this.fog.density = 0.00011 + g * 0.00009 + this.rain * 0.00032;
     this.wet.uWet.value = damp(this.wet.uWet.value, this.rain > 0.3 ? 1 : 0, this.rain > 0.3 ? 0.25 : 0.06, dt);
-    this.rainMesh.visible = this.rain > .03 && !sheltered;
+    this.rainMesh.visible = this.rain > .03;
     if (this.rainMesh.visible) {
       const w = this.rainMat.uniforms;
       w.uTime.value = time;

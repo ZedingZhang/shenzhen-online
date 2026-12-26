@@ -1,4 +1,5 @@
 import type { City, Station } from '../world/city';
+import type { Nav } from '../world/nav';
 
 type Position = { x: number; z: number };
 export type Exit = Position & { ref: string; distance: number };
@@ -27,6 +28,52 @@ export function findExit(station: Station, target: Position, requested = '') {
 
 export function nearestExit(station: Station, target: Position): Exit {
   return findExit(station,target) ?? { x: station.x, z: station.z, ref: '', distance: Math.hypot(station.x - target.x, station.z - target.z) };
+}
+
+type Entrance = Position & { name: string; yaw: number; ref: string };
+
+/** 按站口朝向向街边走五米。预计路程与出站传送从同一个落脚点开始。 */
+export function arriveAt(door: Position & {yaw:number}) {
+  return { x:door.x + Math.sin(door.yaw)*5, z:door.z + Math.cos(door.yaw)*5 };
+}
+
+export function recommendTrip(trips: Trip[], origin: Station, dest: Position,
+    entrances: Entrance[], nav: Pick<Nav,'route'>) {
+  const limit = nearestExit(origin,dest).distance - 100;
+  const byName = new Map(trips.map(t => [t.station.name,t]));
+  const candidates = [];
+  for (const gate of entrances) {
+    const trip = byName.get(gate.name);
+    if (!trip) continue;
+    const distance = Math.hypot(gate.x-dest.x,gate.z-dest.z);
+    if (distance >= limit) continue;
+    if (distance < .1) return {trip, exit:{x:gate.x,z:gate.z,ref:gate.ref,distance}, walk:5};
+    const start = arriveAt(gate);
+    const lower = Math.hypot(start.x-dest.x,start.z-dest.z);
+    candidates.push({trip,gate,start,lower,distance});
+  }
+  if (!candidates.length) return;
+  candidates.sort((a,b) => a.lower-b.lower);
+  const budget = { remaining: 2400 };
+  let best: {trip:Trip; exit:Exit; walk?:number} | undefined;
+  // 先各试一个相邻站出入口，再细选其余出口。避免多出口大站用完所有搜索次数。
+  const stations = new Set<Trip>(), first = [], rest = [];
+  for (const entry of candidates) {
+    if (stations.size < 3 && !stations.has(entry.trip)) {
+      first.push(entry);
+      stations.add(entry.trip);
+    } else rest.push(entry);
+  }
+  for (const {trip,gate,start,lower,distance} of first.concat(rest)) {
+    if (budget.remaining <= 0) break;
+    if (lower >= (best?.walk ?? Infinity)) continue;
+    const exit = {x:gate.x,z:gate.z,ref:gate.ref,distance};
+    const path = nav.route(start.x,start.z,dest.x,dest.z,'foot',budget);
+    if (path.direct) {
+      if (!best) best = {trip,exit};
+    } else if (path.len < (best?.walk ?? Infinity)) best = {trip,exit,walk:path.len};
+  }
+  return best;
 }
 
 export function metroOpen(hour: number) {

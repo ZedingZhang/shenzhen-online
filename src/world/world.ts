@@ -7,6 +7,7 @@ import { TileBlocks } from './tileBlocks';
 import { bitsMaterial, env, facadeMaterial, groundMaterial, marksMaterial, railMaterial, toGeometry } from './materials';
 import { staticBounds } from './geometry';
 import { Water, WATER_Y } from './water';
+import { RainCover } from './rainCover';
 import { Sky } from './sky';
 import { Grass, Trees } from './trees';
 import { Props } from './props';
@@ -26,7 +27,8 @@ type Msg = { k: 'ready' } | { k: 'tile'; o: TileOut } | { k: 'region'; id: numbe
 
 export class World {
   scene = new THREE.Scene(); sky: Sky; water: Water; trees = new Trees(); grass: Grass; props = new Props(); solids: Solids; landmarks: Landmarks; /** 地表类别图（4 米一格），地图界面也用 */ cover!: Uint8Array; coverW = 0; coverH = 0;
-  readonly facade = facadeMaterial(); private ground = groundMaterial(this.props.lamps); private groundDS: THREE.MeshStandardMaterial; private marks = marksMaterial(this.props.lamps); private bits = bitsMaterial(); private rail = railMaterial();
+  private readonly rainCover = new RainCover();
+  readonly facade = facadeMaterial(); private ground = groundMaterial(this.props.lamps,this.rainCover); private groundDS: THREE.MeshStandardMaterial; private marks = marksMaterial(this.props.lamps); private bits = bitsMaterial(); private rail = railMaterial();
   private detail: Detail[] = [];
   private tiles = new Map<number, Tile>();
   private blocks: TileBlocks;
@@ -44,7 +46,7 @@ export class World {
   regionsLeft = 0;
   time = 0;
   near = 700;
-  constructor(readonly city: City, private engine: Engine) { this.blocks = new TileBlocks(city); this.sky = new Sky(this.scene, engine.renderer); this.grass = new Grass(city); this.solids = new Solids(city); this.scene.add(this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
+  constructor(readonly city: City, private engine: Engine) { this.blocks = new TileBlocks(city); this.sky = new Sky(this.scene, engine.renderer, this.rainCover); this.grass = new Grass(city); this.solids = new Solids(city); this.scene.add(this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
 
   async build(step: (label: string, p: number) => Promise<void>, at: { x: number; z: number }, files: CityFiles, cover: Cover) {
     await step('描出深圳湾的岸线', 0.3);
@@ -351,14 +353,15 @@ export class World {
 
   // ---------------------------------------------------------------- 每帧
   private sx = 1e9; private sz = 1e9;
-  update(dt: number, hour: number, focus: THREE.Vector3, sheltered = false) {
+  update(dt: number, hour: number, focus: THREE.Vector3) {
     this.time += dt;
     const cam = this.engine.camera;
     if (Math.hypot(focus.x - this.sx, focus.z - this.sz) > 40 || (this.retryStreamAt && this.time >= this.retryStreamAt)) {
       this.stream(focus.x, focus.z);
     }
     this.flush(1);
-    this.sky.update(hour, dt, this.time, focus, sheltered);
+    this.sky.update(hour, dt, this.time, focus);
+    if (this.sky.rain > .03 || this.sky.wet.uWet.value > .01) this.rainCover.update(this.city,cam.position);
     const n = this.sky.night;
     // 雾已完全盖住的远景不再传给 GPU，保留主城天际线和山顶远眺。
     const fogRange = 3.1 / this.sky.fog.density;

@@ -33,7 +33,7 @@ function flatCity() {
   return {
     tile: 384, nx: 4, nz: 4, bounds: [-768, -768, 768, 768],
     resolve: () => false, heightAt: () => 0, ground: () => 0, surface: () => Surf.Road,
-    deckAt: () => null, ray: () => 1,
+    deckAt: () => null, ceilingAt: () => Infinity, ray: () => 1,
   };
 }
 function actor(car = true, wet = 0) {
@@ -1208,4 +1208,257 @@ test('南头文化街临停车辆与建筑留有间距，路过车流绕开车�
     }
   }
   assert.ok(seen > 60 && shifting > 0,JSON.stringify({seen,shifting}));
+});
+
+test('坡地上的长廊保持净空，棚顶、底面、避雨和相机使用相同的高度', async () => {
+  const {Canopy} = await load('world/city');
+  const c = City.from(...mapFiles(),false), b = c.buildings[9207];
+  const {cx:x,cz:z,canopy:roof} = b, mesh = massMesh(c,[b],0,0);
+  assert.ok(roof);
+  assert.ok(Math.abs(mesh.pos[1]-mesh.pos[7]) > 7);
+  for (let i=0; i<4; i++) {
+    const [ax,ay,az] = mesh.pos.subarray(i*3,i*3+3);
+    near(roof.top(ax,az),ay,1e-4);
+    near(ay-mesh.pos[13+i*3],Canopy.thickness,1e-4);
+    assert.ok(ay-Canopy.thickness-c.ground(ax,az) >= 4.9);
+    assert.ok(mesh.nor[4*i+1] > 120 && mesh.nor[16+4*i+1] < -120);
+  }
+  const y = c.ground(x,z), bottom = roof.top(x,z)-Canopy.thickness;
+  near(c.ceilingAt(x,z,y),bottom,1e-5);
+  assert.equal(c.ceilingAt(x,z,bottom+2),Infinity);
+  near(c.ray(x,y,z,x,y+10,z),(bottom-y)/10,1e-5);
+  assert.equal(c.ray(x-4,y+1,z,x+4,y+1,z),1);
+  for (const b of c.buildings) if (b.canopy) {
+    const ring = b.rings[0];
+    for (let i=0; i<ring.length; i+=2) {
+      const x = ring[i], z = ring[i+1];
+      assert.ok(b.canopy.top(x,z)-Canopy.thickness-c.ground(x,z) > 2.9);
+    }
+  }
+});
+
+test('操场连廊跨地块装卸立柱，树木让出廊内通道，湖中凉亭仍有水下支撑', async () => {
+  const {inRing,WATER_DROP} = await load('world/city');
+  const city = City.from(...mapFiles(),false), solids = new Solids(city);
+  const b = city.buildings[9207], ring = b.rings[0];
+  const posts = [];
+  for (const t of new Set([city.tileOf(ring[0],ring[1]),city.tileOf(ring[4],ring[5])])) {
+    const tile = buildTile(city,t);
+    const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+    solids.add(tile,ox,oz);
+    for (let i=0; i<tile.posts.length; i+=4) {
+      const [u,y,v,height] = tile.posts.subarray(i,i+4), x = ox+u, z = oz+v;
+      if (!inRing(ring,x,z)) continue;
+      posts.push({x,z,t});
+      assert.equal(city.tileOf(x,z),t);
+      near(city.ground(x,z),y,.001);
+      near(city.ceilingAt(x,z,y),y+height,.001);
+      assert.ok(solids.push({x,z},y,.35));
+    }
+    const trees = tile.trees;
+    for (let i=0; i<trees.length; i+=6)
+      if (trees[i+5] < 4) assert.ok(!inRing(ring,ox+trees[i],oz+trees[i+2]));
+  }
+  assert.equal(new Set(posts.map(p=>p.t)).size,2);
+  assert.ok(posts.length >= 32);
+  for (const p of posts) assert.ok(posts.every(q=>q===p || Math.hypot(q.x-p.x,q.z-p.z)>1));
+  solids.remove(posts[0].t);
+  for (const p of posts)
+    assert.equal(solids.push({...p},city.ground(p.x,p.z),.1),p.t!==posts[0].t);
+  const lake = city.buildings[14630], tile = buildTile(city,city.tileOf(lake.cx,lake.cz));
+  const ox = city.bounds[0]+tile.t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(tile.t/city.nx)*city.tile;
+  let piles = 0;
+  for (let i=0; i<tile.posts.length; i+=4) {
+    const x=ox+tile.posts[i], z=oz+tile.posts[i+2];
+    if (!inRing(lake.rings[0],x,z)) continue;
+    assert.ok(tile.posts[i+1] < city.ground(x,z)-WATER_DROP);
+    piles++;
+  }
+  assert.ok(piles>=4);
+});
+
+test('雨丝与地面共用局部遮雨图，棚内、棚外和桥面分层，静止或空地不反复上传', async () => {
+  const {RainCover} = await load('world/rainCover');
+  const city = City.from(...mapFiles(),false), cover = new RainCover();
+  const texture = cover.uniforms.uRainCover.value, patch = cover.uniforms.uRainPatch.value;
+  function top(x,z) {
+    if (!patch.w) return -Infinity;
+    const {data,width} = texture.image;
+    const i = Math.floor((x-patch.x)*patch.w*width), j = Math.floor((z-patch.y)*patch.w*width);
+    const k = (j*width+i)*2;
+    return data[k+1] ? patch.z+data[k]/4 : -Infinity;
+  }
+  const x = -2204.2, z = -1767, y = city.ground(x,z)+2;
+  cover.update(city,{x,y,z});
+  near(top(x,z),city.buildings[9207].canopy.top(x,z),.18);
+  assert.equal(top(x-6,z),-Infinity);
+  const initial = texture.version;
+  cover.update(city,{x:x-4,y,z:z+1});
+  assert.equal(texture.version,initial);
+  cover.update(city,{x:3290.9,y:6,z:7392.3});
+  assert.ok(texture.version > initial);
+  const bridge = top(3290.9,7392.3);
+  near(bridge,15.4,.15);
+  assert.ok(bridge > 6 && bridge < 16);
+  const old = texture.version;
+  cover.update(city,{x:800,y:5,z:400});
+  assert.equal(patch.w,0);
+  assert.equal(texture.version,old);
+  cover.update(city,{x,y,z});
+  assert.ok(texture.version > old);
+  near(top(x,z),city.buildings[9207].canopy.top(x,z),.18);
+});
+
+test('遮雨图取叠桥最高面，街区切换后不留前一座桥的遮挡', async () => {
+  const {RainCover} = await load('world/rainCover');
+  const cover = new RainCover(), tex = cover.uniforms.uRainCover.value;
+  const city = { rainSurfaces(x,z,u,v,visit) {
+    if (x < 0) for (const y of [4,12,7]) visit([-2,-2,2,2],()=>y);
+    visit([x+3,z+3,x+5,z+5],()=>6);
+  }};
+  cover.update(city,{x:0,y:2,z:0});
+  const {data,width} = tex.image, k = (width/2*width+width/2)*2;
+  assert.equal(cover.uniforms.uRainPatch.value.z+data[k]/4,12);
+  assert.equal(data[k+1],255);
+  cover.update(city,{x:80,y:2,z:0});
+  assert.equal(data[k+1],0);
+});
+
+test('雨中骑车和开车穿过桥下，轮胎水膜逐渐消散，重新遇水后恢复湿路抓地力', () => {
+  for (const fps of [30,60,120]) for (const kind of ['car','scooter']) {
+    const p = actor(kind === 'car',1);
+    if (kind === 'scooter') p.mount(new Ride(kind,'scooter',0xffbb30));
+    let ceiling = Infinity;
+    p.w.city.ceilingAt = () => ceiling;
+    const dt = 1/fps, coast = controls();
+    p.update(dt,coast,0);
+    near(p.tireWet,1,1e-8);
+    ceiling = 6;
+    assert.ok(p.sheltered && p.groundWet() < .1);
+    p.update(dt,coast,0);
+    assert.ok(p.tireWet > .8 && p.tireWet < 1);
+    for (let i=1; i<fps; i++) p.update(dt,coast,0);
+    near(p.tireWet,.09+.91*Math.exp(-3),1e-5);
+    ceiling = Infinity;
+    for (let i=0;i<fps/2;i++) p.update(dt,coast,0);
+    assert.ok(p.tireWet > .99);
+    p.place(20,20);
+    ceiling = 6;
+    p.update(dt,coast,0);
+    near(p.tireWet,p.groundWet(),1e-8);
+    // 相同初速时，桥下面的制动距离应短于桥面露天段。
+    const stop = roof => {
+      ceiling = roof;
+      p.place(0,0);
+      p.speed = 9;
+      const input = kind === 'car' ? controls(0,-1) : controls(0,0,'Space');
+      for (let i=0; i<fps*3 && p.speed>0; i++) p.update(dt,input,0);
+      near(p.speed,0,.01);
+      return p.pos.z;
+    };
+    assert.ok(stop(6) < stop(Infinity)*.9);
+  }
+});
+
+test('按出站后的步行路线选站，指定出口优先，预算用完不把直线当成步行里程', async () => {
+  const { Nav } = await load('world/nav'), { World } = await load('world/world');
+  const { recommendTrip, metroTrips, arriveAt } = await load('game/metro');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  const gates = [];
+  World.prototype.metro.call({city,metroAt:gates,solids:new Solids(city)});
+  const origin = city.station('大新');
+  const pick = (pos,router=nav) => recommendTrip(metroTrips(city,origin.name,pos),origin,pos,gates,router);
+  const office = {x:-180.29,z:520.64};
+  const a = pick(office);
+  assert.deepEqual([a.trip.station.name,a.exit.ref,a.trip.fare,a.trip.min],['深大南','A',3,22]);
+  near(a.exit.distance,378,2);
+  near(a.walk,670,3);
+  const start = arriveAt(gates.find(g=>g.name==='深大南' && g.ref==='A'));
+  near(start.x,-353.62,.02);
+  near(start.z,181.01,.02);
+  const q = pick({x:1000,z:1040});
+  assert.deepEqual([q.trip.station.name,q.exit.ref],['后海','H']);
+  assert.ok(q.walk < 800);
+  const other = gates.find(g=>g.name==='后海' && g.ref==='M');
+  assert.equal(pick(other).exit.ref,'M');
+  assert.equal(pick(gates.find(g=>g.name==='大新')),undefined);
+  const slow = {route(x,z,tx,tz,mode,budget) {
+    budget.remaining = 0;
+    return {direct:true,pts:[],len:379};
+  }};
+  assert.equal(pick(office,slow).walk,undefined);
+  assert.equal(nav.route(start.x,start.z,office.x,office.z,'foot',{remaining:0}).direct,true);
+  const port = pick({x:560,z:3350});
+  assert.equal(port.trip.station.name,'深圳湾口岸');
+  assert.equal(port.exit.ref,'C');
+});
+
+test('孤立的小路会重新接入主路网，原本相通的短路不会绕远', async () => {
+  const { Nav } = await load('world/nav'), { World } = await load('world/world');
+  const { arriveAt } = await load('game/metro');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), gates = [];
+  World.prototype.metro.call({city,metroAt:gates,solids:new Solids(city)});
+  const gate = (name,ref) => arriveAt(gates.find(g=>g.name===name && g.ref===ref));
+  for (const [p,x,z,mode] of [
+    [gate('世界之窗','A'),4200,-1613,'foot'],
+    [gate('世界之窗','J'),3542,-780,'foot'],
+    [gate('海上世界','A1'),-2374,4836,'bike'],
+  ]) {
+    const budget = {remaining:500};
+    const path = nav.route(p.x,p.z,x,z,mode,budget);
+    assert.ok(!path.direct && budget.remaining > 0);
+    assert.ok(path.pts.length>2);
+    assert.deepEqual(path.pts.at(-1),[x,z]);
+  }
+  const r = city.roads[4948], p = r.p;
+  const short = nav.route(p[0],p[1],p[2],p[3],'foot');
+  assert.ok(!short.direct && short.len<r.len+5);
+});
+
+test('刚面试通过时给出下个打卡时段，星期、整分钟边界和已下班状态与任务同步', async () => {
+  const {officeHours,currentQuest} = await load('game/progress');
+  const {newSave} = await load('game/state');
+  const s = newSave('晓南',{});
+  s.day=2; s.hour=11.8; s.quest=4;
+  assert.ok(officeHours(s).open);
+  assert.match(currentQuest(s).step,/今天.*面试/);
+  s.flags.fail=2;
+  assert.equal(officeHours(s).open,false);
+  assert.match(currentQuest(s).step,/明天.*面试/);
+  s.hour=12.8; s.office={level:1,perf:0,days:0,last:0}; s.quest=5;
+  assert.equal(officeHours(s).open,false);
+  assert.match(currentQuest(s).step,/明天 8:30–11:00/);
+  assert.doesNotMatch(officeHours(s).message,/旷工/);
+  for (const day of [5,6,7]) {
+    s.day=day;
+    assert.match(officeHours(s).hours,day===7?/明天/:/周一/);
+  }
+  s.day=8;
+  for (const [time,open] of [[8.49,false],[8.5,true],[11.01,true],[11+1/60,false]]) {
+    s.hour=time;
+    assert.equal(officeHours(s).open,open);
+  }
+  s.hour=9; s.office.last=s.day;
+  assert.equal(officeHours(s).open,false);
+  assert.match(officeHours(s).message,/已下班.*明天/);
+});
+
+test('周五面试未通过，面试官、任务页和再次按 E 都提示周一重试', async () => {
+  const {Jobs} = await load('game/jobs'), {currentQuest} = await load('game/progress');
+  const {newSave} = await load('game/state');
+  const s = newSave('晓南',{});
+  s.quest = 4; s.day = 5; s.hour = 16;
+  const text = [];
+  let saved = 0;
+  const g = {s,pass(min){s.hour+=min/60;},save(){saved++;},
+    ui:{async talk(_,lines){text.push(...lines);},toast(line){text.push(line);}}};
+  const jobs = {g,bugs:()=>[{}, {}, {}],ask:async()=>false};
+  await Jobs.prototype.office.call(jobs);
+  assert.equal(saved,1);
+  assert.equal(s.office,null);
+  assert.match(text.at(-1),/周一/);
+  assert.match(currentQuest(s).step,/周一/);
+  await Jobs.prototype.office.call(jobs);
+  assert.match(text.at(-1),/已面试.*周一/);
+  assert.equal(saved,1);
 });

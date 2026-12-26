@@ -80,11 +80,20 @@ export class Peds {
         this.sp.center.set(p.x, p.y+1, p.z);
         if (!this.fr.intersectsSphere(this.sp)) continue;
       }
-      if (p.rig < 0) { M.person(p.k, p.d > 45, p.x, p.y, p.z, p.yaw, p.s, this.rain ? CLIP.umbrella : p.phone ? CLIP.phone : CLIP.walk, p.phase); } if (this.rain) M.addUmbrella(p.x, p.y, p.z, p.yaw, p.s, p.umb);
+      const umbrella = this.rain && this.city.ceilingAt(p.x,p.z,p.y) === Infinity;
+      if (p.rig < 0) {
+        const clip = umbrella ? CLIP.umbrella : p.phone ? CLIP.phone : CLIP.walk;
+        M.person(p.k,p.d > 45,p.x,p.y,p.z,p.yaw,p.s,clip,p.phase);
+      } else {
+        const h = this.rigs[p.rig].h;
+        h.action = p.phone && !umbrella ? 'phone' : 'move';
+        h.hold = umbrella ? 1 : 0;
+      }
+      if (umbrella) M.addUmbrella(p.x,p.y,p.z,p.yaw,p.s,p.umb);
     }
     for (const c of traffic.cars) if (c.on && c.type === 'scooter') { const d = Math.hypot(c.x - px, c.z - pz); this.sp.center.set(c.x,c.y+1,c.z); if (d < 190 && (d <= 47 || this.fr.intersectsSphere(this.sp))) M.person(c.seed % LOOKS, d > 45, c.x - Math.sin(c.yaw) * 0.05, c.y - 0.12, c.z - Math.cos(c.yaw) * 0.05, c.yaw, 1, CLIP.ride, 0.9 + (c.seed % 5) * 0.02); }
     M.end();
-    for (const r of this.rigs) if (r.p) { const p = r.p, h = r.h; h.group.position.set(p.x, p.y, p.z); h.group.rotation.y = p.yaw; h.phase = p.phase - (p.v / strideOf(p.v)) * Math.PI * 2 * dt; h.action = p.phone && !this.rain ? 'phone' : 'move'; h.hold = this.rain ? 1 : 0; const f = Math.atan2(px - p.x, pz - p.z) - p.yaw, a = Math.atan2(Math.sin(f), Math.cos(f)); h.lookYaw = damp(h.lookYaw, p.d < 3.5 && Math.abs(a) < 1.2 ? a * 0.7 : 0, 5, dt); h.update(dt, p.v); }
+    for (const r of this.rigs) if (r.p) { const p = r.p, h = r.h; h.group.position.set(p.x, p.y, p.z); h.group.rotation.y = p.yaw; h.phase = p.phase - (p.v / strideOf(p.v)) * Math.PI * 2 * dt; const f = Math.atan2(px - p.x, pz - p.z) - p.yaw, a = Math.atan2(Math.sin(f), Math.cos(f)); h.lookYaw = damp(h.lookYaw, p.d < 3.5 && Math.abs(a) < 1.2 ? a * 0.7 : 0, 5, dt); h.update(dt, p.v); }
     return blocks;
   }
   private bind() { const near = this.list.filter((p) => p.on && p.d < 26).sort((a, b) => a.d - b.d).slice(0, this.rigCount), keep = new Set(near); for (const r of this.rigs) if (r.p && !keep.has(r.p)) { r.p.rig = -1; r.p = null; r.h.group.visible = false; } for (const p of near) { if (p.rig >= 0) continue; const i = this.rigs.findIndex((r) => !r.p); if (i < 0) break; const r = this.rigs[i]; r.p = p; p.rig = i; r.h.mesh.geometry = this.geos[p.k]; r.h.group.scale.setScalar(p.s); r.h.phase = p.phase; r.h.group.visible = true; } }

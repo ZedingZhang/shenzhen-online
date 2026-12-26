@@ -10,6 +10,7 @@ import type { World } from '../world/world';
 import type { Traffic } from '../world/traffic';
 import { CAR_SIZE, CarMesh, type CarType } from '../world/vehicles';
 import { Surf } from '../world/city';
+import { SHELTER_WET } from '../world/rainCover';
 import type { Input } from '../engine/input';
 import { clamp, damp, dampAngle, wrapPi } from '../util/math';
 
@@ -43,10 +44,19 @@ export class Player {
   constructor(public w: World, private traffic: Traffic, look: Look) { this.human = new Human(buildHumanGeometry(look), look.height); this.human.group.rotation.order = 'YXZ'; }
   setLook(l: Look) { this.human.mesh.geometry.dispose(); this.human.mesh.geometry = buildHumanGeometry(l); this.human.group.scale.setScalar(l.height); }
   get driving() { return this.ride?.kind === 'car'; }
+  get sheltered() {
+    const {x,y,z} = this.pos;
+    return this.w.city.ceilingAt(x,z,y) < Infinity;
+  }
+  groundWet(sheltered = this.sheltered) {
+    return this.w.sky.wet.uWet.value * (sheltered ? SHELTER_WET : 1);
+  }
+  private tireWet: number | null = null;
   private bikeSteer = 0;
   private helmet?: THREE.Mesh;
   private resetMotion() {
     this.bikeSteer = 0;
+    this.tireWet = null;
     this.chassis.reset();
     this.vy = this.speed = this.lean = this.stepAcc = this.airT = this.jumpBuffer = this.human.air = 0;
     this.grounded = true;
@@ -125,12 +135,19 @@ export class Player {
     const [ax, ay] = this.frozen ? [0, 0] : input.axis(), k = input.keys;
     const sprint = !this.frozen && (k.has('ShiftLeft') || k.has('ShiftRight'));
     const brake = !this.frozen && k.has('Space');
-    const x = this.pos.x, z = this.pos.z, wet = this.w.sky.wet.uWet.value;
+    const x = this.pos.x, z = this.pos.z;
+    const roadWet = this.ride && this.w.sky.wet.uWet.value > .001 ? this.groundWet() : 0;
     if (!this.ride && !this.frozen && input.enabled && input.hit('Space')) this.jumpBuffer = 0.12;
     this.wetHint -= dt;
     // 33 m/s 车速下每一步不超过 28 cm。动画、镜头和音效仍按渲染帧更新。
     const steps = Math.ceil(dt * 120), h = dt / steps;
     for (let i = 0; i < steps; i++) {
+      // 轮胎驶入积水很快沾湿，离开时带出的水膜逐渐消退，进出桥洞不会瞬间切换抓地力。
+      if (this.ride) {
+        const old = this.tireWet ?? roadWet;
+        this.tireWet = damp(old,roadWet,roadWet > old ? 14 : 3,h);
+      }
+      const wet = this.tireWet ?? 0;
       if (this.driving) this.drive(h, ax, ay, brake, sprint, wet);
       else this.walk(h, ax, ay, input, camYaw, sprint, brake, wet);
     }

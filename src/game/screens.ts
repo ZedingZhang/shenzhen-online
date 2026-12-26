@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { Game } from './game';
 import { HOMES, PAY, PERF, PLACES, QUESTS, RANK, SIGHTS } from './data';
 import { hhmm, points } from './state';
-import { findExit, metroOpen, metroTrips, nearestExit, stationQuery, type Trip } from './metro';
+import { arriveAt, findExit, metroOpen, metroTrips, recommendTrip, stationQuery, type Trip } from './metro';
 import { searchList } from '../ui/search';
 import { currentQuest } from './progress';
 import { mapPlaces } from './places';
@@ -95,9 +95,9 @@ export class Screens {
     const g = this.g, city = g.world.city, dest = g.dest;
     if (!metroOpen(g.s.hour)) { g.ui.toast('地铁运营时间 6:30 到 23:00'); return; }
     const here = city.station(from), trips = metroTrips(city, from, dest);
-    const closest = trips.reduce<Trip | undefined>((best, trip) =>
-      !best || trip.exit.distance < best.exit.distance ? trip : best, undefined);
-    const recommended = dest && closest && closest.exit.distance + 100 < nearestExit(here, dest).distance ? closest : null;
+    const suggestion = dest && recommendTrip(trips,here,dest,g.world.metroAt,g.nav);
+    const recommended = suggestion?.trip;
+    if (suggestion) suggestion.trip.exit = suggestion.exit;
     const body = el('div', 'body metro-panel'), list = el('div', 'metro'), input = el('input');
     input.type = 'text';
     input.placeholder = '搜索站名，回车乘车';
@@ -123,7 +123,9 @@ export class Screens {
         if (ref) {
           b.append(el('span', 'transfer-tip', `从 ${esc(t.exit.ref)} 口出站`));
         } else if (t === recommended && dest) {
-          b.append(el('span', 'transfer-tip', `距${esc(dest.name)}最近 · ${esc(t.exit.ref)} 口出站后直线 ${g.ui.dist(t.exit.distance)}`));
+          const walk = suggestion?.walk;
+          const length = walk == null ? '直线 ' + g.ui.dist(t.exit.distance) : '步行约 ' + g.ui.dist(walk);
+          b.append(el('span', 'transfer-tip', `去${esc(dest.name)} · ${esc(t.exit.ref)} 口出站后${length}`));
         }
         const changes = t.via.length ? '在' + t.via.join('、') + '换乘' : '直达';
         const lines = el('span', 'line-tags');
@@ -154,8 +156,8 @@ export class Screens {
     let arrived = false;
     try {
       await g.ui.fade(`${from}  →  ${to} · ${exit.ref} 口`, async () => {
-        const { x, z, yaw } = entrance;
-        arrived = await g.goTo(x + Math.sin(yaw) * 5, z + Math.cos(yaw) * 5, yaw);
+        const { x,z } = arriveAt(entrance);
+        arrived = await g.goTo(x,z,entrance.yaw);
         if (!arrived) return;
         g.pay(fare, `地铁 ${from} → ${to}`);
         g.audio.metro();

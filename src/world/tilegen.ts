@@ -1,14 +1,14 @@
 // 瓦片几何生成：在工作线程里把矢量地图变成顶点数组。坐标都相对瓦片（或区块）左上角。
 import { CAR_SIZE, parkedType } from './vehicleSize';
 import { ShapeUtils, Vector2 } from 'three';
-import { BRES, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Road } from './city';
+import { BRES, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Road } from './city';
 import { clamp, hash2, makeRng } from '../util/math';
 
 /** 地面材质里额外的面：路缘石、石砌护岸、混凝土桥体 */
 export const WALL = { curb: 30, bank: 31, deck: 32 } as const;
 export const ROOF = 20; // 立面材质里表示屋顶的样式号
 export interface Mesh { pos: Float32Array; nor: Int8Array; idx: Uint16Array | Uint32Array; [k: string]: Float32Array | Int8Array | Uint16Array | Uint32Array | Uint8Array }
-export interface TileOut { t: number; ground: Mesh | null; under: Mesh | null; water: Mesh | null; marks: Mesh | null; relief: Mesh | null; bits: Mesh | null; rail: Mesh | null; raster: Uint8Array; /** x,y,z,缩放,朝向,树种 */ trees: Float32Array; /** x,y,z,朝向,变体 */ props: Record<PropKind, Float32Array>; /** x,y,z,nx,nz,宽,高,招牌号 */ signs: Float32Array }
+export interface TileOut { /** 雨棚立柱，局部 x、底高、局部 z、高度 */ posts?: Float32Array; t: number; ground: Mesh | null; under: Mesh | null; water: Mesh | null; marks: Mesh | null; relief: Mesh | null; bits: Mesh | null; rail: Mesh | null; raster: Uint8Array; /** x,y,z,缩放,朝向,树种 */ trees: Float32Array; /** x,y,z,朝向,变体 */ props: Record<PropKind, Float32Array>; /** x,y,z,nx,nz,宽,高,招牌号 */ signs: Float32Array }
 export type PropKind = 'lamp' | 'bench' | 'bin' | 'parked' | 'bikes' | 'light' | 'ac' | 'planter' | 'stop';
 export const SIGN_N = 96;
 
@@ -82,8 +82,8 @@ function fill(rings: number[][], put: (i: number) => void) {
 // ================================================================ 立面
 /** 立面顶点：uv = 沿墙米数、离地米数；fa = 样式、随机种子、楼高、墙长 */
 const facadeOut = () => new Out(['uv', 'fa']);
-function wallQuad(o: Out, ax: number, az: number, bx: number, bz: number, y0: number, y1: number, nx: number, nz: number, L: number, v0: number, fa: [number, number, number, number], u0 = 0, u1 = L) {
-  const k = o.v(ax, y0, az, nx, 0, nz); o.v(bx, y0, bz, nx, 0, nz); o.v(bx, y1, bz, nx, 0, nz); o.v(ax, y1, az, nx, 0, nz); o.ex.uv.push(u0, v0, u1, v0, u1, v0 + y1 - y0, u0, v0 + y1 - y0); for (let i = 0; i < 4; i++) o.ex.fa.push(...fa); o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
+function wallQuad(o: Out, ax: number, az: number, bx: number, bz: number, y0: number, y1: number, nx: number, nz: number, L: number, v0: number, fa: [number, number, number, number], u0 = 0, u1 = L, rise = 0) {
+  const k = o.v(ax, y0, az, nx, 0, nz); o.v(bx, y0+rise, bz, nx, 0, nz); o.v(bx, y1+rise, bz, nx, 0, nz); o.v(ax, y1, az, nx, 0, nz); o.ex.uv.push(u0, v0, u1, v0, u1, v0 + y1 - y0, u0, v0 + y1 - y0); for (let i = 0; i < 4; i++) o.ex.fa.push(...fa); o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
 }
 /** 墙边朝外遍历：从外面看 a 在左 b 在右 */
 function edges(r: ArrayLike<number>, hole: boolean, f: (ax: number, az: number, bx: number, bz: number, nx: number, nz: number, L: number) => void) {
@@ -94,10 +94,13 @@ function edges(r: ArrayLike<number>, hole: boolean, f: (ax: number, az: number, 
 function roofAt(o: Out, b: Building, y: number, ox: number, oz: number, bottom?: number) {
   const { points, faces } = facesOf(b.rings, ox, oz);
   if (!faces.length) return;
+  const plane = b.canopy;
   const emit = (height: number, up: boolean) => {
-    const k = o.count;
+    const k = o.count, sign = up ? 1 : -1;
+    const ny = plane ? sign / Math.hypot(1,plane.dx,plane.dz) : sign;
     for (const p of points) {
-      o.v(p.x, height, p.y, 0, up ? 1 : -1, 0);
+      if (plane) o.v(p.x,plane.top(ox+p.x,oz+p.y)+height,p.y,-ny*plane.dx,ny,-ny*plane.dz);
+      else o.v(p.x,height,p.y,0,ny,0);
       o.ex.uv.push(p.x, p.y);
       o.ex.fa.push(up ? ROOF + b.style : ROOF, b.seed, b.h, 0);
     }
@@ -111,7 +114,15 @@ export function massMesh(city: City, list: Building[], ox: number, oz: number): 
   const o = facadeOut();
   for (const b of list) {
     const y0 = b.base + b.min - (b.min ? 0 : 1.2), y1 = b.base + b.h;
-    if (b.style === Style.Canopy) { roofAt(o, b, y1, ox, oz); b.rings.forEach((r, i) => edges(r, i > 0, (ax, az, bx, bz, nx, nz, L) => wallQuad(o, ax - ox, az - oz, bx - ox, bz - oz, y1 - 0.5, y1, nx, nz, L, 0, [Style.Canopy, b.seed, 0.5, L]))); continue; }
+    if (b.canopy) {
+      const plane = b.canopy, h = Canopy.thickness;
+      roofAt(o,b,0,ox,oz,-h);
+      b.rings.forEach((r,i) => edges(r,i > 0,(ax,az,bx,bz,nx,nz,L) => {
+        const y = plane.top(ax,az);
+        wallQuad(o,ax-ox,az-oz,bx-ox,bz-oz,y-h,y,nx,nz,L,0,[Style.Canopy,b.seed,h,L],0,L,plane.top(bx,bz)-y);
+      }));
+      continue;
+    }
     b.rings.forEach((r, i) => edges(r, i > 0, (ax, az, bx, bz, nx, nz, L) => wallQuad(o, ax - ox, az - oz, bx - ox, bz - oz, y0, y1, nx, nz, L, y0 - b.base, [b.style, b.seed, b.h, L])));
     roofAt(o, b, y1, ox, oz, b.min > 3 ? y0 : undefined);
   }
@@ -126,11 +137,62 @@ function box(o: Out, x: number, z: number, y0: number, y1: number, sx: number, s
 }
 const GREY: [number, number, number] = [150, 148, 142], WHITE: [number, number, number] = [214, 214, 210];
 
+/** 用树冠半径留出檐口。树干在棚外也可能穿过屋面，按高矮区分乔木和花灌木。 */
+function trimCanopyTrees(trees: number[], roofs: Building[], ox: number, oz: number) {
+  const widths = [3.6,5.2,4.1,3.1], heights = [9.5,10,9.8,7.3];
+  let n = 0;
+  nextTree: for (let i=0; i<trees.length; i+=6) {
+    const x=ox+trees[i], y=trees[i+1], z=oz+trees[i+2], scale=trees[i+3], kind=trees[i+5];
+    if (kind < 4) for (const b of roofs) {
+      const r = scale*widths[kind], [x0,z0,x1,z1] = b.box;
+      if (x<x0-r || x>x1+r || z<z0-r || z>z1+r || y+scale*heights[kind] < b.canopy!.top(x,z)-.6) continue;
+      const ring = b.rings[0];
+      if (inRing(ring,x,z)) continue nextTree;
+      for (let k=0,j=ring.length-2; k<ring.length; j=k,k+=2) {
+        const dx=ring[k]-ring[j], dz=ring[k+1]-ring[j+1], u=x-ring[j], v=z-ring[j+1];
+        const t=clamp((u*dx+v*dz)/(dx*dx+dz*dz || 1));
+        if ((u-t*dx)**2+(v-t*dz)**2 < r*r) continue nextTree;
+      }
+    }
+    if (i !== n) trees.copyWithin(n,i,i+6);
+    n += 6;
+  }
+  trees.length = n;
+}
+
+/** 侧边每隔约八米落一根柱。端头收进檐口，避开车道，湖上凉亭的桩脚沉入水下。 */
+function canopyPosts(city: City, b: Building, ox: number, oz: number,
+    inside: (x:number,z:number) => boolean, surface: (x:number,z:number) => Surf,
+    bits: Out, posts: number[]) {
+  const ring = b.rings[0], used: [number,number][] = [];
+  edges(ring,false,(ax,az,bx,bz,nx,nz,len) => {
+    if (len < .8) return;
+    const margin = Math.min(.52,len*.35), span = len-2*margin;
+    const n = Math.max(1,Math.ceil(span/8.5)), yaw = Math.atan2(nx,nz);
+    for (let k = 0; k <= n; k++) {
+      const t = (margin + span*k/n)/len;
+      const x = ax+(bx-ax)*t-nx*.5, z = az+(bz-az)*t-nz*.5;
+      if (!inRing(ring,x,z) || used.some(([a,c]) => (a-x)**2+(c-z)**2 < 1.35**2)) continue;
+      used.push([x,z]);
+      if (!inside(x,z)) continue;
+      const s = surface(x,z);
+      if (s === Surf.Road || s === Surf.Sea) continue;
+      const ground = city.ground(x,z), top = b.canopy!.top(x,z)-Canopy.thickness;
+      const base = s === Surf.Water ? ground-WATER_DROP-1.2 : ground;
+      const u = x-ox,v = z-oz;
+      box(bits,u,v,base-.3,ground+.49,.44,.44,yaw,GREY);
+      box(bits,u,v,ground+.48,top-.13,.29,.29,yaw,[145,177,177],false);
+      box(bits,u,v,top-.14,top+.09,.62,.48,yaw,[64,97,105],false);
+      posts.push(u,base,v,top-base);
+    }
+  });
+}
+
 /** 近处建筑的补充：阳台凸窗、女儿墙、机房、水箱、空调、店招 */
 function dressBuildings(city: City, list: Building[], ox: number, oz: number, raster: Uint8Array, relief: Out, bits: Out, signs: number[], ac: number[]) {
   const S = (x: number, z: number): Surf => { const i = Math.floor(x), j = Math.floor(z); return i < 0 || j < 0 || i >= BRES || j >= BRES ? Surf.Base : raster[j * BRES + i]; };
   for (const b of list) {
-    if (b.style === Style.Canopy || b.style === Style.Tank) { if (b.style === Style.Canopy) { const r = b.rings[0]; for (let i = 0; i < r.length; i += 2) { const x = r[i] + (b.cx - r[i]) * 0.06, z = r[i + 1] + (b.cz - r[i + 1]) * 0.06; box(bits, x - ox, z - oz, b.base, b.base + b.h - 0.4, 0.4, 0.4, 0, WHITE, false); } } continue; }
+    if (b.style === Style.Canopy || b.style === Style.Tank) continue;
     const rnd = makeRng(b.id * 7 + 3), y1 = b.base + b.h, res = b.style === Style.Tower || b.style === Style.Slab || b.style === Style.Village;
     // 女儿墙：沿屋顶边内外两面
     if (b.style !== Style.Temple) b.rings.forEach((r, h) => edges(r, h > 0, (ax, az, bx, bz, nx, nz, L) => {
@@ -318,8 +380,23 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
     keepClear(P.parked,5,2.3);
   }
 
-  const relief = facadeOut(), bits = new Out([], ['col']), signs: number[] = [], list = city.buildingsIn(ox, oz, x1 - 0.01, z1 - 0.01).filter((b) => In(b.cx, b.cz)); dressBuildings(city, list, ox, oz, raster, relief, bits, signs, P.ac);
-  const F = (a: number[]) => Float32Array.from(a); return { t, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };
+  const relief = facadeOut(), bits = new Out([], ['col']), signs: number[] = [], posts: number[] = [];
+  const nearby = city.buildingsIn(ox-9,oz-9,x1+9,z1+9), roofs = nearby.filter(b => b.canopy);
+  dressBuildings(city,nearby.filter(b => In(b.cx,b.cz)),ox,oz,raster,relief,bits,signs,P.ac);
+  // 长廊可能跨越多个地块，立柱的模型和碰撞随脚下地块一起出现。
+  if (roofs.length) {
+    trimCanopyTrees(trees,roofs,ox,oz);
+    const available = (x:number,z:number) => In(x,z) &&
+      !platforms.some(p => (x-ox-p.x)**2 + (z-oz-p.z)**2 < p.r**2);
+    for (const b of roofs) canopyPosts(city,b,ox,oz,available,S,bits,posts);
+    platforms.length = 0;
+    for (let i=0; i<posts.length; i+=4) platforms.push({ x:posts[i],z:posts[i+2],r:.3 });
+    if (platforms.length) {
+      for (const key of ['lamp','bench','bin','bikes','planter'] as const) keepClear(P[key],5,.8);
+      keepClear(P.parked,5,2.45);
+    }
+  }
+  const F = (a: number[]) => Float32Array.from(a); return { t, posts:posts.length ? F(posts) : undefined, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };
 }
 /** 沿路每隔 step 米回调一次 */
 function walk(r: Road, step: number, from: number, f: (x: number, z: number, ux: number, uz: number, i: number, at: number) => void) { let s = 0, i = 0, at = from; for (let k = 2; k < r.p.length; k += 2) { const ax = r.p[k - 2], az = r.p[k - 1], dx = r.p[k] - ax, dz = r.p[k + 1] - az, L = Math.hypot(dx, dz); while (at < s + L && at < r.len - from * 0.5) { const t = (at - s) / L; f(ax + dx * t, az + dz * t, dx / L, dz / L, i++, at); at += step; } s += L; } }

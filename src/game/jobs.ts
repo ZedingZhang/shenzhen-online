@@ -5,7 +5,8 @@ import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
 import { Ride } from '../actors/player';
 import { CAR_SIZE } from '../world/vehicles';
 import { BUGS, CHAT, PAY, PERF, PLACES, RANK, ROLLS, type Quiz } from './data';
-import { add, isWork, weatherOf } from './state';
+import { officeHours } from './progress';
+import { add, weatherOf } from './state';
 import { makeRng, pick, shuffle } from '../util/math';
 
 export interface Offer { from: string; to: string; ax: number; az: number; bx: number; bz: number; km: number; fee: number; limit: number }
@@ -193,12 +194,34 @@ export class Jobs {
 
   // ---------------------------------------------------------------- 上班
   async office() {
-    const g = this.g, s = g.s, ui = g.ui, h = s.hour; if (this.active) { ui.toast('先把手上的单送完'); return; } if (!isWork(s.day)) { ui.toast('周末，公司没开门'); return; }
+    const g = this.g, s = g.s, ui = g.ui;
+    if (this.active) { ui.toast('先把手上的单送完'); return; }
+    const schedule = officeHours(s);
+    if (!schedule.open) { ui.toast(schedule.message); return; }
     if (!s.office) {
-      if (h < 9 || h > 18) { ui.toast('面试时间：工作日 9:00 到 18:00'); return; } if (s.flags.fail === s.day) { ui.toast('今天已经面过了，明天再来'); return; } await ui.talk('面试官', ['坐。简历我看过了，不问八股，看三段代码，说说哪里不对。', '一题二十五秒，答错不要紧，说说思路就行。']); let ok = 0; for (const [i, q] of this.bugs(3).entries()) if (await this.ask(`面试 ${i + 1} / 3`, q, 25)) ok++; g.pass(60);
-      if (ok < 1) { s.flags.fail = s.day; add(s, 'mood', -8); await ui.talk('面试官', ['今天状态不太好？没关系，回去看看，明天可以再来一次。']); g.save(); return; } s.office = { level: ok >= 3 ? 1 : 0, perf: 0, days: 0, last: 0 }; await ui.talk('面试官', [ok >= 3 ? '三题全对。直接按初级工程师定级，明天能来吗？' : '基础还行，先从实习生做起，转正看表现。', '上班时间十点，十一点前打卡都不算迟到。欢迎加入鹏汐。']); g.audio.quest(); g.check(); g.save(); return;
+      await ui.talk('面试官', ['坐。简历我看过了，不问八股，看三段代码，说说哪里不对。', '一题二十五秒，答错不要紧，说说思路就行。']);
+      let ok = 0;
+      for (const [i,q] of this.bugs(3).entries()) if (await this.ask(`面试 ${i+1} / 3`,q,25)) ok++;
+      g.pass(60);
+      if (ok < 1) {
+        s.flags.fail = s.day;
+        add(s,'mood',-8);
+        await ui.talk('面试官',[`今天状态不太好？回去看看，${officeHours(s).hours} 可以再试一次。`]);
+        g.save();
+        return;
+      }
+      s.office = {level:ok >= 3 ? 1 : 0, perf:0, days:0, last:0};
+      await ui.talk('面试官',[
+        ok >= 3 ? '三题全对。直接按初级工程师定级。' : '基础还行，先从实习生做起，转正看表现。',
+        `欢迎加入鹏汐。${officeHours(s).hours} 来公司门口打卡就行。`,
+      ]);
+      g.audio.quest();
+      g.check();
+      g.save();
+      return;
     }
-    const o = s.office; if (o.last === s.day) { ui.toast('今天已经下班了，明天见'); return; } if (h < 8.5) { ui.toast('还没开门，8:30 以后来'); return; } if (h > 11) { ui.toast('过了 11 点，今天算旷工了。明天早点'); return; } if (g.player.ride) g.leaveRide(); o.last = s.day; let score = 0; await ui.fade(`${PLACES.office.name} · 上午`, () => g.pass(Math.max(0, (11 - s.hour) * 60)), 400);
+    const o = s.office;
+    if (g.player.ride) g.leaveRide(); o.last = s.day; let score = 0; await ui.fade(`${PLACES.office.name} · 上午`, () => g.pass(Math.max(0, (11 - s.hour) * 60)), 400);
     for (const [i, q] of this.bugs(2).entries()) { if (await this.ask(`工单 ${i + 1} / 2 · ${RANK[o.level]}`, q, 22 - o.level * 2)) score++; } await ui.fade('午饭：公司食堂，菜不错，饭要自己盛', () => { g.pass(Math.max(0, (14 - s.hour) * 60)); add(s, 'sat', 48); }, 500);
     const ev = pick([{ w: '产品经理', t: ['有个小需求，客户明天要看。真的很小，就加一个按钮。'], o: [['先问清楚这个按钮按下去会发生什么', 1, 0, '一问才知道，按钮背后是一整套新流程。排到了下周。'], ['行，我来做', 1.4, -9, '按钮确实不大，后面的接口写到了傍晚。'], ['今天排满了', 0, 3, '产品找了隔壁组，隔壁组也说排满了。']] }, { w: '小林', t: ['线上报警了，我一个人看不过来，能搭把手吗？'], o: [['一起看日志', 1.5, 2, '是一个只加不删的缓存。两个人二十分钟就定位了。'], ['先把手上的活干完', 0.3, -2, '小林自己扛到四点，晚上请他喝了杯奶茶。']] }, { w: '主管', t: ['下午的评审你来讲吧，就讲你做的那块。'], o: [['讲', 1.6, -3, '前两分钟有点抖，后来就顺了。有人问了个好问题，你答上来了。'], ['这次先不讲', 0.2, 1, '你坐在第二排，把别人的讲法记了下来。']] }]), r = await ui.talk(ev.w, ev.t, ev.o.map((x) => ({ text: x[0] as string }))), c = ev.o[r]; score += c[1] as number; add(s, 'mood', c[2] as number); await ui.talk('', [c[3] as string]);
     await ui.fade('下午', () => g.pass(Math.max(0, (18.6 - s.hour) * 60)), 350); const late = await ui.talk('', ['六点半。窗外天色暗下来，一半的人还坐着。'], [{ text: '收拾东西，下班' }, { text: '再干两小时', note: `加班费 ¥${Math.round(PAY[o.level] * 0.35)}` }]); let pay = PAY[o.level]; if (late === 1) { await ui.fade('九点。食堂的夜宵是绿豆沙', () => { g.pass(150); add(s, 'sat', 14); }, 400); score += 0.8; pay = Math.round(pay * 1.35); add(s, 'mood', -7); add(s, 'energy', -8); } add(s, 'energy', -14); o.days++; o.perf += score / 2.4; g.money(pay, `${RANK[o.level]}日薪`);

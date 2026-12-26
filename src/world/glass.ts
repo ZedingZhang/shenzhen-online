@@ -26,6 +26,8 @@ export class GlassView {
     this.nearest.fill(radius);
     this.highest.fill(0);
     for (const b of city.buildingsIn(p.x-radius,p.z-radius,p.x+radius,p.z+radius)) {
+      // 架空雨棚不应在车窗里变成堵住整条街的实墙。
+      if (b.canopy) continue;
       const y = b.base + b.h;
       if (y < p.y + 3 || b.h < 3) continue;
       for (const r of b.rings) {
