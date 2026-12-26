@@ -1,0 +1,518 @@
+[
+  {
+    "run": 1,
+    "scene": "street",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.2,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 3.2,
+      "p95": 3.7,
+      "mean": 3.31
+    },
+    "gpuMs": {
+      "median": 8.107,
+      "p95": 8.598,
+      "mean": 8.178
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 313,
+      "p95": 315,
+      "mean": 313.867
+    },
+    "triangles": {
+      "median": 1025716,
+      "p95": 1047864,
+      "mean": 1031613.367
+    },
+    "memory": {
+      "geometries": 395,
+      "textures": 50
+    },
+    "distance": 0,
+    "cars": 102,
+    "pedestrians": 108
+  },
+  {
+    "run": 1,
+    "scene": "rain",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 3.4,
+      "p95": 4,
+      "mean": 3.543
+    },
+    "gpuMs": {
+      "median": 8.718,
+      "p95": 9.54,
+      "mean": 8.717
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 373,
+      "p95": 376,
+      "mean": 372.883
+    },
+    "triangles": {
+      "median": 1137974,
+      "p95": 1139998,
+      "mean": 1132349.208
+    },
+    "memory": {
+      "geometries": 402,
+      "textures": 60
+    },
+    "distance": 0,
+    "cars": 72,
+    "pedestrians": 68
+  },
+  {
+    "run": 1,
+    "scene": "bay",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 2.9,
+      "p95": 4.4,
+      "mean": 3.151
+    },
+    "gpuMs": {
+      "median": 7.747,
+      "p95": 9.124,
+      "mean": 7.895
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 375,
+      "p95": 454,
+      "mean": 382.9
+    },
+    "triangles": {
+      "median": 972290,
+      "p95": 1275474,
+      "mean": 1002332.267
+    },
+    "memory": {
+      "geometries": 448,
+      "textures": 59
+    },
+    "distance": 0,
+    "cars": 47,
+    "pedestrians": 0
+  },
+  {
+    "run": 1,
+    "scene": "drive",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 99.59,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10.041
+    },
+    "submitMs": {
+      "median": 4,
+      "p95": 6.8,
+      "mean": 4.377
+    },
+    "gpuMs": {
+      "median": 8.813,
+      "p95": 10.177,
+      "mean": 8.926
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 370,
+      "p95": 405,
+      "mean": 381.121
+    },
+    "triangles": {
+      "median": 1141727,
+      "p95": 1391787,
+      "mean": 1217789.9
+    },
+    "memory": {
+      "geometries": 466,
+      "textures": 64
+    },
+    "distance": 79.73,
+    "cars": 70,
+    "pedestrians": 65
+  },
+  {
+    "run": 2,
+    "scene": "street",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 3.2,
+      "p95": 3.6,
+      "mean": 3.242
+    },
+    "gpuMs": {
+      "median": 8.12,
+      "p95": 8.723,
+      "mean": 8.188
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 315,
+      "p95": 316,
+      "mean": 316.354
+    },
+    "triangles": {
+      "median": 1025953,
+      "p95": 1026461,
+      "mean": 1025775.992
+    },
+    "memory": {
+      "geometries": 429,
+      "textures": 63
+    },
+    "distance": 0,
+    "cars": 102,
+    "pedestrians": 108
+  },
+  {
+    "run": 2,
+    "scene": "rain",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 3.3,
+      "p95": 3.7,
+      "mean": 3.365
+    },
+    "gpuMs": {
+      "median": 8.692,
+      "p95": 9.339,
+      "mean": 8.75
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 372,
+      "p95": 375,
+      "mean": 372.008
+    },
+    "triangles": {
+      "median": 1128628,
+      "p95": 1134530,
+      "mean": 1128688.7
+    },
+    "memory": {
+      "geometries": 423,
+      "textures": 64
+    },
+    "distance": 0,
+    "cars": 73,
+    "pedestrians": 67
+  },
+  {
+    "run": 2,
+    "scene": "bay",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 99.59,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10.041
+    },
+    "submitMs": {
+      "median": 2.9,
+      "p95": 4.3,
+      "mean": 3.14
+    },
+    "gpuMs": {
+      "median": 7.828,
+      "p95": 8.917,
+      "mean": 7.947
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 375,
+      "p95": 454,
+      "mean": 382.9
+    },
+    "triangles": {
+      "median": 971902,
+      "p95": 1275154,
+      "mean": 1002181.85
+    },
+    "memory": {
+      "geometries": 469,
+      "textures": 63
+    },
+    "distance": 0,
+    "cars": 50,
+    "pedestrians": 0
+  },
+  {
+    "run": 2,
+    "scene": "drive",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 4.2,
+      "p95": 6.2,
+      "mean": 4.454
+    },
+    "gpuMs": {
+      "median": 8.908,
+      "p95": 10.151,
+      "mean": 9.038
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 374,
+      "p95": 408,
+      "mean": 383.317
+    },
+    "triangles": {
+      "median": 1148226,
+      "p95": 1441757,
+      "mean": 1226989.95
+    },
+    "memory": {
+      "geometries": 472,
+      "textures": 65
+    },
+    "distance": 79.73,
+    "cars": 72,
+    "pedestrians": 66
+  },
+  {
+    "run": 3,
+    "scene": "street",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 3.1,
+      "p95": 3.5,
+      "mean": 3.144
+    },
+    "gpuMs": {
+      "median": 8.094,
+      "p95": 8.569,
+      "mean": 8.147
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 313,
+      "p95": 315,
+      "mean": 314.029
+    },
+    "triangles": {
+      "median": 1022614,
+      "p95": 1035850,
+      "mean": 1028612.283
+    },
+    "memory": {
+      "geometries": 429,
+      "textures": 64
+    },
+    "distance": 0,
+    "cars": 102,
+    "pedestrians": 108
+  },
+  {
+    "run": 3,
+    "scene": "rain",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 3.3,
+      "p95": 4.5,
+      "mean": 3.561
+    },
+    "gpuMs": {
+      "median": 8.83,
+      "p95": 9.665,
+      "mean": 8.864
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 372,
+      "p95": 374,
+      "mean": 371.758
+    },
+    "triangles": {
+      "median": 1130096,
+      "p95": 1136224,
+      "mean": 1130259.5
+    },
+    "memory": {
+      "geometries": 423,
+      "textures": 65
+    },
+    "distance": 0,
+    "cars": 72,
+    "pedestrians": 67
+  },
+  {
+    "run": 3,
+    "scene": "bay",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.2,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 2.7,
+      "p95": 3.8,
+      "mean": 2.865
+    },
+    "gpuMs": {
+      "median": 7.688,
+      "p95": 8.742,
+      "mean": 7.827
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 375,
+      "p95": 454,
+      "mean": 382.9
+    },
+    "triangles": {
+      "median": 971902,
+      "p95": 1275238,
+      "mean": 1002599.433
+    },
+    "memory": {
+      "geometries": 469,
+      "textures": 64
+    },
+    "distance": 0,
+    "cars": 54,
+    "pedestrians": 0
+  },
+  {
+    "run": 3,
+    "scene": "drive",
+    "quality": "high",
+    "width": 2560,
+    "height": 1440,
+    "frames": 240,
+    "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "fps": 100,
+    "frameMs": {
+      "median": 10,
+      "p95": 10.1,
+      "mean": 10
+    },
+    "submitMs": {
+      "median": 3.6,
+      "p95": 4.2,
+      "mean": 3.738
+    },
+    "gpuMs": {
+      "median": 8.808,
+      "p95": 9.65,
+      "mean": 8.854
+    },
+    "gpuSamples": 240,
+    "calls": {
+      "median": 372,
+      "p95": 407,
+      "mean": 381.925
+    },
+    "triangles": {
+      "median": 1141448,
+      "p95": 1419114,
+      "mean": 1224105.542
+    },
+    "memory": {
+      "geometries": 472,
+      "textures": 65
+    },
+    "distance": 79.73,
+    "cars": 72,
+    "pedestrians": 65
+  }
+]

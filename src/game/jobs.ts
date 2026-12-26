@@ -3,6 +3,7 @@ import type { Game } from './game';
 import { Style, type Poi } from '../world/city';
 import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
 import { Ride } from '../actors/player';
+import { CAR_SIZE } from '../world/vehicles';
 import { BUGS, CHAT, PAY, PERF, PLACES, RANK, type Quiz } from './data';
 import { add, isWork, weatherOf } from './state';
 import { makeRng, pick, shuffle } from '../util/math';
@@ -31,12 +32,12 @@ export class Jobs {
     const g = this.g; this.offers = []; this.active = { kind, o, stage: 0, left: o.limit, total: o.limit, bumps: 0, chatT: 14, rider: null }; g.setDest({ x: o.ax, z: o.az, name: o.from }); g.audio.good(); g.ui.toast(kind === 'food' ? `接单成功，先去取餐：${o.from}` : `接单成功，去接乘客：${o.from}`, 'good');
     if (kind === 'ride') { const C = g.world.city, l = randomLook(makeRng(Math.floor(Math.random() * 1e6))), h = new Human(buildHumanGeometry(l), l.height), q = C.nearestRoad(o.ax, o.az, 30), k = q ? 3.1 : 0, x = o.ax - (q?.uz ?? 0) * k, z = o.az + (q?.ux ?? 0) * k; h.group.position.set(x, C.ground(x, z) + 0.15, z); h.group.rotation.y = q ? Math.atan2(q.uz, -q.ux) : 0; g.world.scene.add(h.group); this.active.rider = h; }
   }
-  cancel(silent = false) { const a = this.active; if (!a) return; if (a.rider) this.g.world.scene.remove(a.rider.group); this.active = null; this.g.ui.job(null); this.g.questTarget(); if (!silent) { add(this.g.s, 'mood', -4); this.g.ui.toast('订单已取消', 'bad'); } }
+  cancel(silent = false) { const a = this.active; if (!a) return; a.rider?.dispose(); this.active = null; this.g.ui.job(null); this.g.questTarget(); if (!silent) { add(this.g.s, 'mood', -4); this.g.ui.toast('订单已取消', 'bad'); } }
   bump(v: number) { const g = this.g, fix = Math.round(v * v * 0.5); if (v > 7 && g.player.driving) { g.s.money = Math.max(0, g.s.money - fix); g.ui.toast(`碰擦了一下，维修费 ¥${fix}`, 'bad'); } if (this.active?.kind === 'ride' && this.active.stage === 1) { this.active.bumps++; g.ui.caption('乘客', pick(['“哎哟！师傅稳一点！”', '“我还不想这么快见到同事……”', '“安全带系好了，没事，没事。”']), 3); } }
   /** 走到取送点时可以做的事 */
   act(): { text: string; run: () => Promise<void> } | null {
     const a = this.active; if (!a) return null; const g = this.g, p = g.player, x = a.stage ? a.o.bx : a.o.ax, z = a.stage ? a.o.bz : a.o.az, d = Math.hypot(p.pos.x - x, p.pos.z - z); if (a.kind === 'food') { if (d > 7 || Math.abs(p.speed) > 6) return null; return a.stage ? { text: '送达', run: () => this.done() } : { text: `取餐  ${a.o.from}`, run: async () => { await g.ui.fade('“您的餐齐了，慢走”', () => { g.pass(3); }, 300); a.stage = 1; g.setDest({ x: a.o.bx, z: a.o.bz, name: a.o.to }); g.audio.good(); } }; }
-    if (!p.driving || d > 11 || Math.abs(p.speed) > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { g.world.scene.remove(a.rider.group); a.rider = null; } a.stage = 1; g.setDest({ x: a.o.bx, z: a.o.bz, name: a.o.to }); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
+    if (!p.driving || d > 11 || Math.abs(p.speed) > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { a.rider.dispose(); a.rider = null; } a.stage = 1; g.setDest({ x: a.o.bx, z: a.o.bz, name: a.o.to }); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
   }
   private async done() {
     const g = this.g, a = this.active!, s = g.s, late = a.left < 0; this.active = null; g.ui.job(null);
@@ -51,10 +52,55 @@ export class Jobs {
 
   // ---------------------------------------------------------------- 租车
   /** 把车停到玩家附近的路边 */
-  deliver(kind: 'scooter' | 'car') {
-    const g = this.g, C = g.world.city, p = g.player.pos, old = g[kind]; if (old && g.player.ride === old) return; if (old) g.world.scene.remove(old.group); let at = { x: p.x + Math.sin(g.cam.yaw) * 3, z: p.z + Math.cos(g.cam.yaw) * 3, yaw: g.cam.yaw }; const q = C.nearestRoad(p.x, p.z, kind === 'car' ? 160 : 22, (r) => (kind === 'car' ? r.kind >= 2 && r.kind <= 8 : r.kind < 20)); if (q) { const off = kind === 'car' ? q.r.w / 2 - 1.05 : q.r.kind < 15 ? q.r.w / 2 + 0.7 : 0; at = { x: q.x - q.uz * off, z: q.z + q.ux * off, yaw: Math.atan2(q.ux, q.uz) }; } const f = { x: at.x, z: at.z }; C.resolve(f, C.ground(f.x, f.z), 1); g.world.solids.push(f, C.ground(f.x, f.z), kind === 'car' ? 1.2 : 0.4); at.x = f.x; at.z = f.z; g[kind] = g.park(new Ride(kind, kind === 'car' ? 'sedan' : 'scooter', kind === 'car' ? g.s.car!.color : 0xf2c230), at); g.setDest({ x: at.x, z: at.z, name: kind === 'car' ? '你租的车' : '你的电动车' });
+  /** 叫车与租车共用。检查车头、车身、车尾，沿路边挑空位，避免交付时压住玩家。 */
+  private spot(kind: 'scooter' | 'car') {
+    const g = this.g, C = g.world.city, p = g.player.pos, car = kind === 'car';
+    const [hl, hw, h] = CAR_SIZE[car ? 'sedan' : 'scooter'];
+    const usable = (x: number, z: number, yaw: number) => {
+      const y = C.heightAt(x,z,C.ground(x,z)+.3);
+      for (const step of [0,-1,1]) {
+        const q = { x: x + Math.sin(yaw)*step*(hl-hw), z: z + Math.cos(yaw)*step*(hl-hw) };
+        if ((q.x-p.x)**2 + (q.z-p.z)**2 < (hw+.68)**2 || C.wet(q.x,q.z)) return false;
+        if (Math.abs(C.heightAt(q.x,q.z,y)-y) > .55 || C.resolve(q,y,hw+.07,h) ||
+            g.world.solids.push(q,y,hw+.07) || g.traffic.push(q,y,hw+.07)) return false;
+      }
+      return true;
+    };
+    const road = C.nearestRoad(p.x,p.z,car ? 160 : 26, r => !r.raised &&
+      (car ? r.kind >= 2 && r.kind <= 8 : r.kind < 20));
+    if (road) {
+      const { x,z,ux,uz,r } = road;
+      const off = car ? r.w/2 - 1.12 : r.kind < 15 ? r.w/2+.78 : 0;
+      const yaw = Math.atan2(ux,uz);
+      for (const k of [0,1,-1,2,-2,3,-3,4,-4,5,-5,6,-6]) {
+        const step = k*(car ? 4 : 1.65);
+        const at = { x:x-uz*off+ux*step, z:z+ux*off+uz*step, yaw };
+        if (usable(at.x,at.z,yaw)) return at;
+      }
+    }
+    // 园区里可能找不到可停车的车行道，检查附近空地。
+    for (const d of [3.8,6,9,14,21]) for (let i = 0; i < 12; i++) {
+      const yaw = g.cam.yaw + Math.PI*i/6, x = p.x + Math.sin(yaw)*d, z = p.z + Math.cos(yaw)*d;
+      if (usable(x,z,yaw) && C.ray(p.x,p.y+1,p.z,x,C.ground(x,z)+1,z) === 1) return { x,z,yaw };
+    }
+    g.ui.toast('附近没有足够的停车空间，去开阔的路边再试试');
+    return null;
   }
-  rent(kind: 'scooter' | 'car', buy = false): boolean { const g = this.g, s = g.s; if (kind === 'scooter') { if (!g.pay(buy ? 2800 : 35, buy ? '买下一辆电动车' : '电动车日租')) return false; s.scooter = { own: buy || !!s.scooter?.own, until: s.day, at: null }; } else { if (!g.pay(180, '新能源车日租')) return false; s.car = { until: s.day, at: null, color: pick([0xf4f5f6, 0x7ea6c4, 0x2f5147, 0x8f959b]) }; } this.deliver(kind); g.save(); return true; }
+  deliver(kind: 'scooter' | 'car', fee = 0, at = this.spot(kind)) {
+    const g = this.g, old = g[kind];
+    if (!at || (old && g.player.ride === old)) return false;
+    if (fee && !g.pay(fee,kind === 'car' ? '代驾挪车' : '挪车费')) return false;
+    old?.dispose();
+    g[kind] = g.park(new Ride(kind,kind === 'car' ? 'sedan' : 'scooter',
+      kind === 'car' ? g.s.car!.color : 0xf2c230),at);
+    g.setDest({ x:at.x, z:at.z, name:kind === 'car' ? '你租的车' : '你的电动车' });
+    return true;
+  }
+  rent(kind: 'scooter' | 'car', buy = false): boolean {
+    const g = this.g, s = g.s, at = this.spot(kind);
+    if (!at || (g[kind] && g.player.ride === g[kind])) return false;
+    if (kind === 'scooter') { if (!g.pay(buy ? 2800 : 35, buy ? '买下一辆电动车' : '电动车日租')) return false; s.scooter = { own: buy || !!s.scooter?.own, until: s.day, at: null }; } else { if (!g.pay(180, '新能源车日租')) return false; s.car = { until: s.day, at: null, color: pick([0xf4f5f6, 0x7ea6c4, 0x2f5147, 0x8f959b]) }; } this.deliver(kind,0,at); g.save(); return true;
+  }
   async talkAqiang() {
     const g = this.g, s = g.s; if (!s.flags.aqiang) { await g.ui.talk('阿强', ['新来的？看你盯着我的车半天了。', '跑外卖不难：手机点“接单”，挑顺路的，先取后送，别超时。', '车可以租，三十五一天，手机上点一下就送到路边。中午和晚饭点单价高，下雨更高，但也更滑。'], [{ text: '我试两单' }]); s.flags.aqiang = s.day; s.flags.aqiangN = s.rider.n; if (!s.scooter) { await g.ui.talk('阿强', ['头一天别租了，我这辆备用的先借你骑，今天骑完放路边就行。']); s.scooter = { own: false, until: s.day, at: null }; this.deliver('scooter'); } g.audio.good(); g.ui.toast('Tab 打开手机，在“接单”里挑一单'); g.check(); return; }
     await g.ui.talk('阿强', [s.rider.n > 30 ? [`${s.rider.n} 单了？你现在比我还熟路。`] : s.rider.n >= 2 ? ['上手挺快。记住，红灯该停就停，一单几块钱，命就一条。'] : ['先接一单跑起来，跑着跑着路就熟了。']][0]);

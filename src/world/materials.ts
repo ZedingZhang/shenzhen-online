@@ -2,9 +2,11 @@
 import * as THREE from 'three';
 import * as T from '../engine/textures';
 import { fractal } from '../engine/textures';
+import { LAMP_GLSL, type LampField } from './lampField';
+import { roadLights, LIGHT_GLSL } from './roadLights';
 
 /** 所有城市材质共用的随时间变化的参数 */
-export const env = { uWet: { value: 0 }, uTime: { value: 0 }, uNight: { value: 0 }, /** 写字楼、住宅、商铺的亮灯比例 */ uLit: { value: new THREE.Vector3(0.5, 0.5, 0.5) }, uShow: { value: 0 } };
+export const env = { ...roadLights, uRain: { value: 0 }, uWet: { value: 0 }, uTime: { value: 0 }, uNight: { value: 0 }, /** 写字楼、住宅、商铺的亮灯比例 */ uLit: { value: new THREE.Vector3(0.5, 0.5, 0.5) }, uShow: { value: 0 } };
 
 const NOISE = /* glsl */ `
 float h12(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -17,21 +19,74 @@ const SURF: [number, number, number][] = [
   [L.plaza, 4, 0xc9c3b8], [L.asphalt, 6, 0xb4b4b8], [L.paving, 3, 0xd8d2ca], [L.paving, 3, 0xe2d3c4], [L.grass, 6, 0xdfeccf], [L.asphalt, 6, 0x4a7a90], [L.turf, 12, 0xffffff], [L.court, 4, 0x4f86a8], [L.rubber, 3, 0xffffff], [L.plaza, 4, 0xefe9df], [L.asphalt, 6, 0xc6c6ca], [L.sand, 6, 0xffffff], [L.tile, 4, 0x7fd8ee],
   [L.grass, 6, 0xe6f0d4], [L.forest, 8, 0xe2ecd2], [L.dirt, 8, 0xffffff], [L.concrete, 6, 0xb6b4ae], [L.plaza, 4, 0xcfc4b4], [L.grass, 6, 0xb6c8a4], [L.grass, 6, 0xe2e4b4], [L.asphalt, 6, 0x4a7a90],
 ];
-function arrayOf(kind: 'map' | 'normalMap'): THREE.DataArrayTexture {
-  const S = 512, dirt = (() => { const n = fractal(S, 4, 5, 131), m = fractal(S, 48, 3, 132, 0.8); return { n, m }; })(), srcs = [T.asphaltTex(), T.pavingTex(), T.plazaTex(), T.grassTex(), T.forestTex(), T.concreteTex(), null, null, T.rubberTex(), T.turfTex(), T.courtTex(), T.stoneTex(), T.tileTex()], data = new Uint8Array(S * S * 4 * srcs.length), cv = document.createElement('canvas'); cv.width = cv.height = S; const g = cv.getContext('2d', { willReadFrequently: true })!;
-  srcs.forEach((s, l) => {
-    const o = l * S * S * 4; if (s) { const t = s[kind]; if (t) { g.drawImage(t.image as HTMLCanvasElement, 0, 0, S, S); data.set(g.getImageData(0, 0, S, S).data, o); } return; }
-    for (let i = 0; i < S * S; i++) { const k = 0.7 + dirt.n[i] * 0.4 + dirt.m[i] * 0.2, c = kind === 'normalMap' ? [128, 128, 255] : l === L.dirt ? [168 * k, 138 * k, 104 * k] : [214 * k, 196 * k, 154 * k]; data[o + i * 4] = c[0]; data[o + i * 4 + 1] = c[1]; data[o + i * 4 + 2] = c[2]; data[o + i * 4 + 3] = 255; }
+function groundMaps() {
+  const size = 512, pixels = size*size;
+  const src = [T.asphaltTex(), T.pavingTex(), T.plazaTex(), T.grassTex(), T.forestTex(), T.concreteTex(),
+    null, null, T.rubberTex(), T.turfTex(), T.courtTex(), T.stoneTex(), T.tileTex()];
+  const color = new Uint8Array(pixels*4*src.length), normal = new Uint8Array(color.length);
+  const n = fractal(size,4,5,131), m = fractal(size,48,3,132,.8);
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const ctx = cv.getContext('2d',{ willReadFrequently:true })!;
+  const copy = (image: HTMLCanvasElement, dst: Uint8Array, offset: number) => {
+    if (image.width === size && image.height === size) {
+      dst.set(image.getContext('2d')!.getImageData(0,0,size,size).data,offset);
+    } else {
+      ctx.drawImage(image,0,0,size,size);
+      dst.set(ctx.getImageData(0,0,size,size).data,offset);
+    }
+  };
+  src.forEach((textures,l) => {
+    const offset = pixels*4*l;
+    if (textures) {
+      copy(textures.map.image as HTMLCanvasElement,color,offset);
+      copy(textures.normalMap!.image as HTMLCanvasElement,normal,offset);
+      return;
+    }
+    const [r,g,b] = l === L.dirt ? [168,138,104] : [214,196,154];
+    for (let i=0; i<pixels; i++) {
+      const k = .7 + n[i]*.4 + m[i]*.2, j = offset + i*4;
+      color[j] = r*k;
+      color[j+1] = g*k;
+      color[j+2] = b*k;
+      color[j+3] = normal[j+3] = normal[j+2] = 255;
+      normal[j] = normal[j+1] = 128;
+    }
   });
-  const t = new THREE.DataArrayTexture(data, S, S, srcs.length); t.format = THREE.RGBAFormat; t.colorSpace = kind === 'map' ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true; return t;
+  T.releaseBaked(src);
+  const make = (data: Uint8Array) => {
+    const t = new THREE.DataArrayTexture(data,size,size,src.length);
+    t.colorSpace = data === color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = true;
+    t.anisotropy = 8;
+    t.needsUpdate = true;
+    return { value:t };
+  };
+  return { tMap:make(color), tNor:make(normal) };
 }
-export function groundMaterial(): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 }), tMap = { value: arrayOf('map') }, tNor = { value: arrayOf('normalMap') }, ex: [number, number, number][] = [[L.concrete, 2, 0xd9d6cf], [L.stone, 3, 0xc9c4ba], [L.concrete, 6, 0xe2dfd8]];
+// 每个小格一个随机落点。只在镜头附近的积水里算一大一小两圈涟漪。
+const RIPPLES = /* glsl */ `
+vec2 ripples(vec2 point) {
+  vec2 q = point * 2.65, tile = floor(q);
+  float seed = h12(tile);
+  vec2 center = .36 + vec2(fract(seed*17.),fract(seed*73.))*.28;
+  vec2 r = fract(q) - center;
+  float d = length(r), age = fract(.96*uTime + 7.31*seed);
+  float t = (d - age*.38) * 46.;
+  float wave = exp(-t*t*.54) - .63 * exp(-pow(abs(t + 1.8), 2.)*.54);
+  return r * (wave * (1. - age) * .048 / max(.02,d));
+}`;
+
+export function groundMaterial(lamps: LampField): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 }), { tMap, tNor } = groundMaps(), ex: [number, number, number][] = [[L.concrete, 2, 0xd9d6cf], [L.stone, 3, 0xc9c4ba], [L.concrete, 6, 0xe2dfd8]];
   const tint = [...SURF, ...Array.from({ length: 9 }, () => SURF[0]), ...ex].map(([l, s, c]) => { const q = new THREE.Color(c); return [new THREE.Vector4(q.r, q.g, q.b, l), 1 / s] as const; });
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { tMap, tNor, uTint: { value: tint.map((t) => t[0]) }, uRep: { value: tint.map((t) => t[1]) }, uWet: env.uWet, uTime: env.uTime });
+    Object.assign(s.uniforms, { ...env, ...lamps.uniforms, tMap, tNor, uTint: { value: tint.map((t) => t[0]) }, uRep: { value: tint.map((t) => t[1]) } });
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float surf; attribute vec2 guv; flat varying int vS; varying vec2 vG; varying vec3 vW; varying vec3 vWN;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvS = int(surf + .5); vG = guv; vW = (modelMatrix * vec4(position, 1.)).xyz; vWN = normal;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nflat varying int vS; varying vec2 vG; varying vec3 vW; varying vec3 vWN; uniform highp sampler2DArray tMap, tNor; uniform vec4 uTint[33]; uniform float uRep[33]; uniform float uWet, uTime; ${NOISE} float gPud, gHard; vec3 gNor;`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nflat varying int vS; varying vec2 vG; varying vec3 vW; varying vec3 vWN; uniform highp sampler2DArray tMap, tNor; uniform vec4 uTint[33]; uniform float uRep[33]; uniform float uWet, uTime, uRain; ${NOISE} ${RIPPLES} ${LIGHT_GLSL} ${LAMP_GLSL} float gPud, gHard; vec3 gNor;`)
       .replace('#include <color_fragment>', `
         vec4 tn = uTint[vS]; float rep = uRep[vS]; vec3 uvw = vec3(vG * rep, tn.w); vec4 tx = texture(tMap, uvw); float macro = vn(vW.xz * .021) * .6 + vn(vW.xz * .11 + 9.) * .4, dist = length(vViewPosition);
         gNor = texture(tNor, uvw).xyz * 2. - 1.; int ly = int(tn.w + .5);
@@ -39,18 +94,51 @@ export function groundMaterial(): THREE.MeshStandardMaterial {
         else tx.rgb *= .84 + macro * .3;
         if (vS == 1 || vS == 10) { float st = vn(vW.xz * vec2(.7, .7)) * vn(vW.xz * .09); tx.rgb *= 1.06 - st * .32; }
         diffuseColor.rgb *= tx.rgb * tn.rgb;
-        gHard = (ly == 3 || ly == 4 || ly == 6 || ly == 7) ? .25 : 1.; gPud = uWet * gHard * smoothstep(.52, .72, vn(vW.xz * .33) * .65 + vn(vW.xz * 1.3) * .35) * step(.9, vWN.y); diffuseColor.rgb *= 1. - uWet * (.32 * gHard + .12);`)
+        gHard = (ly == 3 || ly == 4 || ly == 6 || ly == 7) ? .25 : 1.; gPud = 0.;
+        if (uWet > .01) {
+          gPud = uWet * gHard * smoothstep(.42, .72, vn(vW.xz * .33) * .65 + vn(vW.xz * 1.3) * .35) * step(.9, vWN.y);
+          diffuseColor.rgb *= 1. - uWet * (.32 * gHard + .12);
+        }`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (vS == 12) roughnessFactor = .08; roughnessFactor = mix(roughnessFactor, mix(.38, .04, gPud), uWet * gHard);')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        { float k = (1. - gPud * .95) * smoothstep(90., 12., dist) * .8; if (vWN.y > .5) { vec3 wn = normalize(vWN + vec3(gNor.x, 0., -gNor.y) * k); normal = normalize((viewMatrix * vec4(wn, 0.)).xyz); } }`);
+        if (vWN.y > .5) {
+          float k = (1. - gPud * .91) * (1. - smoothstep(12., 90., dist)) * .8;
+          vec3 wn = vWN + vec3(gNor.x, 0., -gNor.y) * k;
+          if (uRain > .05 && gPud > .1 && dist < 15.) {
+            wn.xz += ripples(vW.xz) * gPud * uRain * (1. - smoothstep(6.,15.,dist));
+          }
+          normal = normalize((viewMatrix * vec4(wn, 0.)).xyz);
+        }`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        totalEmissiveRadiance += roadLight(vW, diffuseColor.rgb);
+        if (vWN.y > .5) totalEmissiveRadiance += lampLight(vW);`)
+      // HDR 缓冲内不透明物体的 alpha 平时为 1。复用这个通道标记湿路，无需额外几何通道。
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+        if (gHard > .5 && vWN.y > .95) gl_FragColor.a = 1. - (.22*uWet + .58*gPud);`);
   };
   return m;
 }
-export const marksMaterial = () => { const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6 }); m.onBeforeCompile = (s) => { s.uniforms.uWet = env.uWet; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(position, 1.)).xyz;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vW; uniform float uWet; ${NOISE}`).replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= .62 + .38 * smoothstep(.25, .6, vn(vW.xz * 5.) * .6 + vn(vW.xz * .8) * .4);').replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, .25, uWet);'); }; return m; };
+export const marksMaterial = (lamps: LampField) => {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .75, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6 });
+  m.onBeforeCompile = s => {
+    Object.assign(s.uniforms, env, lamps.uniforms);
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(position, 1.)).xyz;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vW; uniform float uWet; ${NOISE} ${LIGHT_GLSL} ${LAMP_GLSL}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        diffuseColor.rgb *= .62 + .38 * smoothstep(.25, .6, vn(vW.xz * 5.) * .6 + vn(vW.xz * .8) * .4);`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, .25, uWet);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += roadLight(vW, diffuseColor.rgb) + lampLight(vW);')
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = 1. - .18*uWet;');
+  };
+  return m;
+};
 
 // ================================================================ 立面
 const FACADE = /* glsl */ `
-flat varying vec4 vF; varying vec2 vU; varying vec3 vWP; varying vec3 vWN; uniform float uTime, uNight, uShow, uWet; uniform vec3 uLit; ${NOISE}
+flat varying vec4 vF; varying vec2 vU; varying vec3 vWP; varying vec3 vWN; uniform float uTime, uNight, uShow, uWet; uniform vec3 uLit; ${NOISE} ${LIGHT_GLSL}
 vec3 fE; float fR, fM; vec3 fN;
 float band(float x, float a, float b, float w){ return smoothstep(a - w, a + w, x) * (1. - smoothstep(b - w, b + w, x)); }
 vec3 pal(float k, vec3 a, vec3 b, vec3 c, vec3 d){ return k < .25 ? a : k < .5 ? b : k < .75 ? c : d; }
@@ -116,7 +204,7 @@ export function facadeMaterial(): THREE.MeshStandardMaterial {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 fa; attribute vec2 guv; flat varying vec4 vF; varying vec2 vU; varying vec3 vWP; varying vec3 vWN;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvF = fa; vU = guv; vWP = (modelMatrix * vec4(position, 1.)).xyz; vWN = normal;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + FACADE).replace('#include <color_fragment>', '{ vec3 c = vec3(.7); facade(c); diffuseColor.rgb = c; }').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(fR, fR * .7, uWet);').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = fM;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nif (fM > .3) { normal = normalize(normal + (viewMatrix * vec4(fN, 0.)).xyz); vec3 Rw = reflect(normalize(vWP - cameraPosition), normalize(vWN)); float city = smoothstep(.0, .22, Rw.y + .1 * (vn(vec2(atan(Rw.x, Rw.z) * 14., 1.)) - .5) - .04); diffuseColor.rgb *= mix(.42, 1., city); }')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += fE;');
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += fE + roadLight(vWP, diffuseColor.rgb);');
   };
   return m;
 }
@@ -127,7 +215,7 @@ export const bitsMaterial = () => new THREE.MeshStandardMaterial({ vertexColors:
 export const railMaterial = () => new THREE.MeshStandardMaterial({ map: T.railTex(), alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.3 });
 
 /** 工作线程产出的数组 → BufferGeometry */
-export function toGeometry(m: { pos: Float32Array; nor: Int8Array; idx: Uint32Array; [k: string]: ArrayBufferView }, uvName = 'guv'): THREE.BufferGeometry {
+export function toGeometry(m: { pos: Float32Array; nor: Int8Array; idx: Uint16Array | Uint32Array; [k: string]: ArrayBufferView }, uvName = 'guv'): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); g.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(m.nor, 4), 3, 0, true)); g.setIndex(new THREE.BufferAttribute(m.idx, 1));
   if (m.uv) g.setAttribute(uvName, new THREE.BufferAttribute(m.uv as Float32Array, 2)); if (m.fa) g.setAttribute('fa', new THREE.BufferAttribute(m.fa as Float32Array, 4)); if (m.surf) g.setAttribute('surf', new THREE.BufferAttribute(m.surf as Uint8Array, 1)); if (m.col) g.setAttribute('color', new THREE.BufferAttribute(m.col as Uint8Array, 3, true)); return g;
 }

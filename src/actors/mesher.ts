@@ -75,17 +75,64 @@ export class Mesher {
   }
   /** 合并同位置顶点的法线，消除接缝 */
   private seams(g: THREE.BufferGeometry) {
-    const p = g.attributes.position, n = g.attributes.normal, map = new Map<string, number[]>();
-    for (let i = 0; i < p.count; i++) { const k = `${Math.round(p.getX(i) * 4000)},${Math.round(p.getY(i) * 4000)},${Math.round(p.getZ(i) * 4000)}`, a = map.get(k); if (a) a.push(i); else map.set(k, [i]); }
-    const v = new THREE.Vector3(), s = new THREE.Vector3(); for (const a of map.values()) { if (a.length < 2) continue; s.set(0, 0, 0); for (const i of a) s.add(v.fromBufferAttribute(n, i)); s.normalize(); for (const i of a) if (v.fromBufferAttribute(n, i).dot(s) > 0.3) n.setXYZ(i, s.x, s.y, s.z); }
-  }
-  private blend(g: THREE.BufferGeometry, A: [number, number], B: [number, number], r: number) {
-    const p = g.attributes.position, n = g.attributes.normal, out: number[] = [];
-    for (const [s, o] of [[A, B], [B, A]]) for (let i = s[0]; i < s[1]; i++) {
-      let x = 0, y = 0, z = 0, near = 0; for (let j = o[0]; j < o[1]; j++) { const dx = p.getX(i) - p.getX(j), dy = p.getY(i) - p.getY(j), dz = p.getZ(i) - p.getZ(j), d = dx * dx + dy * dy + dz * dz; if (d > r * r) continue; const k = 1 - Math.sqrt(d) / r; near = Math.max(near, k); x += n.getX(j) * k; y += n.getY(j) * k; z += n.getZ(j) * k; }
-      if (!near) continue; const l = Math.hypot(x, y, z) || 1, k = near * 0.5; if ((x * n.getX(i) + y * n.getY(i) + z * n.getZ(i)) / l < -0.2) continue; x = n.getX(i) * (1 - k) + (x / l) * k; y = n.getY(i) * (1 - k) + (y / l) * k; z = n.getZ(i) * (1 - k) + (z / l) * k; const q = Math.hypot(x, y, z) || 1; out.push(i, x / q, y / q, z / q);
+    const p = g.attributes.position, n = g.attributes.normal;
+    // 人体局部坐标在 ±8 米内，三个 16 位量化分量可以精确装进一个 JS 数值。
+    // 无接缝的顶点只记录索引，遇到第二个重合顶点才分配数组。
+    const first = new Map<number,number | number[]>();
+    for (let i=0; i<p.count; i++) {
+      const x = Math.round(p.getX(i)*4000), y = Math.round(p.getY(i)*4000), z = Math.round(p.getZ(i)*4000);
+      const key = x + 65536 * (y + 65536*z);
+      const a = first.get(key);
+      if (a === undefined) first.set(key,i);
+      else if (typeof a === 'number') first.set(key,[a,i]);
+      else a.push(i);
     }
-    for (let k = 0; k < out.length; k += 4) n.setXYZ(out[k], out[k + 1], out[k + 2], out[k + 3]);
+    const v = new THREE.Vector3(), sum = new THREE.Vector3();
+    for (const a of first.values()) {
+      if (typeof a === 'number') continue;
+      sum.set(0,0,0);
+      for (const i of a) sum.add(v.fromBufferAttribute(n,i));
+      sum.normalize();
+      for (const i of a) if (v.fromBufferAttribute(n,i).dot(sum) > .3) n.setXYZ(i,sum.x,sum.y,sum.z);
+    }
+  }
+
+  private blend(g: THREE.BufferGeometry, A: [number, number], B: [number, number], r: number) {
+    const p = g.attributes.position, n = g.attributes.normal, v = new THREE.Vector3();
+    // 只比较袖口和裤腰附近可能相接的顶点。保留原来的求和顺序与两侧同步写回。
+    const seam = ([lo,hi]: [number,number], [start,end]: [number,number]) => {
+      const box = new THREE.Box3(), indices: number[] = [];
+      for (let i=start; i<end; i++) box.expandByPoint(v.fromBufferAttribute(p,i));
+      box.expandByScalar(r);
+      for (let i=lo; i<hi; i++) if (box.containsPoint(v.fromBufferAttribute(p,i))) indices.push(i);
+      return indices;
+    };
+    const a = seam(A,B), b = seam(B,A);
+    if (!a.length || !b.length) return;
+    const out: number[] = [];
+    for (const [source,target] of [[a,b],[b,a]]) for (const i of source) {
+      let x = 0, y = 0, z = 0, near = 0;
+      const px = p.getX(i), py = p.getY(i), pz = p.getZ(i);
+      for (const j of target) {
+        const dx = px-p.getX(j), dy = py-p.getY(j), dz = pz-p.getZ(j);
+        const d = dx*dx + dy*dy + dz*dz;
+        if (d > r*r) continue;
+        const k = 1 - Math.sqrt(d)/r;
+        near = Math.max(near,k);
+        x += n.getX(j)*k;
+        y += n.getY(j)*k;
+        z += n.getZ(j)*k;
+      }
+      if (!near) continue;
+      const l = Math.hypot(x,y,z) || 1, k = near*.5;
+      if ((x*n.getX(i) + y*n.getY(i) + z*n.getZ(i))/l < -.2) continue;
+      x = n.getX(i)*(1-k) + (x/l)*k;
+      y = n.getY(i)*(1-k) + (y/l)*k;
+      z = n.getZ(i)*(1-k) + (z/l)*k;
+      const q = Math.hypot(x,y,z) || 1;
+      out.push(i,x/q,y/q,z/q);
+    }
+    for (let k=0; k<out.length; k+=4) n.setXYZ(out[k],out[k+1],out[k+2],out[k+3]);
   }
 }
 

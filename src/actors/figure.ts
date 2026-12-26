@@ -42,14 +42,59 @@ function relief(x: number, y: number) {
 /** 脸的正面：给定 x、y 求 z */
 const faceZ = (x: number, y: number) => { const s = skull(y); return s.zc + s.f * Math.max(0, 1 - Math.min(1, Math.abs(x) / s.hw) ** N) ** (1 / N) + relief(x, y); };
 const HC = { y: 0.135, z: -0.008 };
-/** 从颅心出发、与头顶夹角 th、方位 a（0 为正前）的头皮点，向外抬 off */
-function scalp(th: number, a: number, off: number): V3 {
-  const dx = Math.sin(th) * Math.sin(a), dy = Math.cos(th), dz = Math.sin(th) * Math.cos(a); let lo = 0, hi = 0.2;
-  for (let i = 0; i < 14; i++) { const r = (lo + hi) / 2, y = HC.y + dy * r; let inside = y > -0.005 && y < 0.2515; if (inside) { const s = skull(y), z = HC.z + dz * r - s.zc; inside = (Math.abs(dx * r) / s.hw) ** N + (Math.abs(z) / (z > 0 ? s.f : s.k)) ** N < 1; } if (inside) lo = r; else hi = r; }
-  const r = lo + off; return [dx * r, CHIN + HC.y + dy * r, HC.z + dz * r];
+/** 所有外观共用头骨。按固定发型、发际线和网格采样点缓存半径与夹角，颜色和身高不参与。 */
+const profiles = new Map<number, { radii: Map<number,number>; angles: Map<number,number> }>();
+function profileAt(a: number) {
+  let p = profiles.get(a);
+  if (!p) {
+    p = { radii:new Map(), angles:new Map() };
+    profiles.set(a,p);
+  }
+  return p;
 }
-/** 方位 a 上高度为 y（下巴起算）处的夹角 */
-const angleAt = (a: number, y: number) => { let lo = 0, hi = 2.6; for (let i = 0; i < 14; i++) { const m = (lo + hi) / 2; if (scalp(m, a, 0)[1] - CHIN > y) lo = m; else hi = m; } return lo; };
+
+function skullRadius(dx: number, dy: number, dz: number) {
+  let lo = 0, hi = .2;
+  for (let i=0; i<14; i++) {
+    const r = (lo+hi)*.5, y = HC.y + dy*r;
+    let inside = y > -.005 && y < .2515;
+    if (inside) {
+      const s = skull(y), z = HC.z + dz*r - s.zc;
+      inside = (Math.abs(dx*r)/s.hw)**N + (Math.abs(z)/(z>0 ? s.f : s.k))**N < 1;
+    }
+    if (inside) lo = r;
+    else hi = r;
+  }
+  return lo;
+}
+
+/** 从颅心出发、与头顶夹角 th、方位 a（0 为正前）的头皮点，向外抬 off。 */
+function scalp(th: number, a: number, off: number): V3 {
+  const dx = Math.sin(th)*Math.sin(a), dy = Math.cos(th), dz = Math.sin(th)*Math.cos(a);
+  const cache = profileAt(a).radii;
+  let radius = cache.get(th);
+  if (radius === undefined) {
+    radius = skullRadius(dx,dy,dz);
+    cache.set(th,radius);
+  }
+  const r = radius+off;
+  return [dx*r, CHIN+HC.y+dy*r, HC.z+dz*r];
+}
+
+function angleAt(a: number, y: number) {
+  const cache = profileAt(a).angles, stored = cache.get(y);
+  if (stored !== undefined) return stored;
+  const sa = Math.sin(a), ca = Math.cos(a);
+  let lo = 0, hi = 2.6;
+  for (let i=0; i<14; i++) {
+    const m = (lo+hi)*.5, dx = Math.sin(m)*sa, dy = Math.cos(m), dz = Math.sin(m)*ca;
+    const radius = skullRadius(dx,dy,dz);
+    if (CHIN+HC.y+dy*radius-CHIN > y) lo = m;
+    else hi = m;
+  }
+  cache.set(y,lo);
+  return lo;
+}
 const outward = (p: V3): V3 => { const v = new THREE.Vector3(p[0], p[1] - CHIN - HC.y, p[2] - HC.z).normalize(); return [v.x, v.y, v.z]; };
 
 function buildHead(b: Mesher, L: Look, fem: boolean) {

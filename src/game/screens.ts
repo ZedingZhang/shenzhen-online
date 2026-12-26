@@ -4,7 +4,8 @@ import type { Game } from './game';
 import { HOMES, PAY, PERF, PLACES, QUESTS, RANK, SIGHTS } from './data';
 import { hhmm, points } from './state';
 import { el, esc } from '../ui/ui';
-import type { Quality } from '../engine/renderer';
+import { QUALITY, type Quality } from '../engine/renderer';
+import { readPreferences, type Preferences } from '../engine/quality';
 import { clamp } from '../util/math';
 
 export const CREDIT = '地图数据 © OpenStreetMap 贡献者（ODbL）· 地形 Terrain Tiles / SRTM';
@@ -16,12 +17,12 @@ export class Screens {
     const g = this.g, s = g.s, ui = g.ui, again = (id: string) => { this.close?.(); this.phone(id); };
     const order = (sec: HTMLElement) => {
       sec.append(el('h3', '', '骑手接单')); const a = g.jobs.active; if (a) { sec.append(el('p', '', `进行中：${esc(a.o.from)} → ${esc(a.o.to)}，¥${a.o.fee}`), btn('取消订单', () => { g.jobs.cancel(); this.close?.(); })); return; }
-      if (!s.scooter) { sec.append(el('p', '', '还没有电动车。租一辆当天有效，送到你旁边的路边；买下来就一直是你的。也可以扫共享单车跑近单。')); const f = el('div', 'seg'); f.style.cssText = 'border:0;gap:10px;margin-bottom:16px'; f.append(btn('租一天 ¥35', () => { if (g.jobs.rent('scooter')) this.close?.(); }, true), btn('买一辆 ¥2800', () => { if (g.jobs.rent('scooter', true)) this.close?.(); })); sec.append(f); } else sec.append(btn('把电动车叫到身边 ¥6', () => { if (g.pay(6, '挪车费')) { g.jobs.deliver('scooter'); this.close?.(); } }));
+      if (!s.scooter) { sec.append(el('p', '', '还没有电动车。租一辆当天有效，送到你旁边的路边；买下来就一直是你的。也可以扫共享单车跑近单。')); const f = el('div', 'seg'); f.style.cssText = 'border:0;gap:10px;margin-bottom:16px'; f.append(btn('租一天 ¥35', () => { if (g.jobs.rent('scooter')) this.close?.(); }, true), btn('买一辆 ¥2800', () => { if (g.jobs.rent('scooter', true)) this.close?.(); })); sec.append(f); } else sec.append(btn('把电动车叫到身边 ¥6', () => { if (g.jobs.deliver('scooter',6)) this.close?.(); }));
       const L = g.jobs.list('food'), m = el('div', 'menu'); m.style.marginTop = '14px'; for (const o of L) { const b = el('button', '', `<span>${esc(o.from)} → ${esc(o.to)}</span><small>送餐 ${o.km.toFixed(1)} 公里 · 限时 ${Math.floor(o.limit / 60)} 分 ${o.limit % 60} 秒</small><em>¥${o.fee}</em>`); b.onclick = () => { this.close?.(); g.jobs.accept('food', o); }; m.append(b); } sec.append(m); if (!L.length) sec.append(el('p', '', '附近没有能接的单，往商圈走走再看。')); sec.append(el('p', '', `<small>累计 ${s.rider.n} 单，准时 ${s.rider.good} 单。饭点和雨天单价更高。</small>`));
     };
     const drive = (sec: HTMLElement) => {
       sec.append(el('h3', '', '网约车')); const a = g.jobs.active; if (a) { sec.append(el('p', '', `进行中：${esc(a.o.from)} → ${esc(a.o.to)}，¥${a.o.fee}`), btn('取消订单', () => { g.jobs.cancel(); this.close?.(); })); return; } if (!s.car) { sec.append(el('p', '', '租一辆新能源车，¥180 一天，停在离你最近的路边。可以接单，也可以自己开着逛。'), btn('租一天 ¥180', () => { if (g.jobs.rent('car')) this.close?.(); }, true)); return; }
-      if (!g.player.driving) { sec.append(el('p', '', '先上车再接单。'), btn('导航到我的车', () => { if (g.car) g.setDest({ x: g.car.pos.x, z: g.car.pos.z, name: '你租的车' }); this.close?.(); }, true), document.createTextNode(' '), btn('把车叫到身边 ¥20', () => { if (g.pay(20, '代驾挪车')) { g.jobs.deliver('car'); this.close?.(); } })); return; }
+      if (!g.player.driving) { sec.append(el('p', '', '先上车再接单。'), btn('导航到我的车', () => { if (g.car) g.setDest({ x: g.car.pos.x, z: g.car.pos.z, name: '你租的车' }); this.close?.(); }, true), document.createTextNode(' '), btn('把车叫到身边 ¥20', () => { if (g.jobs.deliver('car',20)) this.close?.(); })); return; }
       const L = g.jobs.list('ride'), m = el('div', 'menu'); for (const o of L) { const b = el('button', '', `<span>${esc(o.from)} → ${esc(o.to)}</span><small>行程 ${o.km.toFixed(1)} 公里</small><em>¥${o.fee}</em>`); b.onclick = () => { this.close?.(); g.jobs.accept('ride', o); }; m.append(b); } sec.append(m); if (!L.length) sec.append(el('p', '', '附近暂时没有乘客，开远一点试试。')); sec.append(el('p', '', `<small>累计 ${s.driver.n} 单，评分 ${s.driver.rate.toFixed(2)}。急刹和碰擦会掉分。</small>`));
     };
     const homes = (sec: HTMLElement) => { sec.append(el('h3', '', '租房')); const c = el('div', 'menu'); for (const h of HOMES) { const cur = s.home === h.id, old = HOMES.find((q) => q.id === s.home), need = h.deposit - (old?.deposit ?? 0), b = el('button', '', `<span>${esc(h.name)}${cur ? '（现住）' : ''}</span><small>${esc(h.text)}<br>¥${h.day} / 天，押金 ¥${h.deposit}</small><em>${cur ? '导航' : '看房'}</em>`); b.onclick = async () => { const d = g.homeDoor.get(h.id)!; this.close?.(); if (cur) { g.setDest({ x: d.x, z: d.z, name: h.name }); return; } if (!s.home) { ui.toast('先去南头古城找陈姨安顿下来'); return; } const at = Math.hypot(d.x - g.player.pos.x, d.z - g.player.pos.z); if (at > 60) { g.setDest({ x: d.x, z: d.z, name: h.name }); ui.toast('已导航过去，到楼下再打开租房就能签'); return; } if (!(await ui.confirm('签租约', `${h.name}，每天 ¥${h.day}，押金 ¥${h.deposit}。原来的押金会退还，${need > 0 ? `今天需要补 ¥${need}` : `今天退回 ¥${-need}`}。`, '签'))) return; if (need > 0 && !g.pay(need, '押金差额')) return; if (need < 0) g.money(-need, '退押金'); s.home = h.id; g.audio.quest(); ui.banner('新家', h.name); g.save(); g.check(); }; c.append(b); } sec.append(c); };
@@ -59,8 +60,29 @@ export class Screens {
   help() { const b = el('div', 'body', `<dl class="kv">${[['WASD', '走动；开车时 W 油门、S 刹车倒车、A D 转向'], ['鼠标', '转镜头，滚轮拉近拉远'], ['Shift', '跑步、骑车加速、开车踩到底'], ['空格', '跳；骑车和开车时刹车'], ['E', '对话、进店、取餐、上下客'], ['F', '上车、下车、扫单车'], ['Tab', '手机：接单、网约车、任务、租房、图鉴、状态'], ['M', '地图，可搜索和设目的地'], ['P', '拍照打卡'], ['H', '喇叭、车铃'], ['Esc', '暂停']].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join('')}</dl>`); this.g.ui.window('操作说明', '', b, { small: true, onClose: () => this.g.resumed() }); }
   settings(done: () => void = () => this.g.resumed()) { const b = el('div', 'body'); this.settingsBody(b); this.g.ui.window('设置', '', b, { small: true, onClose: done }); }
   private settingsBody(b: HTMLElement) {
-    const g = this.g, row = (n: string, e: HTMLElement) => { const r = el('div', 'setrow', `<span>${n}</span>`); r.append(e); b.append(r); }, range = (v: number, max: number, f: (v: number) => void) => { const i = el('input'); i.type = 'range'; i.min = '0'; i.max = String(max); i.step = '0.05'; i.value = String(v); i.oninput = () => { f(Number(i.value)); this.keep(); }; return i; }, seg = el('div', 'seg'); for (const [q, t] of [['low', '流畅'], ['medium', '均衡'], ['high', '精细']] as [Quality, string][]) { const k = el('button', g.engine.quality === q ? 'on' : '', t); k.onclick = () => { g.setQuality(q); seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === k)); this.keep(); }; seg.append(k); } row('画质', seg); row('音量', range(g.audio.vol, 1, (v) => g.audio.setVolume(v, g.audio.music))); row('音乐', range(g.audio.music, 1, (v) => g.audio.setVolume(g.audio.vol, v))); row('鼠标灵敏度', range(g.input.sensitivity, 2.5, (v) => { g.input.sensitivity = Math.max(0.1, v); }));
+    const g = this.g, row = (n: string, e: HTMLElement) => { const r = el('div', 'setrow', `<span>${n}</span>`); r.append(e); b.append(r); }, range = (v: number, max: number, f: (v: number) => void) => { const i = el('input'); i.type = 'range'; i.min = '0'; i.max = String(max); i.step = '0.05'; i.value = String(v); i.oninput = () => { f(Number(i.value)); this.keep(); }; return i; }, seg = el('div', 'seg'); const choices: [Quality | 'auto', string][] = [['auto','自动'], ['low','流畅'], ['medium','均衡'], ['high','精细']];
+    const label = () => g.autoQuality ? '画质 · ' + QUALITY[g.engine.quality].label : '画质';
+    for (const [q, text] of choices) {
+      const active = g.autoQuality ? q === 'auto' : g.engine.quality === q;
+      const k = el('button', active ? 'on' : '', text);
+      k.setAttribute('aria-pressed', String(active));
+      k.onclick = () => {
+        g.autoQuality = q === 'auto';
+        g.setQuality(q === 'auto' ? g.engine.quality : q);
+        seg.querySelectorAll('button').forEach(x => {
+          x.classList.toggle('on',x === k);
+          x.setAttribute('aria-pressed',String(x === k));
+        });
+        seg.previousElementSibling!.textContent = label();
+        this.keep();
+      };
+      seg.append(k);
+    }
+    row(label(), seg);
+    row('音量', range(g.audio.vol, 1, (v) => g.audio.setVolume(v, g.audio.music))); row('音乐', range(g.audio.music, 1, (v) => g.audio.setVolume(g.audio.vol, v))); row('鼠标灵敏度', range(g.input.sensitivity, 2.5, (v) => { g.input.sensitivity = Math.max(0.1, v); }));
   }
-  private keep() { const g = this.g; try { localStorage.setItem('laishen-set', JSON.stringify({ q: g.engine.quality, v: g.audio.vol, m: g.audio.music, s: g.input.sensitivity })); } catch { /* 存不了就用默认值 */ } }
-  static prefs(): { q?: Quality; v?: number; m?: number; s?: number } { try { return JSON.parse(localStorage.getItem('laishen-set') ?? '{}'); } catch { return {}; } }
+  private keep() { const g = this.g; try { localStorage.setItem('laishen-set', JSON.stringify({ q: g.autoQuality ? undefined : g.engine.quality, v: g.audio.vol, m: g.audio.music, s: g.input.sensitivity })); } catch { /* 存不了就用默认值 */ } }
+  static prefs(): Preferences {
+    try { return readPreferences(localStorage.getItem('laishen-set')); } catch { return {}; }
+  }
 }

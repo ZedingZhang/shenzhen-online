@@ -1,16 +1,20 @@
 // 街道小件：路灯、庭院灯、长椅、垃圾桶、红绿灯、公交站、空调外机、停放车辆、店招、地铁口。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { FONT, glowTex } from '../engine/textures';
+import { FONT } from '../engine/textures';
+import { busPanels, MetroEntrances } from './transit';
+import { LampField } from './lampField';
 import { env } from './materials';
 import { SIGN_N, type PropKind, type TileOut } from './tilegen';
-import { CAR_TYPES, PAINTS, carGeometry, paintMaterial, trimMaterial } from './vehicles';
-import { bikeLodGeometry } from '../actors/bike';
+import { ParkedCars } from './vehicles';
+import { BIKE_COLORS, bikeGeometry, bikeLodGeometry, bikeMaterial } from '../actors/bike';
+import { ContactShadows } from './contact';
+import { InstanceBatch } from './instanceBatch';
 import { hash2 } from '../util/math';
 
-type G = THREE.BufferGeometry;
+import { tag, type G } from './geometry';
+
 /** glow：0 普通，1 路灯，2 红，3 黄，4 绿，5 灯箱 */
-const tag = (g: G, col: number, glow = 0): G => { const n = g.attributes.position.count, c = new THREE.Color(col), a = new Float32Array(n * 3), w = new Float32Array(n).fill(glow); for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); g.setAttribute('glow', new THREE.BufferAttribute(w, 1)); g.deleteAttribute('uv'); return g.index ? g.toNonIndexed() : g; };
 const box = (w: number, h: number, d: number, x: number, y: number, z: number, col: number, glow = 0) => tag(new THREE.BoxGeometry(w, h, d).translate(x, y, z), col, glow);
 const cyl = (r0: number, r1: number, h: number, x: number, y: number, z: number, col: number, glow = 0, seg = 8) => tag(new THREE.CylinderGeometry(r1, r0, h, seg).translate(x, y + h / 2, z), col, glow);
 const STEEL = 0x8d9296, DARK = 0x33373b;
@@ -22,7 +26,19 @@ const GEO: Record<PropKind, () => G[]> = {
   light: () => [cyl(0.12, 0.09, 6.2, 0, 0, 0, STEEL), tag(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 8).rotateZ(Math.PI / 2).translate(2.2, 6.05, 0), STEEL), ...[1.6, 4.2].flatMap((x) => [box(0.36, 1.02, 0.18, x, 5.9, 0.12, 0x1a1c1e), ...[0, 1, 2].map((i) => tag(new THREE.CircleGeometry(0.125, 14).translate(x, 6.22 - i * 0.32, 0.22), 0x222222, 2 + i))]), box(0.3, 0.66, 0.16, 0, 2.7, 0.14, 0x1a1c1e), tag(new THREE.CircleGeometry(0.11, 12).translate(0, 2.86, 0.23), 0x222222, 2), tag(new THREE.CircleGeometry(0.11, 12).translate(0, 2.56, 0.23), 0x222222, 4)],
   ac: () => [box(0.82, 0.56, 0.32, 0, 0, 0, 0xdcdcd6), tag(new THREE.CircleGeometry(0.21, 12).translate(-0.12, 0, 0.165), 0x4c5052)],
   planter: () => [box(1.4, 0.5, 0.5, 0, 0.25, 0, 0xb8b2a6)],
-  stop: () => [box(5.6, 0.1, 1.7, 0, 2.6, 0.1, 0xe8ebec), box(0.1, 2.6, 0.1, -2.6, 1.3, -0.5, STEEL), box(0.1, 2.6, 0.1, 2.6, 1.3, -0.5, STEEL), box(3.3, 1.7, 0.12, -0.8, 1.35, -0.5, 0xdfe9f2, 5), box(3.4, 1.8, 0.08, -0.8, 1.35, -0.55, DARK), box(3.6, 0.05, 0.36, -0.6, 0.48, 0.05, 0x9a9ea2), box(0.9, 1.9, 0.12, 1.9, 1.4, -0.5, 0x2c6fb0, 5), box(5.6, 0.34, 0.06, 0, 2.44, 0.94, 0x1f8a55, 5)],
+  stop: () => [
+    box(5.6,.1,1.78,0,2.6,.1,0xe0e4df),
+    ...[-2.6,2.6].map(x=>box(.12,2.6,.12,x,1.3,-.5,STEEL)),
+    box(5.26,.09,.12,0,2.39,-.5,STEEL),
+    ...[-2.35,.82,1.9].map(x=>box(.076,.34,.078,x,2.385,-.5,DARK)),
+    box(.1,.46,.1,1.9,.23,-.5,STEEL),
+    box(3.42,1.79,.156,-.8,1.35,-.514,0x223133),
+    box(3.6,.068,.36,-.6,.48,.05,0xb6936d),
+    ...[-2,-.65,.72].map(x=>box(.08,.48,.25,x,.24,.05,DARK)),
+    box(.96,1.91,.126,1.9,1.4,-.5,0x214444),
+    box(5.6,.34,.08,0,2.44,.93,0x11694f),
+    box(4.84,.036,.08,0,2.543,.51,0xffeacd,5),
+  ],
 };
 const lampTall = () => [cyl(0.13, 0.07, 9.2, 0, 0, 0, STEEL), tag(new THREE.CylinderGeometry(0.04, 0.055, 2.4, 6).rotateX(Math.PI / 2 - 0.12).translate(0, 9.25, 1.1), STEEL), box(0.3, 0.1, 0.85, 0, 9.4, 2.3, 0xc8ccd0), box(0.24, 0.03, 0.7, 0, 9.34, 2.3, 0xfff2d8, 1), cyl(0.2, 0.17, 0.5, 0, 0, 0, DARK)], lampLow = () => [cyl(0.07, 0.05, 3.3, 0, 0, 0, DARK), cyl(0.16, 0.2, 0.4, 0, 3.3, 0, 0xfff0d2, 1), cyl(0.26, 0.05, 0.12, 0, 3.7, 0, DARK)];
 
@@ -52,29 +68,119 @@ export function signMaterial() { const m = new THREE.MeshStandardMaterial({ map:
 /** 文字牌（地标、站名用） */
 export function textPlane(text: string, w: number, h: number, bg: string, fg: string, px = 64): THREE.Mesh { const c = document.createElement('canvas'); c.width = Math.round((w / h) * px * 2); c.height = px * 2; const g = c.getContext('2d')!; g.fillStyle = bg; g.fillRect(0, 0, c.width, c.height); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; let fs = px * 1.3; g.font = `800 ${fs}px ${FONT}`; const m = g.measureText(text).width; if (m > c.width * 0.92) fs *= (c.width * 0.92) / m; g.font = `800 ${fs}px ${FONT}`; g.fillText(text, c.width / 2, c.height / 2 + px * 0.06); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; const mat = new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0.12, roughness: 0.6 }); mat.onBeforeCompile = (q) => { q.uniforms.uNight = env.uNight; q.fragmentShader = q.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uNight;').replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= 1. + uNight * 6.;'); }; return new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); }
 
+type StreetTile = { props: TileOut['props']; ox: number; oz: number };
+const STREET = ['bench', 'bin', 'ac', 'planter', 'stop', 'light'] as const;
+const RANGE = { bench: 145, bin: 120, ac: 180, planter: 145, stop: 355, light: 380 };
+type StreetKind = typeof STREET[number];
+const lampFar = () => [
+  box(.14, 9.2, .14, 0, 4.6, 0, STEEL),
+  box(.1, .1, 2.3, 0, 9.2, 1.1, STEEL),
+  box(.3, .15, .85, 0, 9.2, 2.3, 0xfff2d8, 1),
+];
+
 export class Props {
-  private geo = new Map<string, G>(); private mat = propMaterial(); private sign = signMaterial(); private pool: THREE.MeshBasicMaterial; private poolGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2); private bikeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.35 });
-  /** 各瓦片里高杆路灯的世界坐标，供近处点光源挑选 */ readonly lampAt = new Map<number, Float32Array>();
-  constructor() { this.pool = new THREE.MeshBasicMaterial({ map: glowTex(), color: 0xffc98a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -10, fog: true }); }
-  private g(k: string, f: () => G[]) { let g = this.geo.get(k); if (!g) this.geo.set(k, (g = mergeGeometries(f())!)); return g; }
-  update(night: number, clock: number) { this.pool.opacity = night * 0.3; const S = (a: number) => ({ r: 0, y: 1, g: 2 })[signal(a, clock)]; uSig.value.set(S(0), S(1)); }
+  readonly parked = new ParkedCars();
+  readonly group = new THREE.Group();
+  private mat = propMaterial();
+  readonly entrances = new MetroEntrances(this.mat);
+  private sign = signMaterial();
+  readonly lamps = new LampField();
+  private tiles = new Map<number, StreetTile>();
+  private last = new THREE.Vector3(Infinity, 0, 0);
+  private contacts = new ContactShadows(96);
+  private checkedOut = new Set<string>();
+  private batch = (parts: G[], shadow = true) => new InstanceBatch(this.group, mergeGeometries(parts)!, this.mat, shadow);
+  private street = Object.fromEntries(STREET.map(k => [k, this.batch(GEO[k]())])) as Record<StreetKind, InstanceBatch>;
+  private posters = (() => {
+    const { geometry, material } = busPanels();
+    return new InstanceBatch(this.group, geometry, material, false);
+  })();
+  private tall = this.batch(lampTall());
+  private low = this.batch(lampLow());
+  private far = this.batch(lampFar(), false);
+  private bikeMat = bikeMaterial();
+  private bike = new InstanceBatch(this.group, bikeGeometry(), this.bikeMat);
+  private bikeFar = new InstanceBatch(this.group, bikeLodGeometry(), this.bikeMat, false);
+  private batches = [...Object.values(this.street), this.posters, this.tall, this.low, this.far, this.bike, this.bikeFar];
+
+  /** 各瓦片里高杆路灯的世界坐标，供近处点光源挑选 */
+  readonly lampAt = new Map<number, Float32Array>();
+  lampVersion = 0;
+  constructor() { this.group.add(this.parked.group, this.contacts.mesh); }
+
+  update(night: number, clock: number, cam: THREE.Vector3) {
+    this.parked.update(cam);
+    if (night >= .01) this.lamps.update(cam, this.lampVersion, this.tiles.values());
+    const phase = (a: number) => ({ r: 0, y: 1, g: 2 })[signal(a, clock)];
+    uSig.value.set(phase(0), phase(1));
+    if (this.last.distanceToSquared(cam) < 3 ** 2) return;
+    this.last.copy(cam);
+    this.contacts.begin(cam);
+    for (const b of this.batches) b.begin();
+    // 原始 384 米地块内的一盏灯可见时，不必同时提交整个地块的单车和空调外机。
+    for (const [t, { props, ox, oz }] of this.tiles) {
+      const cx = cam.x - ox, cz = cam.z - oz;
+      for (const k of STREET) {
+        const d = props[k], batch = this.street[k], range = RANGE[k] ** 2;
+        for (let i = 0; i < d.length; i += 5) {
+          if ((d[i] - cx) ** 2 + (d[i+2] - cz) ** 2 > range) continue;
+          if (k === 'stop') this.posters.add(d[i]+ox, d[i+1], d[i+2]+oz, d[i+3]);
+          batch.add(d[i]+ox, d[i+1], d[i+2]+oz, d[i+3], k === 'light' ? (d[i+4] ? 0x808080 : 0xffffff) : undefined);
+        }
+      }
+      const l = props.lamp;
+      for (let i = 0; i < l.length; i += 5) {
+        const dist = (l[i] - cx) ** 2 + (l[i+2] - cz) ** 2;
+        const tall = l[i+4] === 0;
+        if (dist > (tall ? 550 ** 2 : 215 ** 2)) continue;
+        const x = l[i]+ox, y = l[i+1], z = l[i+2]+oz, yaw = l[i+3];
+        (tall ? dist < 132 ** 2 ? this.tall : this.far : this.low).add(x, y, z, yaw);
+      }
+      const a = props.bikes;
+      for (let i = 0; i < a.length; i += 5) {
+        const dist = (a[i] - cx) ** 2 + (a[i+2] - cz) ** 2;
+        if (dist > 137 ** 2 || this.checkedOut.has(t + '/' + i)) continue;
+        const x = a[i]+ox, y = a[i+1], z = a[i+2]+oz, yaw = a[i+3];
+        (dist < 27 ** 2 ? this.bike : this.bikeFar).add(x, y, z, yaw, BIKE_COLORS[a[i+4]]);
+        this.contacts.add(x,y,z,yaw,0,0,.36,1.05,.4,false);
+      }
+    }
+    for (const b of this.batches) b.end();
+    this.contacts.end();
+  }
+  /** 单车移出原车桩后，重新装入该地块也不会多出一辆。 */
+  borrowBike(id: string) {
+    this.checkedOut.add(id);
+    this.last.x = Infinity;
+    return () => { this.checkedOut.delete(id); this.last.x = Infinity; };
+  }
+  bikeNear(x: number, z: number, r: number) {
+    let hit: { x: number; z: number; yaw: number; kind: number; id: string } | null = null;
+    for (const [t, { props, ox, oz }] of this.tiles) {
+      const a = props.bikes;
+      for (let i = 0; i < a.length; i += 5) {
+        const dx = a[i] + ox - x, dz = a[i+2] + oz - z;
+        if (dx*dx + dz*dz >= r*r) continue;
+        const id = t + '/' + i;
+        if (this.checkedOut.has(id)) continue;
+        r = Math.hypot(dx,dz);
+        hit = { x: a[i]+ox, z: a[i+2]+oz, yaw: a[i+3], kind: a[i+4], id };
+      }
+    }
+    return hit;
+  }
   build(o: TileOut, parent: THREE.Object3D, ox: number, oz: number) {
-    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1), c = new THREE.Color();
-    const inst = (g: G, m: THREE.Material, d: number[][], shadow = true, colors?: number[]) => { if (!d.length) return; const im = new THREE.InstancedMesh(g, m, d.length); d.forEach((p, i) => { im.setMatrixAt(i, M.compose(new THREE.Vector3(p[0], p[1], p[2]), q.setFromAxisAngle(up, p[3]), p[4] ? new THREE.Vector3(p[4], 1, p[4]) : one)); if (colors) im.setColorAt(i, c.set(colors[i])); }); im.castShadow = shadow; im.receiveShadow = shadow; im.computeBoundingSphere(); parent.add(im); }, rows = (k: PropKind) => { const a = o.props[k], r: number[][] = []; for (let i = 0; i < a.length; i += 5) r.push([a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4]]); return r; };
-    const lamps = rows('lamp'), tall = lamps.filter((l) => l[4] === 0).map((l) => [l[0], l[1], l[2], l[3] + Math.PI]), low = lamps.filter((l) => l[4] === 1); const strip = (r: number[][]) => r.map((l) => l.slice(0, 4));
-    inst(this.g('lampTall', lampTall), this.mat, tall); inst(this.g('lampLow', lampLow), this.mat, strip(low)); const lp = tall.flatMap((l) => [l[0] + Math.sin(l[3]) * 2.3, l[1], l[2] + Math.cos(l[3]) * 2.3]); this.lampAt.set(o.t, Float32Array.from(lp, (v, i) => v + (i % 3 === 0 ? ox : i % 3 === 2 ? oz : 0)));
-    const pools: number[][] = []; for (let i = 0; i < lp.length; i += 3) pools.push([lp[i], lp[i + 1] - 0.08, lp[i + 2], 0, 19]); for (const l of low) pools.push([l[0], l[1] + 0.03, l[2], 0, 8]); inst(this.poolGeo, this.pool, pools, false);
-    for (const k of ['bench', 'bin', 'ac', 'planter', 'stop'] as PropKind[]) inst(this.g(k, GEO[k]), this.mat, strip(rows(k))); const lt = rows('light'); inst(this.g('light', GEO.light), this.mat, strip(lt), true, lt.map((l) => (l[4] ? 0x808080 : 0xffffff)));
-    const bk = rows('bikes'); inst(this.g('bike', () => [bikeLodGeometry()]), this.bikeMat, strip(bk), true, bk.map((b) => [0x2fc3b0, 0xf5c518, 0x2f7fd6][b[4]]));
-    const pk = rows('parked'), kinds = CAR_TYPES.slice(0, 5).filter((k) => k !== 'bus' && k !== 'taxi'); for (const [i, k] of kinds.entries()) { const r = pk.filter((p) => (p[4] < 560 ? 0 : p[4] < 920 ? 1 : 2) === i); if (!r.length) continue; const [a, b] = carGeometry(k); inst(a, paintMaterial(), strip(r), true, r.map((p) => PAINTS[Math.floor(p[4] * 7.3) % PAINTS.length])); inst(b, trimMaterial(), strip(r), true, r.map(() => 0x606060)); }
+    this.tiles.set(o.t, { props: o.props, ox, oz });
+    this.last.x = Infinity;
+    const lp: number[] = [], l = o.props.lamp;
+    for (let i = 0; i < l.length; i += 5) if (l[i+4] === 0) {
+      // 瓦片的朝向已经指向路面，灯头、光斑和点光源沿同一局部 +Z 轴。
+      lp.push(l[i]+ox + Math.sin(l[i+3])*2.3, l[i+1] + 9.12, l[i+2]+oz + Math.cos(l[i+3])*2.3);
+    }
+    this.lampAt.set(o.t, new Float32Array(lp));
+    this.lampVersion++;
+    this.parked.add(o.t, o.props.parked, ox, oz);
     if (o.signs.length) { const s = o.signs, n = s.length / 8, pos = new Float32Array(n * 12), nor = new Float32Array(n * 12), uv = new Float32Array(n * 8), idx: number[] = [], U = signs().uv; for (let i = 0; i < n; i++) { const [x, y, z, nx, nz, w, h, id] = s.subarray(i * 8, i * 8 + 8), tx = (nz * w) / 2, tz = (-nx * w) / 2, r = U[id] ?? U[0]; pos.set([x - tx, y - h / 2, z - tz, x + tx, y - h / 2, z + tz, x + tx, y + h / 2, z + tz, x - tx, y + h / 2, z - tz], i * 12); for (let k = 0; k < 4; k++) nor.set([nx, 0, nz], i * 12 + k * 3); uv.set([r[0], r[1], r[2], r[1], r[2], r[3], r[0], r[3]], i * 8); idx.push(i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3); } const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx); const m = new THREE.Mesh(g, this.sign); m.userData.own = true; m.receiveShadow = true; parent.add(m); }
   }
-  remove(t: number) { this.lampAt.delete(t); }
-}
-
-/** 地铁出入口：玻璃顶棚、下行台阶、立柱站牌 */
-export function metroEntrance(name: string, ref: string, color: string): THREE.Group {
-  const g = new THREE.Group(), glass = new THREE.MeshPhysicalMaterial({ color: 0xbfd8e2, transparent: true, opacity: 0.38, roughness: 0.08, metalness: 0.1, side: THREE.DoubleSide, depthWrite: false }), add = (geo: G, m: THREE.Material, sh = true) => { const e = new THREE.Mesh(geo, m); e.castShadow = e.receiveShadow = sh; g.add(e); return e; };
-  add(mergeGeometries([box(4.6, 0.5, 0.25, 0, 0.25, -3.4, 0xcfcfca), box(0.25, 0.5, 6.8, -2.3, 0.25, 0, 0xcfcfca), box(0.25, 0.5, 6.8, 2.3, 0.25, 0, 0xcfcfca), ...[-3.2, 0, 3.2].flatMap((z) => [box(0.1, 2.9, 0.1, -2.3, 1.45, z, STEEL), box(0.1, 2.9, 0.1, 2.3, 1.45, z, STEEL), box(4.7, 0.1, 0.1, 0, 2.9, z, STEEL)]), ...Array.from({ length: 10 }, (_, i) => box(4.2, 0.02, 0.62, 0, 0.03 - i * 0.002, 3 - i * 0.62, i % 2 ? 0x55585a : 0x2b2d2f)), box(4.3, 2.6, 0.1, 0, 1.3, -3.2, 0x20242a, 5)])!, propMaterial()); add(new THREE.BoxGeometry(5, 0.05, 7.4).translate(0, 3, 0), glass, false); for (const x of [-2.3, 2.3]) add(new THREE.BoxGeometry(0.03, 2.2, 6.4).translate(x, 1.7, 0), glass, false);
-  const sign = textPlane(`${name}  ${ref}`, 4.6, 0.62, color, '#ffffff'); sign.position.set(0, 3.32, 3.66); g.add(sign); add(mergeGeometries([box(0.16, 4.2, 0.16, 3.4, 2.1, 3.4, 0xe6e8ea), box(0.9, 0.9, 0.2, 3.4, 4.5, 3.4, 0x1c9b58, 5)])!, propMaterial()); const m = textPlane('地铁', 0.8, 0.44, '#1c9b58', '#ffffff'); m.position.set(3.4, 4.5, 3.52); g.add(m); return g;
+  remove(t: number) { this.tiles.delete(t); this.lampAt.delete(t); this.lampVersion++; this.parked.remove(t); this.last.x = Infinity; }
 }

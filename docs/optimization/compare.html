@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>来深 · 南山街景对照</title>
+<style>
+  :root{color-scheme:light dark;--bg:#f7f6f0;--ink:#142f31;--muted:#486062;--accent:#05685e;--edge:#d0d8d5}
+  @media(prefers-color-scheme:dark){
+    :root{--bg:#111b1d;--ink:#f5f5ef;--muted:#b8c8c8;--accent:#8be7cd;--edge:#3e5052}
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+  main{margin:auto;width:min(1440px,94%,max(750px,calc((100svh - 184px)*16/9)));padding:24px 0}
+  header,figcaption,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+  h1{font-size:clamp(18px,2vw,24px);margin:0;font-weight:600}
+  strong{font-weight:800;letter-spacing:.1em;color:var(--accent)}
+  header{margin-bottom:16px}
+  nav{gap:4px;padding:3px;border:1px solid var(--edge);border-radius:9px}
+  button{color:inherit;background:transparent;border:none;font:inherit;padding:6px 15px;border-radius:6px;cursor:pointer}
+  button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:600}
+  button:hover{box-shadow:inset 0 0 0 1px var(--muted)}
+  figure{margin:0}
+  .frame{--left:48%;position:relative;aspect-ratio:16/9;isolation:isolate;overflow:hidden;border-radius:6px;user-select:none}
+  .frame:has(input:focus-visible),button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+  img,input{display:block;position:absolute;width:100%;height:100%;inset:0;margin:0}
+  #old{clip-path:inset(0 calc(100% - var(--left)) 0 0)}
+  .rule{position:absolute;inset:0 auto 0 var(--left);width:2px;transform:translateX(-50%);background:#fff;box-shadow:0 0 4px #0007}
+  .rule::after{content:"‹  ›";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:40px;height:40px;
+    border-radius:50%;color:#192a2d;background:white;text-align:center;font:700 24px/37px system-ui;box-shadow:0 2px 10px #0003}
+  .label{position:absolute;top:12px;border-radius:4px;color:white;background:#0c161cd9;padding:4px 11px;font-size:13px}
+  #before{left:12px}#after{right:12px}
+  input{opacity:0;cursor:ew-resize;touch-action:pan-y}
+  figcaption{margin-top:14px;gap:6px 20px}
+  #hint{color:var(--muted);font-size:13px}
+  @media(max-width:700px){
+    header{display:grid;grid-template-columns:1fr}nav{display:grid;grid-template-columns:repeat(3,1fr)}
+    button{font-size:14px;min-height:44px;padding:4px}
+    .label{font-size:12px;top:6px;padding:2px 7px}
+    #before{left:6px}#after{right:6px}
+    .rule::after{width:32px;height:32px;font-size:19px;line-height:30px}
+  }
+</style>
+<main>
+  <header>
+    <h1><strong>来深</strong>　南山街景对照</h1>
+    <nav aria-label="实机镜头">
+      <button type="button" data-shot="bay" aria-pressed="true">深圳湾</button>
+      <button type="button" data-shot="car" aria-pressed="false">雨夜轿车</button>
+      <button type="button" data-shot="scooter" aria-pressed="false">外卖骑行</button>
+    </nav>
+  </header>
+  <figure>
+    <div class="frame">
+      <img id="new" src="bay.jpg" alt="新版深圳湾">
+      <img id="old" src="pre-bay.jpg" alt="原版深圳湾">
+      <span id="before" class="label">原版</span>
+      <span id="after" class="label">新版</span>
+      <div class="rule" aria-hidden="true"></div>
+      <input type="range" min="0" max="100" value="48" aria-label="原版画面占比" aria-describedby="hint">
+    </div>
+    <figcaption>
+      <span id="detail" aria-live="polite">傍晚的人才公园，湖面映出春笋和沿岸楼群。</span>
+      <span id="hint">拖动分界线或按左右方向键，按 Home 查看完整新版，End 查看原版。</span>
+    </figcaption>
+  </figure>
+</main>
+<script>
+  const captions = {
+    bay: '傍晚的人才公园，湖面映出春笋和沿岸楼群。',
+    car: '科苑路雨夜，留意车窗、轮毂、尾灯和湿路上的反光。',
+    scooter: '同一位骑手，双手握住车把，双脚踏在踏板上。新版展示接单时的外卖箱。'
+  };
+  const frame = document.querySelector('.frame');
+  const slider = document.querySelector('input');
+  const buttons = document.querySelectorAll('button');
+  function divide() {
+    const left = slider.valueAsNumber;
+    frame.style.setProperty('--left', left + '%');
+    slider.setAttribute('aria-valuetext', '原版 ' + left + '%，新版 ' + (100-left) + '%');
+    document.getElementById('before').hidden = left * frame.clientWidth < 7200;
+    document.getElementById('after').hidden = (100-left) * frame.clientWidth < 7200;
+  }
+  slider.oninput = divide;
+  window.addEventListener('resize', divide);
+  for (const button of buttons) button.onclick = () => {
+    const name = button.dataset.shot;
+    for (const b of buttons) b.setAttribute('aria-pressed', String(b === button));
+    for (const [id, label, prefix] of [['old','原版','pre-'],['new','新版','']]) {
+      const img = document.getElementById(id);
+      img.alt = label + button.textContent;
+      img.src = prefix + name + '.jpg';
+    }
+    document.getElementById('detail').textContent = captions[name];
+  };
+  divide();
+</script>
+</html>

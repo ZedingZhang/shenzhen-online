@@ -44,7 +44,7 @@ export class UI {
   }
   prompt(key: string | null, text = '') { const p = this.q['prompt']; if (!key) { p.classList.remove('on'); return; } const h = `<kbd>${key}</kbd>${esc(text)}`; if (p.dataset.h !== h) { p.dataset.h = h; p.innerHTML = h; } p.classList.add('on'); }
   toast(msg: string, kind: '' | 'good' | 'bad' = '') { const t = el('div', 'toast ' + kind); t.textContent = msg; this.toasts.append(t); while (this.toasts.children.length > 5) this.toasts.firstChild!.remove(); setTimeout(() => { t.classList.add('gone'); setTimeout(() => t.remove(), 420); }, 3600 + msg.length * 45); }
-  banner(big: string, small = '') { this.root.querySelectorAll('.banner').forEach((b) => b.remove()); const b = el('div', 'banner', `<b>${esc(big)}</b><span>${esc(small)}</span>`); this.root.append(b); setTimeout(() => { b.classList.add('gone'); setTimeout(() => b.remove(), 700); }, 2600); }
+  banner(big: string, small = '') { this.root.querySelectorAll('.banner').forEach((b) => b.remove()); const b = el('div', 'banner', `<b>${esc(big)}</b><span>${esc(small)}</span>`); this.hudEl.after(b); setTimeout(() => { b.classList.add('gone'); setTimeout(() => b.remove(), 700); }, 2600); }
   gameHud(cells: [string, string][] | null) { if (!cells) { this.gameEl?.remove(); this.gameEl = null; return; } if (!this.gameEl) { this.gameEl = el('div', 'game'); this.root.append(this.gameEl); } const h = cells.map(([a, b]) => `<div>${esc(a)}<b>${esc(b)}</b></div>`).join(''); if (this.gameEl.dataset.h !== h) { this.gameEl.dataset.h = h; this.gameEl.innerHTML = h; } }
   /** 教室里的字幕：不打断操作；传 null 收起 */
   private cap: HTMLElement | null = null; private capT = 0;
@@ -53,14 +53,31 @@ export class UI {
   private note: HTMLElement | null = null;
   message(from: string, texts: string[]) { this.note?.remove(); const e = (this.note = this.overlay('vx', `<header><i>${esc(from[0])}</i><b>${esc(from)}</b><small>微信 · 刚刚</small></header>`)); texts.forEach((t, i) => setTimeout(() => { const p = el('p'); p.textContent = t; e.append(p); if (i) this.audio.click(); }, i * 1100)); setTimeout(() => { e.classList.add('gone'); setTimeout(() => e.remove(), 400); }, 6500 + texts.length * 1400); }
   private speedEl: HTMLElement | null = null; private jobEl: HTMLElement | null = null;
-  speed(v: number | null) { this.speedEl ??= this.hudEl.appendChild(el('div', 'speed', '<b></b>公里/时')); this.speedEl.classList.toggle('on', v !== null); if (v !== null) this.speedEl.firstElementChild!.textContent = String(v); }
+  private prevSpeed: number | null = null;
+  speed(v: number | null) {
+    if (this.prevSpeed === v) return;
+    this.prevSpeed = v;
+    this.speedEl ??= this.hudEl.appendChild(el('div', 'speed', '<b></b>公里/时')); this.speedEl.classList.toggle('on', v !== null); if (v !== null) this.speedEl.firstElementChild!.textContent = String(v); }
   /** 进行中的订单 */
   job(j: { title: string; text: string; k: number; hot: boolean } | null) { if (!j) { this.jobEl?.remove(); this.jobEl = null; return; } this.jobEl ??= this.hudEl.appendChild(el('div', 'job', '<b></b><span></span><div class="bar"><i></i></div>')); const e = this.jobEl; e.querySelector('b')!.textContent = j.title; e.querySelector('span')!.textContent = j.text; (e.querySelector('i') as HTMLElement).style.width = `${j.k * 100}%`; e.classList.toggle('hot', j.hot); }
   overlay(cls: string, html: string): HTMLElement { const e = el('div', cls, html); this.root.insertBefore(e, this.fadeEl); return e; }
 
+  private lastMap = {
+    x: Infinity, z: Infinity, cam: 0, yaw: 0, marks: null as MapMark[] | null, wide: false,
+    route: null as [number,number][] | null, count: 0, firstX: 0, firstZ: 0, label: '',
+  };
+
   /** 朝镜头方向旋转的小地图；开车时视野更大 */
   minimap(x: number, z: number, camYaw: number, yaw: number, marks: MapMark[], route: [number, number][], label: string, wide: boolean) {
-    if (!this.map) return; const cv = this.mini, g = cv.getContext('2d')!, S = cv.width, k = wide ? 0.62 : 1.05, b = this.map.local(x, z); if (this.q['mini div'].textContent !== label) this.q['mini div'].textContent = label; const rot = camYaw - Math.PI; g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#eeebe2'; g.fillRect(0, 0, S, S); g.save(); g.beginPath(); g.arc(S / 2, S / 2, S / 2, 0, 7); g.clip();
+    if (!this.map || this.hudEl.classList.contains('off')) return;
+    const last = this.lastMap, firstX = route[0]?.[0] ?? 0, firstZ = route[0]?.[1] ?? 0;
+    // 路线会原地裁掉走过的节点，所以还需要比较长度和首个坐标。
+    if (last.marks === marks && last.wide === wide && last.route === route && last.label === label &&
+        last.count === route.length && last.firstX === firstX && last.firstZ === firstZ &&
+        Math.abs(last.x-x) < .18 && Math.abs(last.z-z) < .18 &&
+        Math.abs(last.cam-camYaw) < .001 && Math.abs(last.yaw-yaw) < .004) return;
+    Object.assign(last, { x,z,cam:camYaw,yaw,marks,wide,route,count:route.length,firstX,firstZ,label });
+    const cv = this.mini, g = cv.getContext('2d')!, S = cv.width, k = wide ? 0.62 : 1.05, b = this.map.local(x, z); if (this.q['mini div'].textContent !== label) this.q['mini div'].textContent = label; const rot = camYaw - Math.PI; g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#eeebe2'; g.fillRect(0, 0, S, S); g.save(); g.beginPath(); g.arc(S / 2, S / 2, S / 2, 0, 7); g.clip();
     g.translate(S / 2, S / 2); g.rotate(rot); g.scale(k, k); g.translate(-x, -z); const h = b.c.width / b.s / 2; g.drawImage(b.c, b.x - h, b.z - h, h * 2, h * 2); if (route.length > 1) { g.strokeStyle = 'rgba(228,87,46,.92)'; g.lineWidth = 7 / k; g.lineJoin = g.lineCap = 'round'; g.beginPath(); g.moveTo(x, z); for (const p of route) g.lineTo(p[0], p[1]); g.stroke(); } g.restore();
     const c = Math.cos(rot), s = Math.sin(rot), R = S / 2 - 16; for (const m of marks) { const a = m.x - x, d = m.z - z; let px = (a * c - d * s) * k, py = (a * s + d * c) * k; const D = Math.hypot(px, py); if (D > R) { if (!m.label) continue; px *= R / D; py *= R / D; } g.fillStyle = m.col; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.arc(S / 2 + px, S / 2 + py, m.label ? 14 : 11, 0, 7); g.fill(); g.stroke(); if (m.icon) { g.fillStyle = '#fff'; g.font = 'bold 15px "Microsoft YaHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(m.icon, S / 2 + px, S / 2 + py + 1); } }
     this.arrow(g, S / 2, S / 2, rot - yaw + Math.PI, 1.3); g.fillStyle = '#23262b'; g.font = 'bold 22px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('北', S / 2 + Math.sin(rot) * (S / 2 - 18), S / 2 - Math.cos(rot) * (S / 2 - 18));

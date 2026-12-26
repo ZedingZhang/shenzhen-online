@@ -1,6 +1,7 @@
 // 人物的骨骼、材质与程序动画；外形在 figure.ts。模型朝 +z，脚底在 y=0。
 import * as THREE from 'three';
 import { clamp, damp, lerp, pick, type Rng } from '../util/math';
+import { grip, plantFoot } from './grip';
 import { B, REST, type Look } from './figure';
 export { buildHumanGeometry, type Look } from './figure';
 
@@ -42,6 +43,12 @@ export class Human {
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
     this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.setScalar(1.13); this.bones[B.neck].position.y -= 0.018; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
   }
+  /** 仅用于拥有独立外观的临时角色，路人复用的几何由人群管理。 */
+  dispose() {
+    this.group.removeFromParent();
+    this.mesh.skeleton.dispose();
+    this.mesh.geometry.dispose();
+  }
   private set(b: number, x: number, y = 0, z = 0) { this.tgt[b * 3] = x; this.tgt[b * 3 + 1] = y; this.tgt[b * 3 + 2] = z; }
   /** speed：实际水平速度（米/秒），决定走/跑混合与步频 */
   update(dt: number, speed: number) {
@@ -78,10 +85,26 @@ export class Human {
     }
     for (let i = 0; i < 51; i++) this.cur[i] = damp(this.cur[i], this.tgt[i], k, dt); for (let i = 0; i < 17; i++) this.bones[i].rotation.set(this.cur[i * 3], this.cur[i * 3 + 1], this.cur[i * 3 + 2]);
     this.py = damp(this.py, baseY, Math.max(k, 14), dt); this.pz = damp(this.pz, pz, 14, dt); this.bones[0].position.set(0, this.py, this.pz);
+    if (this.hold === 1 && this.action === 'move') grip(this.bones, -1, -.2, 1.25, .16);
     // 眨眼：眼白压扁，睫毛翻成向下的弧；打瞌睡时一直闭着
     this.blinkT -= dt; if (this.blinkT < -0.16) this.blinkT = 1.6 + Math.random() * 4.2; const open = this.action === 'nap' ? 0 : this.blinkT < 0 ? Math.abs(this.blinkT + 0.08) / 0.08 : 1; this.lid = this.action === 'nap' ? damp(this.lid, 0, 8, dt) : clamp(open); this.bones[B.eye].scale.y = Math.max(0.02, this.lid); this.bones[B.lash].scale.y = lerp(-0.42, 1, this.lid);
     // 马尾跟着步子左右甩，低头抬头时仍大致垂直
     const wag = clamp(speed / 3.7), pitch = this.cur[0] + this.cur[3] + this.cur[6] + this.cur[9] + this.cur[12]; this.tx = damp(this.tx, clamp(-pitch * 0.7, -0.45, 0.1) + wag * (0.22 + 0.1 * Math.cos(this.phase * 2)), 9, dt); this.tz = damp(this.tz, wag * 0.34 * Math.sin(this.phase - 0.6), 11, dt); this.bones[B.tail].rotation.set(this.tx, 0, this.tz);
+  }
+  holdBars(steer: number, bike: boolean, heightOffset: number) {
+    // 顺着内侧手臂转肩，小个子骑手转到极限时也够得到外侧把手。
+    const h = this.group.scale.y, s = Math.sin(steer), c = Math.cos(steer);
+    this.bones[B.chest].rotation.y = steer * (bike ? .47 : .68);
+    this.bones[B.head].rotation.y = this.lookYaw - steer * .25;
+    for (const side of [-1,1]) {
+      const x = side * .272;
+      const bar = bike ? .2 : .16;
+      grip(this.bones,side,(x*c-bar*s)/h,((bike ? 1.055 : 1.067)-heightOffset)/h,
+        ((bike ? .4 : .485)-bar*c-x*s)/h);
+      const y = bike ? .35 + side*Math.cos(this.pedal)*.17 : .292;
+      const z = bike ? -.05 + side*Math.sin(this.pedal)*.17 : .166;
+      plantFoot(this.bones,side,side*(bike ? .134 : .109)/h,(y-heightOffset)/h+.10,z/h-.062);
+    }
   }
   boneWorld(name: keyof typeof B, v = new THREE.Vector3()) { this.bones[B[name]].updateWorldMatrix(true, false); return v.setFromMatrixPosition(this.bones[B[name]].matrixWorld); }
 }

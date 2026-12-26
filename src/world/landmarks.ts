@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { City } from './city';
+import { Wheel } from './wheel';
 import { env } from './materials';
 import { textPlane } from './props';
 
@@ -46,23 +47,18 @@ function cocoon() {
   const m = new THREE.MeshStandardMaterial({ color: 0xf1f3f4, roughness: 0.42, metalness: 0.25, side: THREE.DoubleSide }); m.defines = { USE_UV: '' }; const cut = `{ vec2 o = (vP.xz - vec2(1177., 1042.)) / vec2(60., 78.); if (dot(o, o) < 1.) discard; vec2 a = vec2(vUv.x + vUv.y, vUv.x - vUv.y); vec2 f = abs(fract(a) - .5), w = fwidth(a); float l = smoothstep(.37 - w.x, .37 + w.x, f.x), k = smoothstep(.37 - w.y, .37 + w.y, f.y); if (max(l, k) < .5 && max(w.x, w.y) < .6) discard; }`;
   const patch = (mm: THREE.Material) => { mm.onBeforeCompile = (s) => { s.uniforms.uNight = env.uNight; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vP;' + (mm === m ? '' : ' varying vec2 vUv;')).replace('#include <begin_vertex>', '#include <begin_vertex>\nvP = position;' + (mm === m ? '' : ' vUv = uv;')); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vP; uniform float uNight;' + (mm === m ? '' : ' varying vec2 vUv;')).replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + cut).replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(.55, .75, 1.) * uNight * .38;'); }; }; patch(m); const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide }); patch(d); const me = new THREE.Mesh(g, m); me.customDepthMaterial = d; return me;
 }
-/** 湾区之光摩天轮（在前海对岸的欢乐港湾，128 米） */
-class Wheel { group = new THREE.Group(); private rot = new THREE.Group(); private cabs: THREE.Mesh[] = [];
-  constructor() { const b: THREE.BufferGeometry[] = [], R = 56, N = 28; for (const z of [-2.6, 2.6]) b.push(new THREE.TorusGeometry(R, 0.7, 6, 84).translate(0, 0, z)); for (let i = 0; i < N; i++) { const a = (i / N) * Math.PI * 2; b.push(beam(V(0, 0, 0), V(Math.cos(a) * R, Math.sin(a) * R, i % 2 ? 2.6 : -2.6), 0.16, 4), beam(V(Math.cos(a) * R, Math.sin(a) * R, -2.6), V(Math.cos(a) * R, Math.sin(a) * R, 2.6), 0.3, 4)); } b.push(new THREE.CylinderGeometry(3, 3, 9, 16).rotateX(Math.PI / 2)); const F = (q: THREE.BufferGeometry[]) => mergeGeometries(q.map((g) => (g.index ? g.toNonIndexed() : g)))!; this.rot.add(new THREE.Mesh(F(b), glowing(0xf0f3f6, 0x6fc4ff, 1.1))); const cg = new THREE.SphereGeometry(2.4, 12, 8).scale(1, 1, 1.5), cm = glowing(0x9fc4d8, 0xfff0d0, 0.7); for (let i = 0; i < N; i++) { const c = new THREE.Mesh(cg, cm), a = (i / N) * Math.PI * 2; c.position.set(Math.cos(a) * (R + 3.2), Math.sin(a) * (R + 3.2), 0); this.cabs.push(c); this.rot.add(c); } this.rot.position.y = 66; const legs = [-1, 1].flatMap((s) => [beam(V(-26, 0, s * 13), V(0, 66, s * 5), 1.3, 8), beam(V(26, 0, s * 13), V(0, 66, s * 5), 1.3, 8)]); this.group.add(this.rot, new THREE.Mesh(F(legs), glowing(0xf0f3f6, 0x6fc4ff, 0.4))); }
-  update(t: number) { this.rot.rotation.z = t * 0.02; } }
-
 export class Landmarks {
-  group = new THREE.Group(); private wheel = new Wheel();
+  group = new THREE.Group(); readonly wheel = new Wheel();
   constructor(city: City, facade: THREE.Material) {
     const L = city.landmarks, put = (o: THREE.Object3D, x: number, y: number, z: number, yaw = 0) => { o.position.set(x, y, z); o.rotation.y = yaw; this.group.add(o); };
     if (L.spring) put(spring(389, facade), L.spring.c[0], L.spring.y, L.spring.c[1]); if (L.hanking) put(hanking(facade), L.hanking.c[0], L.hanking.y, L.hanking.c[1], 0.2); if (L.eiffel) put(eiffel(), L.eiffel.c[0], L.eiffel.y, L.eiffel.c[1], 0.38); if (L.minghua) put(minghua(), L.minghua.c[0], L.minghua.y - 1.6, L.minghua.c[1], Math.atan2(97, -138));
-    put(cocoon(), 0, 0, 0); put(this.wheel.group, -5830, 3.3, -1770, 0.9);
+    put(cocoon(), 0, 0, 0); this.group.add(this.wheel.group);
     for (const [x, z, s, h] of [[3252.9, -701.4, 22, 14], [3300.8, -724.3, 13, 8], [3271.2, -742, 10, 6]]) { const p = new THREE.Mesh(new THREE.ConeGeometry(s * 0.72, h, 4, 1).rotateY(Math.PI / 4), new THREE.MeshStandardMaterial({ color: 0xcfae74, roughness: 0.95, flatShading: true })); put(p, x, city.ground(x, z) + h / 2, z); }
     // 蛇口的两块标语牌
     for (const [t, x, z, w] of [['时间就是金钱，效率就是生命', -2827.6, 5345.2, 17], ['空谈误国  实干兴邦', -2195.2, 3727.2, 13]] as [string, number, number, number][]) { const g = new THREE.Group(), p = textPlane(t, w, 2.1, '#c0161c', '#fff3c8'); p.position.set(0, 3.4, 0.12); const b = new THREE.Mesh(mergeGeometries([new THREE.BoxGeometry(w + 0.4, 2.5, 0.2).translate(0, 3.4, 0), new THREE.BoxGeometry(0.24, 2.4, 0.2).translate(-w * 0.4, 1.1, 0), new THREE.BoxGeometry(0.24, 2.4, 0.2).translate(w * 0.4, 1.1, 0)])!, new THREE.MeshStandardMaterial({ color: 0x9aa0a4, roughness: 0.5 })); g.add(p, b); const r = city.nearestRoad(x, z, 80); put(g, x, city.ground(x, z), z, r ? Math.atan2(r.x - x, r.z - z) : 0); }
     this.group.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = o.receiveShadow = true; o.layers.enable(1); } });
   }
-  update(t: number) { this.wheel.update(t); }
+  update(t: number, eye: THREE.Vector3) { this.wheel.update(t,eye); }
 }
 
 /** 地图之外的远景：东面福田的高楼，南面香港屯门、元朗的山 */

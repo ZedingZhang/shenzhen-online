@@ -1,25 +1,19 @@
 // 车辆外形：沿车长放样出车身和座舱，轮子、灯、牌照另加。朝向 +z，原点在地面中心。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { tag, boxG, loft, type G } from './geometry';
+import { sedan, alloyWheel, licencePlate } from './sedan';
+import { Scooter } from './scooter';
+import { TYRE_RADIUS, WHEELBASE, type Chassis } from '../actors/dynamics';
 import { env } from './materials';
+import { ContactShadows } from './contact';
+import { GlassView, GLASS as GLASS_GLSL } from './glass';
 
 export type CarType = 'sedan' | 'suv' | 'taxi' | 'bus' | 'van' | 'scooter';
 export const CAR_TYPES: CarType[] = ['sedan', 'suv', 'taxi', 'bus', 'van', 'scooter'];
 /** 半长、半宽、高 */
 export const CAR_SIZE: Record<CarType, [number, number, number]> = { sedan: [2.38, 0.93, 1.48], suv: [2.4, 0.97, 1.7], taxi: [2.32, 0.92, 1.66], bus: [5.3, 1.26, 3.15], van: [2.7, 0.98, 2.1], scooter: [0.9, 0.32, 1.2] };
 
-/** glow：0 不发光 1 前灯 2 尾灯 3 顶灯 */
-type G = THREE.BufferGeometry;
-function tag(g: G, col: number, glow = 0): G { const n = g.attributes.position.count, c = new THREE.Color(col), a = new Float32Array(n * 3), w = new Float32Array(n).fill(glow); for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); g.setAttribute('glow', new THREE.BufferAttribute(w, 1)); g.deleteAttribute('uv'); return g.index ? g.toNonIndexed() : g; }
-/** 截面环：z、半宽、底、顶；round 越小越方 */
-function loft(st: [number, number, number, number][], round = 0.42, seg = 24): G {
-  const pos: number[] = [], idx: number[] = []; for (const [z, w, y0, y1] of st) for (let i = 0; i < seg; i++) { const a = (i / seg) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a); pos.push(Math.sign(c) * Math.abs(c) ** round * w, (y0 + y1) / 2 + (Math.sign(s) * Math.abs(s) ** round * (y1 - y0)) / 2, z); }
-  for (let j = 0; j + 1 < st.length; j++) for (let i = 0; i < seg; i++) { const a = j * seg + i, b = j * seg + ((i + 1) % seg), c = a + seg, d = b + seg; idx.push(a, b, c, b, d, c); }
-  for (const [j, f] of [[0, 1], [st.length - 1, 0]]) { const k = pos.length / 3, [z, , y0, y1] = st[j]; pos.push(0, (y0 + y1) / 2, z); for (let i = 0; i < seg; i++) { const a = j * seg + i, b = j * seg + ((i + 1) % seg); if (f) idx.push(k, b, a); else idx.push(k, a, b); } }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-  const z0 = st[0][0], z1 = st[st.length - 1][0]; if (z0 > z1) { const q = g.index!.array as Uint16Array; for (let i = 0; i < q.length; i += 3) { const t = q[i]; q[i] = q[i + 1]; q[i + 1] = t; } } g.computeVertexNormals(); return g;
-}
-const boxG = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
 const wheels = (r: number, w: number, x: number, zs: number[]): G[] => zs.flatMap((z) => [-1, 1].flatMap((s) => [tag(new THREE.CylinderGeometry(r, r, w, 18).rotateZ(Math.PI / 2).translate(x * s, r, z), 0x17181a), tag(new THREE.CylinderGeometry(r * 0.62, r * 0.62, w + 0.02, 10).rotateZ(Math.PI / 2).translate(x * s, r, z), 0xa8adb2), tag(new THREE.CylinderGeometry(r * 0.2, r * 0.2, w + 0.04, 8).rotateZ(Math.PI / 2).translate(x * s, r, z), 0x44484c)]));
 const lamps = (w: number, y: number, zf: number, zb: number, h = 0.12): G[] => [-1, 1].flatMap((s) => [tag(boxG(0.34, h, 0.1, s * (w - 0.22), y, zf), 0xf4f6f8, 1), tag(boxG(0.36, h, 0.08, s * (w - 0.2), y + 0.14, zb), 0xa01418, 2)]);
 const GLASS = 0x11161a, PLATE = 0xbfe8c4;
@@ -49,24 +43,284 @@ function model(t: CarType): [G, G] {
 }
 const cache = new Map<CarType, [G, G]>();
 export const carGeometry = (t: CarType) => { let g = cache.get(t); if (!g) cache.set(t, (g = model(t))); return g; };
-let paintM: THREE.MeshPhysicalMaterial | null = null, trimM: THREE.MeshStandardMaterial | null = null;
-export const paintMaterial = () => (paintM ??= new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 1.3 }));
-/** 车灯随夜色点亮；userData.park 的版本不亮 */
-export function trimMaterial() {
-  if (trimM) return trimM; const m = (trimM = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.22, metalness: 0.2, envMapIntensity: 1.3 }));
-  m.onBeforeCompile = (s) => { s.uniforms.uNight = env.uNight; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float glow; varying float vGl;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGl = glow;\n#ifdef USE_INSTANCING_COLOR\nif (instanceColor.r < .5) vGl = 0.;\n#endif'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGl; uniform float uNight;').replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\nif (vGl > .5) totalEmissiveRadiance += (vGl < 1.5 ? vec3(1., .96, .86) * 5. : vGl < 2.5 ? vec3(1., .06, .04) * 1.6 : vec3(.6, .8, 1.) * 1.8) * (.06 + .94 * uNight);'); };
+const paintM = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.31, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.1, envMapIntensity: 1.3 });
+
+/** 1 前灯，2 尾灯，3 顶灯，4 倒车，5 高位制动，6 日行，7 车牌灯，8 玻璃。负值是漆面。
+ *  x 车灯启用，y 刹车，z 倒车。实例车将灯态保存在独立属性里，玩家车用 uniform。 */
+function trimMaterial(lamp?: THREE.Vector3, glass?: GlassView) {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.43, metalness: 0.2, envMapIntensity: 1.3 });
+  if (glass) {
+    m.defines = { ...m.defines, LOCAL_GLASS: 1 };
+    // 这张纹理只在 onBeforeCompile 绑定到 uniform，随车窗材质一起释放。
+    m.addEventListener('dispose', () => glass.walls.dispose());
+  }
+  m.onBeforeCompile = (s) => {
+    if (glass) Object.assign(s.uniforms, {
+      uWalls: { value: glass.walls }, uHorizon: { value: glass.horizon }, uZenith: { value: glass.zenith },
+    });
+    Object.assign(s.uniforms, { uNight: env.uNight, uWet: env.uWet, uLamp: { value: lamp } });
+    s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
+      attribute float glow;
+      varying float vGl;
+      varying vec3 vLamp;
+      #ifdef USE_INSTANCING_COLOR
+        attribute vec3 lamp;
+      #else
+        uniform vec3 uLamp;
+      #endif`).replace('#include <color_vertex>', `#include <color_vertex>
+      vGl = glow;
+      #ifdef USE_INSTANCING_COLOR
+        if (glow >= 0.) vColor.rgb = color;
+        vLamp = lamp;
+      #else
+        vLamp = uLamp;
+      #endif`);
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
+      varying float vGl;
+      varying vec3 vLamp;
+      uniform float uNight, uWet;
+      ${GLASS_GLSL}`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        if (vGl < -.5) roughnessFactor = .32 - .08 * uWet;
+        else if (vGl > .5) roughnessFactor = .16;`)
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+        if (vGl > 7.5) metalnessFactor = .52;`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        #if defined(LOCAL_GLASS) && !defined(USE_INSTANCING)
+          if (vGl > 7.5) {
+            vec3 eye = normalize(vViewPosition);
+            vec3 reflected = inverseTransformDirection(reflect(-eye, normal), viewMatrix);
+            vec3 wp = cameraPosition - (vec4(vViewPosition,0.) * viewMatrix).xyz;
+            float fresnel = .19 + .47 * pow(1. - clamp(dot(normal,eye),0.,1.),3.);
+            totalEmissiveRadiance += streetGlass(reflected,wp) * vec3(.76,.91,1.) * fresnel;
+          }
+        #endif
+        if (vGl > .5 && vLamp.x > .5) {
+          float light = max(uNight, .48 * uWet);
+          vec3 e = vec3(0.);
+          if (vGl < 1.5) e = vec3(1., .98, .91) * (.16 + 4.2 * light);
+          else if (vGl < 2.5) e = vec3(1., .005, .012) * (.035 + .72 * light + 1.13 * vLamp.y);
+          else if (vGl < 3.5) e = vec3(.6, .8, 1.) * (.12 + 1.65 * uNight);
+          else if (vGl < 4.5) e = vec3(2.5) * vLamp.z;
+          else if (vGl < 5.5) e = vec3(1.88, .006, .012) * vLamp.y;
+          else if (vGl < 6.5) e = vec3(.75, .91, 1.) * (1.25 + light * 1.6);
+          else if (vGl < 7.5) e = vec3(.15, .26, .18) * light;
+          totalEmissiveRadiance += e;
+        }`);
+  };
   return m;
 }
 export const PAINTS = [0xf4f5f6, 0xf4f5f6, 0xe9ebec, 0x1b1d20, 0x1b1d20, 0x8f959b, 0x5c6268, 0x26415f, 0x8c1f24, 0x2f5147, 0xc9b38e, 0x7ea6c4];
 
 /** 单独一辆（玩家用），颜色可换 */
-export class CarMesh { group = new THREE.Group(); private p: THREE.MeshPhysicalMaterial; constructor(readonly type: CarType, color: number) { const [a, b] = carGeometry(type); this.p = paintMaterial().clone(); this.p.color.set(color); for (const m of [new THREE.Mesh(a, this.p), new THREE.Mesh(b, trimMaterial())]) { m.castShadow = m.receiveShadow = true; this.group.add(m); } } setColor(c: number) { this.p.color.set(c); } }
+export class CarMesh {
+  readonly group = new THREE.Group();
+  private body = new THREE.Group();
+  private paint = paintM.clone();
+  private lamp = new THREE.Vector3();
+  readonly glass?: GlassView;
+  readonly scooter?: Scooter;
+  private trim: THREE.MeshStandardMaterial;
+  private wheels?: THREE.InstancedMesh;
+  private rotation = 0;
+  private euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private transform = new THREE.Matrix4();
 
-/** 一批同类车的实例池，每帧重填 */
+  constructor(readonly type: CarType, color: number) {
+    if (type === 'sedan') this.glass = new GlassView();
+    this.trim = trimMaterial(this.lamp,this.glass);
+    this.paint.color.set(color);
+    if (type === 'scooter') {
+      this.scooter = new Scooter(this.group, this.paint, this.trim);
+      return;
+    }
+    const [a, b] = type === 'sedan' ? sedan() : carGeometry(type);
+    this.group.add(this.body);
+    this.body.position.y = .54;
+    for (const m of [new THREE.Mesh(a, this.paint), new THREE.Mesh(b, this.trim)]) {
+      m.position.y = -.54;
+      m.castShadow = m.receiveShadow = true;
+      this.body.add(m);
+    }
+    if (type === 'sedan') {
+      for (const side of [-1, 1]) {
+        const m = licencePlate();
+        m.position.set(0, (side > 0 ? .412 : .516) - .54, side * 2.383);
+        m.rotation.set(0, side > 0 ? 0 : Math.PI, 0);
+        this.body.add(m);
+      }
+      this.wheels = new THREE.InstancedMesh(alloyWheel(), this.trim, 4);
+      this.wheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.wheels.castShadow = this.wheels.receiveShadow = true;
+      this.group.add(this.wheels);
+      this.spin(0);
+      this.wheels.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .35, 0), 2.2);
+    }
+  }
+  private spin(steer: number) {
+    if (!this.wheels) return;
+    // 阿克曼转向，内侧前轮比外侧多转一点。
+    const curvature = Math.tan(steer) / WHEELBASE;
+    for (let i = 0; i < 4; i++) {
+      const side = (i & 1) ? 1 : -1, front = i >= 2, x = side * .798;
+      const angle = front ? Math.atan(WHEELBASE * curvature / (1 - x * curvature)) : 0;
+      this.euler.set(this.rotation * side, angle + (side > 0 ? 0 : Math.PI), 0);
+      this.transform.makeRotationFromEuler(this.euler).setPosition(x, TYRE_RADIUS, (front ? 1 : -1) * WHEELBASE / 2);
+      this.wheels.setMatrixAt(i, this.transform);
+    }
+    this.wheels.instanceMatrix.needsUpdate = true;
+  }
+  get braking() { return this.lamp.y > .5; }
+  setColor(c: number) { this.paint.color.set(c); }
+  animate(distance: number, speed: number, state: Chassis, brake: boolean, steering = 0) {
+    this.lamp.set(1, state.braking || brake ? 1 : 0, speed < -.1 ? 1 : 0);
+    if (this.scooter) { this.scooter.spin(distance,steering); return; }
+    this.body.rotation.set(state.pitch, 0, state.roll);
+    this.rotation = (this.rotation + distance / TYRE_RADIUS) % (2 * Math.PI);
+    this.spin(state.steer);
+  }
+  park() {
+    this.lamp.set(0, 0, 0);
+    this.scooter?.spin(0,0);
+    this.body.rotation.set(0, 0, 0);
+    this.spin(0);
+  }
+  dispose() {
+    this.paint.dispose();
+    this.trim.dispose();
+    this.wheels?.dispose();
+  }
+}
+
+/** 远处仍可看见车窗和前后灯，车身、玻璃、轮胎合并为一次绘制。 */
+function distantCar(t: CarType): G {
+  const [l, w, h] = CAR_SIZE[t], parts: G[] = [];
+  const body = (g: G) => tag(g, 0xffffff, -1);
+  if (t === 'scooter') {
+    parts.push(body(boxG(.3, .38, 1.38, 0, .5, -.02)), tag(boxG(.31, .1, .55, 0, .75, -.3), 0x232329));
+    for (const s of [-1, 1]) parts.push(tag(boxG(.12, .5, .5, 0, .25, s * .62), 0x15161a));
+    parts.push(body(boxG(.3, .5, .2, 0, .71, .55)), tag(boxG(.18, .12, .04, 0, .86, .65), 0xffffff, 1), tag(boxG(.16, .08, .03, 0, .62, -.72), 0x9b1315, 2));
+  } else {
+    const tall = t === 'bus' || t === 'van', sedan = t === 'sedan', belt = tall ? h * .5 : h * .6;
+    const end = l * (tall ? .95 : .86), roof = t === 'taxi' ? h - .14 : h;
+    parts.push(body(loft([[-l, w * .86, .3, belt - .04], [-end, w, .2, belt + .08], [end, w, .2, belt], [l, w * .83, .29, belt - .12]], .27, 8)));
+    const rz = -l * (sedan ? .42 : tall ? .96 : .71), fz = l * (tall ? t === 'van' ? .53 : .94 : .19);
+    parts.push(tag(loft([[-end, w * .8, belt, tall ? roof - .1 : belt + .12], [rz, w * .86, belt, roof - .04], [fz, w * .86, belt - .02, roof - .04], [l * (tall ? .99 : .61), w * .8, belt - .08, t === 'bus' ? roof - .12 : belt + .02]], .28, 8), 0x263340, 8));
+    parts.push(body(boxG(w * 1.52, .085, fz - rz, 0, roof - .06, (rz + fz) / 2)));
+    for (const s of [-1, 1]) {
+      for (const a of [-1, 1]) parts.push(tag(boxG(.23, tall ? .78 : .6, tall ? .79 : .58, (w - .085) * s, tall ? .39 : .3, l * .61 * a), 0x17181a));
+      parts.push(tag(boxG(.34, .1, .13, w * .68 * s, belt - .22, l * .99), 0xdce4ea, 1), tag(boxG(.44, .1, .12, w * .63 * s, belt - .13, -l * .99), 0x9b1315, 2));
+    }
+    if (t === 'taxi') parts.push(tag(boxG(.62, .14, .2, 0, h - .08, -.35), 0xf2f6ff, 3));
+  }
+  return mergeGeometries(parts)!;
+}
+const batches = new Map<CarType, [G, G]>();
+function batchGeometry(t: CarType) {
+  let pair = batches.get(t);
+  if (!pair) {
+    const [a, b] = carGeometry(t);
+    const near = mergeGeometries([a, b])!;
+    (near.getAttribute('glow').array as Float32Array).fill(-1, 0, a.getAttribute('position').count);
+    batches.set(t, pair = [near, distantCar(t)]);
+  }
+  return pair;
+}
+
+type Batch = { mesh: THREE.InstancedMesh; lamp: THREE.InstancedBufferAttribute };
+let fleetMaterial: THREE.MeshStandardMaterial | undefined;
 export class CarPool {
-  group = new THREE.Group(); private m: Record<string, [THREE.InstancedMesh, THREE.InstancedMesh]> = {}; private mat = new THREE.Matrix4(); private e = new THREE.Euler(0, 0, 0, 'YXZ'); private q = new THREE.Quaternion(); private c = new THREE.Color(); private one = new THREE.Vector3(1, 1, 1); private v = new THREE.Vector3();
-  constructor(types: CarType[], max: number) { for (const t of types) { const [a, b] = carGeometry(t); this.m[t] = [new THREE.InstancedMesh(a, paintMaterial(), max), new THREE.InstancedMesh(b, trimMaterial(), max)]; for (const m of this.m[t]) { m.frustumCulled = false; m.castShadow = m.receiveShadow = true; m.count = 0; m.setColorAt(0, this.c.set(0xffffff)); m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.group.add(m); } } }
-  begin() { for (const k in this.m) for (const m of this.m[k]) m.count = 0; }
-  add(t: CarType, x: number, y: number, z: number, yaw: number, pitch: number, color: number, lit = true, roll = 0) { const [a, b] = this.m[t], i = a.count; if (i >= a.instanceMatrix.count) return; this.mat.compose(this.v.set(x, y, z), this.q.setFromEuler(this.e.set(pitch, yaw, roll)), this.one); a.setMatrixAt(i, this.mat); b.setMatrixAt(i, this.mat); a.setColorAt(i, this.c.set(color)); b.setColorAt(i, lit ? this.c.set(0xffffff) : this.c.setRGB(0.4, 0.4, 0.4)); a.count = b.count = i + 1; }
-  end() { for (const k in this.m) for (const m of this.m[k]) { m.visible = m.count > 0; if (m.count) { m.instanceMatrix.needsUpdate = true; m.instanceColor!.needsUpdate = true; } } }
+  readonly group = new THREE.Group();
+  private batches = new Map<CarType, Batch[]>();
+  private mat = new THREE.Matrix4();
+  private e = new THREE.Euler(0, 0, 0, 'YXZ');
+  private q = new THREE.Quaternion();
+  private c = new THREE.Color();
+  private one = new THREE.Vector3(1, 1, 1);
+  private v = new THREE.Vector3();
+  private eye = new THREE.Vector3();
+
+  constructor(types: CarType[], max: number) {
+    const material = fleetMaterial ??= trimMaterial();
+    for (const t of types) {
+      this.batches.set(t, batchGeometry(t).map((base, level) => {
+        // 停放车和车流共享顶点，只有变换、灯态和颜色分别更新。
+        const geo = new THREE.BufferGeometry();
+        for (const k in base.attributes) geo.setAttribute(k, base.attributes[k]);
+        const lamp = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3).setUsage(THREE.DynamicDrawUsage);
+        geo.setAttribute('lamp', lamp);
+        const mesh = new THREE.InstancedMesh(geo, material, max);
+        mesh.frustumCulled = false;
+        mesh.castShadow = mesh.receiveShadow = !level;
+        mesh.count = 0;
+        mesh.visible = false;
+        mesh.setColorAt(0, this.c.set(0xffffff));
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+        this.group.add(mesh);
+        return { mesh, lamp };
+      }));
+    }
+  }
+  begin(eye: THREE.Vector3) {
+    this.eye.copy(eye);
+    for (const pair of this.batches.values()) for (const { mesh } of pair) mesh.count = 0;
+  }
+  add(t: CarType, x: number, y: number, z: number, yaw: number, pitch: number, color: number, lit = true, braking = false) {
+    const pos = this.v.set(x, y, z);
+    const { mesh, lamp } = this.batches.get(t)![pos.distanceToSquared(this.eye) < 72 ** 2 ? 0 : 1];
+    const i = mesh.count;
+    if (i >= mesh.instanceMatrix.count) return;
+    this.mat.compose(pos, this.q.setFromEuler(this.e.set(pitch, yaw, 0)), this.one);
+    mesh.setMatrixAt(i, this.mat);
+    mesh.setColorAt(i, this.c.set(color));
+    lamp.setXYZ(i, lit ? 1 : 0, braking ? 1 : 0, 0);
+    mesh.count++;
+  }
+  end() {
+    for (const pair of this.batches.values()) for (const { mesh, lamp } of pair) {
+      mesh.visible = mesh.count > 0;
+      if (!mesh.visible) continue;
+      for (const a of [mesh.instanceMatrix, mesh.instanceColor!, lamp]) {
+        a.clearUpdateRanges();
+        a.addUpdateRange(0, mesh.count * a.itemSize);
+        a.needsUpdate = true;
+      }
+    }
+  }
+}
+
+/** 路边停车位随瓦片装卸，沿用原始车位计算碰撞。 */
+export class ParkedCars {
+  private pool = new CarPool(['sedan', 'suv', 'van'], 768);
+  readonly group = this.pool.group;
+  private contacts = new ContactShadows(192);
+  constructor() { this.group.add(this.contacts.mesh); }
+  private tiles = new Map<number, { data: Float32Array; ox: number; oz: number }>();
+  private last = new THREE.Vector3(Infinity, 0, 0);
+  add(t: number, data: Float32Array, ox: number, oz: number) {
+    if (!data.length) return;
+    this.tiles.set(t, { data, ox, oz });
+    this.last.x = Infinity;
+  }
+  remove(t: number) { if (this.tiles.delete(t)) this.last.x = Infinity; }
+  update(cam: THREE.Vector3) {
+    if (cam.distanceToSquared(this.last) < 4 ** 2) return;
+    this.last.copy(cam);
+    this.pool.begin(cam);
+    this.contacts.begin(cam);
+    for (const { data, ox, oz } of this.tiles.values()) {
+      for (let i = 0; i < data.length; i += 5) {
+        const x = data[i] + ox, z = data[i + 2] + oz;
+        if ((x - cam.x) ** 2 + (z - cam.z) ** 2 > 350 ** 2) continue;
+        const k = data[i + 4];
+        const type = k < 560 ? 'sedan' : k < 920 ? 'suv' : 'van';
+        const [hl, hw] = CAR_SIZE[type];
+        this.contacts.add(x, data[i + 1], z, data[i + 3], 0, 0, hw + .47, hl + .41);
+        this.pool.add(type, x, data[i + 1], z, data[i + 3], 0, PAINTS[Math.floor(k * 7.3) % PAINTS.length], false);
+      }
+    }
+    this.pool.end();
+    this.contacts.end();
+  }
 }

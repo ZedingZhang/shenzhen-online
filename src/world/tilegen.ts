@@ -6,7 +6,7 @@ import { clamp, hash2, makeRng } from '../util/math';
 /** 地面材质里额外的面：路缘石、石砌护岸、混凝土桥体 */
 export const WALL = { curb: 30, bank: 31, deck: 32 } as const;
 export const ROOF = 20; // 立面材质里表示屋顶的样式号
-export interface Mesh { pos: Float32Array; nor: Int8Array; idx: Uint32Array; [k: string]: Float32Array | Int8Array | Uint32Array | Uint8Array }
+export interface Mesh { pos: Float32Array; nor: Int8Array; idx: Uint16Array | Uint32Array; [k: string]: Float32Array | Int8Array | Uint16Array | Uint32Array | Uint8Array }
 export interface TileOut { t: number; ground: Mesh | null; under: Mesh | null; water: Mesh | null; marks: Mesh | null; relief: Mesh | null; bits: Mesh | null; rail: Mesh | null; raster: Uint8Array; /** x,y,z,缩放,朝向,树种 */ trees: Float32Array; /** x,y,z,朝向,变体 */ props: Record<PropKind, Float32Array>; /** x,y,z,nx,nz,宽,高,招牌号 */ signs: Float32Array }
 export type PropKind = 'lamp' | 'bench' | 'bin' | 'parked' | 'bikes' | 'light' | 'ac' | 'planter' | 'stop';
 export const SIGN_N = 96;
@@ -15,6 +15,7 @@ export const SIGN_N = 96;
 class Buf<T extends Float32Array | Int8Array | Uint32Array | Uint8Array> {
   n = 0; constructor(private C: new (n: number) => T, private a: T = new C(4096)) {}
   push(...v: number[]) { if (this.n + v.length > this.a.length) { const b = new this.C(Math.max(this.a.length * 2, this.n + v.length)); b.set(this.a as never); this.a = b; } for (let i = 0; i < v.length; i++) this.a[this.n + i] = v[i]; this.n += v.length; }
+  view() { return this.a.subarray(0, this.n); }
   done(): T { return this.a.slice(0, this.n) as T; }
 }
 class Out {
@@ -23,7 +24,14 @@ class Out {
   get count() { return this.pos.n / 3; }
   v(x: number, y: number, z: number, nx: number, ny: number, nz: number) { this.pos.push(x, y, z); this.nor.push(nx * 127, ny * 127, nz * 127, 0); return this.count - 1; }
   tri(a: number, b: number, c: number) { this.idx.push(a, b, c); }
-  build(): Mesh | null { if (!this.idx.n) return null; const o: Mesh = { pos: this.pos.done(), nor: this.nor.done(), idx: this.idx.done() }; for (const k in this.ex) o[k] = this.ex[k].done(); return o; }
+  build(): Mesh | null {
+    if (!this.idx.n) return null;
+    // WebGL2 把 0xffff 留给图元重启。65535 个顶点最大索引正好是 0xfffe。
+    const idx = this.count <= 65535 ? new Uint16Array(this.idx.view()) : this.idx.done();
+    const o: Mesh = { pos: this.pos.done(), nor: this.nor.done(), idx };
+    for (const k in this.ex) o[k] = this.ex[k].done();
+    return o;
+  }
 }
 
 // ================================================================ 贴合地形
@@ -42,7 +50,28 @@ function drape(city: City, ox: number, oz: number, flat: boolean, t: number[], e
 function cut(p: number[], a: number, b: number, c: number): number[] {
   const o: number[] = [], n = p.length; for (let i = 0, j = n - 2; i < n; j = i, i += 2) { const d0 = a * p[j] + b * p[j + 1] + c, d1 = a * p[i] + b * p[i + 1] + c; if (d0 >= -1e-7 !== d1 >= -1e-7) { const t = d0 / (d0 - d1); o.push(p[j] + (p[i] - p[j]) * t, p[j + 1] + (p[i + 1] - p[j + 1]) * t); } if (d1 >= -1e-7) o.push(p[i], p[i + 1]); } return o;
 }
-const triangulate = (rings: number[][]): number[][] => { const V = rings.map((r) => { const o: Vector2[] = []; for (let i = 0; i < r.length; i += 2) o.push(new Vector2(r[i], r[i + 1])); return o; }), all = V.flat(); return ShapeUtils.triangulateShape(V[0], V.slice(1)).map(([a, b, c]) => { const A = all[a], B = all[b], D = all[c]; return (B.x - A.x) * (D.y - A.y) - (B.y - A.y) * (D.x - A.x) < 0 ? [A.x, A.y, B.x, B.y, D.x, D.y] : [A.x, A.y, D.x, D.y, B.x, B.y]; }); };
+function facesOf(rings: ArrayLike<number>[], ox = 0, oz = 0) {
+  const contours = rings.map(r => {
+    const points: Vector2[] = [];
+    for (let i = 0; i < r.length; i += 2) points.push(new Vector2(r[i] - ox, r[i+1] - oz));
+    return points;
+  });
+  // 三角化可能先去掉重复的闭合点，展开顶点时必须用处理后的环。
+  const faces = ShapeUtils.triangulateShape(contours[0], contours.slice(1));
+  const points = contours.flat();
+  for (const f of faces) {
+    const a = points[f[0]], b = points[f[1]], c = points[f[2]];
+    if ((b.x-a.x)*(c.y-a.y) >= (b.y-a.y)*(c.x-a.x)) [f[1],f[2]] = [f[2],f[1]];
+  }
+  return { points, faces };
+}
+function triangulate(rings: number[][]) {
+  const { points, faces } = facesOf(rings);
+  return faces.map(([i,j,k]) => {
+    const a = points[i], b = points[j], c = points[k];
+    return [a.x, a.y, b.x, b.y, c.x, c.y];
+  });
+}
 function fill(rings: number[][], put: (i: number) => void) {
   let lo = 1e9, hi = -1e9; for (const r of rings) for (let i = 1; i < r.length; i += 2) { lo = Math.min(lo, r[i]); hi = Math.max(hi, r[i]); } const j0 = Math.max(0, Math.ceil(lo - 0.5)), j1 = Math.min(BRES - 1, Math.floor(hi - 0.5)); if (j1 < j0) return; const rows: number[][] = Array.from({ length: j1 - j0 + 1 }, () => []);
   for (const r of rings) for (let i = 0, k = r.length - 2; i < r.length; k = i, i += 2) { let ax = r[k], az = r[k + 1], bx = r[i], bz = r[i + 1]; if (az === bz) continue; if (az > bz) { [ax, bx] = [bx, ax]; [az, bz] = [bz, az]; } for (let j = Math.max(j0, Math.ceil(az - 0.5)); j <= j1; j++) { const z = j + 0.5; if (z >= bz) break; if (z >= az) rows[j - j0].push(ax + ((bx - ax) * (z - az)) / (bz - az)); } }
@@ -60,15 +89,30 @@ function edges(r: ArrayLike<number>, hole: boolean, f: (ax: number, az: number, 
   let s = 0; const n = r.length; for (let i = 0, j = n - 2; i < n; j = i, i += 2) s += (r[i] - r[j]) * (r[i + 1] + r[j + 1]); const flip = s < 0 !== hole;
   for (let i = 0, j = n - 2; i < n; j = i, i += 2) { let ax = r[j], az = r[j + 1], bx = r[i], bz = r[i + 1]; const L = Math.hypot(bx - ax, bz - az); if (L < 0.05) continue; if (flip) { [ax, bx] = [bx, ax]; [az, bz] = [bz, az]; } f(ax, az, bx, bz, -(bz - az) / L, (bx - ax) / L, L); }
 }
-function roofAt(o: Out, b: Building, y: number, ox: number, oz: number, inset = 0) { void inset; const rings = b.rings.map((r) => Array.from(r, (v, i) => v - (i & 1 ? oz : ox))); for (const t of triangulate(rings)) { const k = o.count; for (let i = 0; i < 6; i += 2) { o.v(t[i], y, t[i + 1], 0, 1, 0); o.ex.uv.push(t[i], t[i + 1]); o.ex.fa.push(ROOF + b.style, b.seed, b.h, 0); } o.tri(k, k + 1, k + 2); } }
+/** 屋顶和架空层只按轮廓写顶点。两面共用三角化结果，背面法线和绕序取反。 */
+function roofAt(o: Out, b: Building, y: number, ox: number, oz: number, bottom?: number) {
+  const { points, faces } = facesOf(b.rings, ox, oz);
+  if (!faces.length) return;
+  const emit = (height: number, up: boolean) => {
+    const k = o.count;
+    for (const p of points) {
+      o.v(p.x, height, p.y, 0, up ? 1 : -1, 0);
+      o.ex.uv.push(p.x, p.y);
+      o.ex.fa.push(up ? ROOF + b.style : ROOF, b.seed, b.h, 0);
+    }
+    for (const [a,u,v] of faces) o.tri(k+a, k+(up ? u : v), k+(up ? v : u));
+  };
+  emit(y, true);
+  if (bottom !== undefined) emit(bottom, false);
+}
 /** 一片区域里所有建筑的主体，常驻显示 */
 export function massMesh(city: City, list: Building[], ox: number, oz: number): Mesh | null {
   const o = facadeOut();
   for (const b of list) {
     const y0 = b.base + b.min - (b.min ? 0 : 1.2), y1 = b.base + b.h;
     if (b.style === Style.Canopy) { roofAt(o, b, y1, ox, oz); b.rings.forEach((r, i) => edges(r, i > 0, (ax, az, bx, bz, nx, nz, L) => wallQuad(o, ax - ox, az - oz, bx - ox, bz - oz, y1 - 0.5, y1, nx, nz, L, 0, [Style.Canopy, b.seed, 0.5, L]))); continue; }
-    b.rings.forEach((r, i) => edges(r, i > 0, (ax, az, bx, bz, nx, nz, L) => wallQuad(o, ax - ox, az - oz, bx - ox, bz - oz, y0, y1, nx, nz, L, y0 - b.base, [b.style, b.seed, b.h, L]))); roofAt(o, b, y1, ox, oz);
-    if (b.min > 3) { const rings = b.rings.map((r) => Array.from(r, (v, i) => v - (i & 1 ? oz : ox))); for (const t of triangulate(rings)) { const k = o.count; for (let i = 0; i < 6; i += 2) { o.v(t[i], y0, t[i + 1], 0, -1, 0); o.ex.uv.push(t[i], t[i + 1]); o.ex.fa.push(ROOF, b.seed, b.h, 0); } o.tri(k, k + 2, k + 1); } }
+    b.rings.forEach((r, i) => edges(r, i > 0, (ax, az, bx, bz, nx, nz, L) => wallQuad(o, ax - ox, az - oz, bx - ox, bz - oz, y0, y1, nx, nz, L, y0 - b.base, [b.style, b.seed, b.h, L])));
+    roofAt(o, b, y1, ox, oz, b.min > 3 ? y0 : undefined);
   }
   return o.build();
 }
@@ -188,7 +232,7 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
 function pillar(quad: (p: number[][], n: [number, number, number], uv: number[], s: number) => void, x: number, z: number, y0: number, y1: number, a: number, b: number, rot: number) { const c = Math.cos(rot), s = Math.sin(rot), N = 8; for (let i = 0; i < N; i++) { const q0 = (i / N) * Math.PI * 2, q1 = ((i + 1) / N) * Math.PI * 2, P = (q: number): [number, number] => { const u = (Math.cos(q) * b) / 1.6, v = (Math.sin(q) * a) / 1.6; return [x + u * c + v * s, z - u * s + v * c]; }, A = P(q0), B = P(q1), m = (q0 + q1) / 2, nx = Math.cos(m) * c + Math.sin(m) * s, nz = -Math.cos(m) * s + Math.sin(m) * c; quad([[A[0], y0, A[1]], [A[0], y1, A[1]], [B[0], y1, B[1]], [B[0], y0, B[1]]], [nx, 0, nz], [i * 0.5, y0, i * 0.5, y1, i * 0.5 + 0.5, y1, i * 0.5 + 0.5, y0], WALL.deck); } }
 
 // ================================================================ 瓦片
-export function buildTile(city: City, t: number, density = 1): TileOut {
+export function buildTile(city: City, t: number): TileOut {
   const T = city.tile, ti = t % city.nx, tj = Math.floor(t / city.nx), ox = city.bounds[0] + ti * T, oz = city.bounds[1] + tj * T, d = city.tiles, rnd = makeRng(t * 31 + 7);
   const n0 = (tj * T) / city.cell, m0 = (ti * T) / city.cell, cn = T / city.cell; let flat = true; const h00 = city.terrain[n0 * city.gw + m0]; for (let j = 0; j <= cn && flat; j++) for (let i = 0; i <= cn; i++) if (Math.abs(city.terrain[(n0 + j) * city.gw + m0 + i] - h00) > 1) { flat = false; break; }
   const raster = new Uint8Array(BRES * BRES).fill(Surf.Base), g = new Out(['uv'], ['surf']), w = new Out([]), under = new Out(['uv'], ['surf']); let o = city.tileIdx[t]; const polyN = d[o], hl = d[o + 1]; let p = o + 2, q = p + hl; const nrm: [number, number, number] = [0, 1, 0];
@@ -230,7 +274,8 @@ export function buildTile(city: City, t: number, density = 1): TileOut {
   }
   for (const row of city.treeRows) { for (let i = 2; i < row.length; i += 2) { const dx = row[i] - row[i - 2], dz = row[i + 1] - row[i - 1], L = Math.hypot(dx, dz); for (let a = 3; a < L; a += 7) { const x = row[i - 2] + (dx * a) / L, z = row[i - 1] + (dz * a) / L; if (In(x, z) && S(x, z) !== Surf.Road && !city.wet(x, z)) tree(x, z, 0.8 + rnd() * 0.3, 0); } } }
   // 绿地、山林和小区里的树
-  const st = 7.2 / Math.sqrt(density); for (let j = 0; j < T / st; j++) for (let i = 0; i < T / st; i++) {
+  // 不同画质共用同一份树木位置和碰撞数据。远近细节由主镜头决定。
+  const st = 7.2; for (let j = 0; j < T / st; j++) for (let i = 0; i < T / st; i++) {
     const x = ox + (i + 0.15 + rnd() * 0.7) * st, z = oz + (j + 0.15 + rnd() * 0.7) * st, a = rnd(), e = rnd(); if (!In(x, z)) continue; const s = S(x, z), pr = s === Surf.Wood ? 0.92 : s === Surf.Grass ? 0.2 : s === Surf.Residential ? 0.2 : s === Surf.Farm ? 0.5 : s === Surf.Median ? 0.16 : s === Surf.Industrial ? 0.05 : s === Surf.Base ? 0.055 : 0; if (a > pr) continue;
     if (S(x + 1.6, z) === Surf.Road || S(x - 1.6, z) === Surf.Road || S(x, z + 1.6) === Surf.Road || S(x, z - 1.6) === Surf.Road || !free(x, z, 2)) continue; const wood = s === Surf.Wood; tree(x, z, wood ? 0.95 + e * 0.6 : s === Surf.Farm ? 0.5 + e * 0.2 : 0.7 + e * 0.5, wood ? (e < 0.72 ? 0 : 1) : s === Surf.Farm ? 0 : [0, 1, 2, 3, 0][Math.floor(e * 4.99)]);
   }
@@ -239,6 +284,29 @@ export function buildTile(city: City, t: number, density = 1): TileOut {
   // 停车场与地铁口的单车
   for (let j = 4; j < BRES - 4; j += 3) for (let i = 4; i < BRES - 4; i += 6) if (raster[j * BRES + i] === Surf.Parking && raster[(j + 2) * BRES + i] === Surf.Parking && raster[j * BRES + i + 3] === Surf.Parking && raster[j * BRES + i - 3] === Surf.Parking && hash2(i + t, j) < 0.42 && j % 9 !== 1) { const x = ox + i, z = oz + j; if (free(x, z, 1.4)) P.parked.push(i, y(x, z), j, Math.PI / 2, Math.floor(hash2(j, i + t) * 1000)); }
   for (const s of city.stations) for (const [ex, ez] of s.ent) { if (!In(ex, ez)) continue; for (let k = 0; k < 14; k++) { const a = (k / 14) * 6.28, x = ex + Math.cos(a) * 8, z = ez + Math.sin(a) * 8; if (S(x, z) !== Surf.Road && !city.wet(x, z) && free(x, z, 1) && rnd() < 0.6) P.bikes.push(x - ox, y(x, z), z - oz, a + 1.57, Math.floor(rnd() * 3)); } }
+
+  // 先决定所有随机落点再清理，移走候车区的灯杆或垃圾桶不会改变后续街景的随机序列。
+  const platforms: { x:number; z:number; r:number }[] = [];
+  for (const s of city.stations) for (const [x,z] of s.ent) {
+    if (x >= ox-8 && x < x1+8 && z >= oz-8 && z < z1+8) platforms.push({ x:x-ox, z:z-oz, r:4.75 });
+  }
+  const keepClear = (values: number[], step: number, pad: number, station = false) => {
+    let n = 0;
+    for (let i=0; i<values.length; i+=step) {
+      const x = values[i], z = values[i+2];
+      if (platforms.some(p => (x-p.x)**2 + (z-p.z)**2 < (p.r+pad)**2)) continue;
+      if (station) platforms.push({ x,z,r:3.2 });
+      if (n !== i) values.copyWithin(n,i,i+step);
+      n += step;
+    }
+    values.length = n;
+  };
+  keepClear(P.stop,5,3,true);
+  if (platforms.length) {
+    keepClear(trees,6,.5);
+    for (const key of ['lamp','bench','bin','bikes','planter'] as const) keepClear(P[key],5,.6);
+    keepClear(P.parked,5,2.3);
+  }
 
   const relief = facadeOut(), bits = new Out([], ['col']), signs: number[] = [], list = city.buildingsIn(ox, oz, x1 - 0.01, z1 - 0.01).filter((b) => In(b.cx, b.cz)); dressBuildings(city, list, ox, oz, raster, relief, bits, signs, P.ac);
   o = 0; const F = (a: number[]) => Float32Array.from(a); return { t, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };

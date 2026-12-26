@@ -20,6 +20,8 @@ export interface Deck { road: number; a: number; b: number }
 type Box = [number, number, number, number];
 interface Json { bounds: Box; tile: number; cell: number; nx: number; nz: number; kinds: string[]; strings: string[]; buildings: [number, number, number, number, number, number, number[][]][]; roads: [number, number, number, number, number, number[], number[], number[] | 0][]; nodes: number; decks: [number, number, number][]; stations: { name: string; x: number; z: number; ent: [number, number, string][] }[]; lines: [string, string, string[]][]; pois: [string, number, number, number][]; places: [number, number, number, number, number?][]; border: number[]; trees: number[][]; landmarks: Record<string, { c: [number, number]; box: Box; r: number[]; y: number } | null> }
 
+export type CityFiles = [json: ArrayBuffer, terrain: ArrayBuffer, tiles: ArrayBuffer];
+
 export const CAR_KINDS = 15; // 道路种类 0..14 走汽车
 export const K = { motorway: 0, trunk: 1, primary: 2, secondary: 3, tertiary: 4, residential: 5, unclassified: 6, living: 7, service: 8, motorwayLink: 9, trunkLink: 10, primaryLink: 11, secondaryLink: 12, tertiaryLink: 13, busway: 14, pedestrian: 15, footway: 16, path: 17, cycleway: 18, steps: 19, track: 20 } as const;
 
@@ -41,9 +43,10 @@ export interface DeckSeg { ax: number; az: number; ay: number; bx: number; bz: n
 export class City {
   bounds: Box; tile: number; cell: number; nx: number; nz: number; gw: number; gh: number; kinds: string[];
   buildings: Building[] = []; roads: Road[] = []; decks: Deck[]; stations: Station[]; lines: Line[]; pois: Poi[] = []; places: Place[]; border: number[]; treeRows: number[][]; landmarks: Json['landmarks']; nodeCount: number;
+  private nearbyWalls = new Set<number>();
   private bGrid = new Cells<number>(48); private dGrid = new Cells<DeckSeg>(48); private rGrid = new Cells<number>(96);
   /** 近处瓦片的 1 米地表类别栅格，由世界模块装入 */ readonly raster = new Map<number, Uint8Array>();
-  constructor(j: Json, readonly terrain: Int16Array, readonly tiles: Int16Array, readonly tileIdx: Uint32Array) {
+  constructor(j: Json, readonly terrain: Int16Array, readonly tiles: Int16Array, readonly tileIdx: Uint32Array, withPois = true) {
     this.bounds = j.bounds; this.tile = j.tile; this.cell = j.cell; this.nx = j.nx; this.nz = j.nz; this.gw = (j.nx * j.tile) / j.cell + 1; this.gh = (j.nz * j.tile) / j.cell + 1; this.kinds = j.kinds; this.border = j.border; this.treeRows = j.trees; this.landmarks = j.landmarks; this.nodeCount = j.nodes;
     const S = (i: number) => (i < 0 ? '' : j.strings[i]), un = (d: number[]) => { const o = new Float32Array(d.length); let x = 0, z = 0; for (let i = 0; i < d.length; i += 2) { x += d[i]; z += d[i + 1]; o[i] = x / 10; o[i + 1] = z / 10; } return o; };
     j.buildings.forEach((b, id) => {
@@ -58,13 +61,13 @@ export class City {
     for (const d of this.decks) { const r = this.roads[d.road]; for (let i = d.a; i < d.b; i++) { const ax = r.p[i * 2], az = r.p[i * 2 + 1], bx = r.p[i * 2 + 2], bz = r.p[i * 2 + 3], hw = r.w / 2 + (r.kind < CAR_KINDS ? 0.5 : 0.1), L = Math.hypot(bx - ax, bz - az); if (L < 0.01) continue; this.dGrid.add([Math.min(ax, bx) - hw, Math.min(az, bz) - hw, Math.max(ax, bx) + hw, Math.max(az, bz) + hw], { ax, az, ay: r.y![i], bx, bz, by: r.y![i + 1], hw, L, road: d.road }); } }
     this.lines = j.lines.map(([name, color, stops]) => ({ name, color, stops })); this.stations = j.stations.map((s) => ({ ...s, lines: this.lines.map((l, i) => (l.stops.includes(s.name) ? i : -1)).filter((i) => i >= 0) }));
     this.places = j.places.map((p) => ({ name: S(p[0]), x: p[1], z: p[2], kind: p[3], r: p[4] ?? 0 }));
-    j.pois.forEach(([kind, n, x, z]) => { const q = this.doorOf(x, z); if (q || kind === 'sight' || kind === 'museum') this.pois.push({ id: this.pois.length, kind, name: S(n), x, z, ...(q ?? { dx: x, dz: z, nx: 0, nz: 1, b: -1 }) }); });
+    if (withPois) j.pois.forEach(([kind, n, x, z]) => { const q = this.doorOf(x, z); if (q || kind === 'sight' || kind === 'museum') this.pois.push({ id: this.pois.length, kind, name: S(n), x, z, ...(q ?? { dx: x, dz: z, nx: 0, nz: 1, b: -1 }) }); });
   }
-  static async load(base: string, onProgress: (p: number) => void = () => {}): Promise<City> {
+  static async read(base: string, onProgress: (p: number) => void = () => {}): Promise<CityFiles> {
     let done = 0; const get = async (f: string) => { const r = await fetch(base + f); if (!r.ok) throw new Error(`地图文件 ${f} 读取失败（${r.status}）`); const b = await r.arrayBuffer(); onProgress(++done / 3); return b; };
-    const [j, t, g] = await Promise.all([get('city.json'), get('terrain.bin'), get('tiles.bin')]); return City.from(j, t, g);
+    return Promise.all([get('city.json'), get('terrain.bin'), get('tiles.bin')]);
   }
-  static from(j: ArrayBuffer, t: ArrayBuffer, g: ArrayBuffer) { const json = JSON.parse(new TextDecoder().decode(j)) as Json, n = json.nx * json.nz + 1; return new City(json, new Int16Array(t), new Int16Array(g, n * 4), new Uint32Array(g, 0, n)); }
+  static from(j: ArrayBuffer, t: ArrayBuffer, g: ArrayBuffer, withPois = true) { const json = JSON.parse(new TextDecoder().decode(j)) as Json, n = json.nx * json.nz + 1; return new City(json, new Int16Array(t), new Int16Array(g, n * 4), new Uint32Array(g, 0, n), withPois); }
 
   // ---------------------------------------------------------------- 高度
   /** 地形高度（不含路缘），按运行时网格的对角线三角化插值 */
@@ -81,6 +84,14 @@ export class City {
     const s = this.surface(x, z); let h = this.ground(x, z) + (s === Surf.Road ? 0 : CURB); if (s === Surf.Water) h -= WATER_DROP + 1.2; else if (s === Surf.Sea) h = -1.3;
     for (const d of this.dGrid.at(x, z)) { const q = this.onDeck(d, x, z); if (q !== null && q <= y + 0.75 && q > h) h = q; } return h;
   }
+  /** 回到上次离开的道路层。高度只用作选层提示，落点仍贴合当前路面。 */
+  spawnHeight(x: number, z: number, saved?: number) {
+    const known = typeof saved === 'number' && Number.isFinite(saved);
+    const y = this.heightAt(x, z, known ? saved : this.ground(x,z) + .3);
+    // 尚未加载道路栅格时，默认路沿会使停在远处的车浮起 15 厘米。
+    if (known && Math.abs(saved-y) <= CURB + .01 && !this.raster.has(this.tileOf(x,z))) return saved;
+    return y;
+  }
   private onDeck(d: DeckSeg, x: number, z: number): number | null { const ux = (d.bx - d.ax) / d.L, uz = (d.bz - d.az) / d.L, px = x - d.ax, pz = z - d.az, t = px * ux + pz * uz, s = px * uz - pz * ux; if (t < -d.hw * 0.5 || t > d.L + d.hw * 0.5 || Math.abs(s) > d.hw) return null; return d.ay + (d.by - d.ay) * clamp(t / d.L) + 0.02; }
   /** 头顶最低的桥底 */
   ceilingAt(x: number, z: number, y: number): number { let c = Infinity; for (const d of this.dGrid.at(x, z)) { const q = this.onDeck(d, x, z); if (q !== null && q > y + 1.6) c = Math.min(c, q - 0.9); } return c; }
@@ -93,16 +104,26 @@ export class City {
   /** 把半径 r 的圆推出建筑和水面。y 是脚底高度 */
   resolve(p: { x: number; z: number }, y: number, r: number, tall = 1.7): boolean {
     let hit = false;
-    for (const id of this.bGrid.near(p.x - r, p.z - r, p.x + r, p.z + r)) {
+    this.nearbyWalls.clear();
+    for (const id of this.bGrid.near(p.x - r, p.z - r, p.x + r, p.z + r, this.nearbyWalls)) {
       const b = this.buildings[id]; if (b.style === Style.Canopy || p.x < b.box[0] - r || p.x > b.box[2] + r || p.z < b.box[1] - r || p.z > b.box[3] + r || y > b.base + b.h - 0.3 || y + tall < b.base + b.min) continue;
-      const inside = inRing(b.rings[0], p.x, p.z) && !b.rings.slice(1).some((h) => inRing(h, p.x, p.z)); let bd = Infinity, qx = 0, qz = 0;
-      for (const g of b.rings) for (let i = 0, j = g.length - 2; i < g.length; j = i, i += 2) { const ax = g[j], az = g[j + 1], ex = g[i] - ax, ez = g[i + 1] - az, t = clamp(((p.x - ax) * ex + (p.z - az) * ez) / (ex * ex + ez * ez || 1)), cx = ax + ex * t, cz = az + ez * t, d = Math.hypot(p.x - cx, p.z - cz); if (d < bd) { bd = d; qx = cx; qz = cz; } }
-      if (inside) { const d = bd || 1e-6; p.x += ((qx - p.x) / d) * (bd + r); p.z += ((qz - p.z) / d) * (bd + r); hit = true; } else if (bd < r && bd > 1e-6) { p.x = qx + ((p.x - qx) / bd) * r; p.z = qz + ((p.z - qz) / bd) * r; hit = true; }
+      const inside = inRing(b.rings[0], p.x, p.z) && !b.rings.some((h, i) => i > 0 && inRing(h, p.x, p.z));
+      let bd = Infinity, qx = 0, qz = 0, normalX = 0, normalZ = 0;
+      for (const g of b.rings) for (let i = 0, j = g.length - 2; i < g.length; j = i, i += 2) { const ax = g[j], az = g[j + 1], ex = g[i] - ax, ez = g[i + 1] - az, t = clamp(((p.x - ax) * ex + (p.z - az) * ez) / (ex * ex + ez * ez || 1)), cx = ax + ex * t, cz = az + ez * t, d = Math.hypot(p.x - cx, p.z - cz); if (d < bd) {
+        bd = d; qx = cx; qz = cz;
+        if (d < 1e-6) {
+          const length = Math.hypot(ex, ez) || 1;
+          const side = (ringArea(g) > 0) === (g === b.rings[0]) ? 1 : -1;
+          normalX = side * ez / length; normalZ = -side * ex / length;
+        }
+      } }
+      if (bd < 1e-6) { p.x += normalX * r; p.z += normalZ * r; hit = true; }
+      else if (inside) { const d = bd; p.x += ((qx - p.x) / d) * (bd + r); p.z += ((qz - p.z) / d) * (bd + r); hit = true; } else if (bd < r && bd > 1e-6) { p.x = qx + ((p.x - qx) / bd) * r; p.z = qz + ((p.z - qz) / bd) * r; hit = true; }
     }
     return hit;
   }
-  insideBuilding(x: number, z: number, m = 0): Building | null { for (const id of this.bGrid.near(x - m, z - m, x + m, z + m)) { const b = this.buildings[id]; if (b.style !== Style.Canopy && b.min < 3 && inRing(b.rings[0], x, z)) return b; } return null; }
-  /** 线段与建筑、桥板求交，返回 0..1，未命中为 1 */
+  insideBuilding(x: number, z: number, m = 0): Building | null { for (const id of this.bGrid.near(x - m, z - m, x + m, z + m)) { const b = this.buildings[id]; if (b.style !== Style.Canopy && b.min < 3 && inRing(b.rings[0], x, z) && !b.rings.some((h, i) => i > 0 && inRing(h, x, z))) return b; } return null; }
+  /** 线段与建筑求交，返回 0..1，未命中为 1 */
   ray(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number {
     let t = 1; for (const id of this.bGrid.near(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz))) {
       const b = this.buildings[id], y0 = b.base + (b.style === Style.Canopy ? b.h - 0.6 : b.min), y1 = b.base + b.h;

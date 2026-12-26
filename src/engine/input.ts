@@ -3,7 +3,7 @@ export class Input {
   keys = new Set<string>(); private pressed = new Set<string>(); dx = 0; dy = 0; wheel = 0; locked = false; enabled = true; sensitivity = 1; private drag = false; onLockLost: () => void = () => {};
   constructor(private el: HTMLElement) {
     addEventListener('keydown', (e) => { if (e.target instanceof HTMLInputElement) return; if (['Tab', 'Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault(); if (!e.repeat) this.pressed.add(e.code); this.keys.add(e.code); });
-    addEventListener('keyup', (e) => this.keys.delete(e.code)); addEventListener('blur', () => this.keys.clear());
+    addEventListener('keyup', (e) => this.keys.delete(e.code)); addEventListener('blur', () => this.reset());
     el.addEventListener('mousedown', (e) => { if (!this.enabled) return; this.drag = true; if (e.button === 0) { this.pressed.add('Mouse0'); this.keys.add('Mouse0'); } this.lock(); });
     addEventListener('mouseup', () => { this.drag = false; this.keys.delete('Mouse0'); });
     addEventListener('mousemove', (e) => { if (!this.enabled || !(this.locked || this.drag)) return; if (Math.abs(e.movementX) > 400) return; this.dx += e.movementX; this.dy += e.movementY; });
@@ -17,5 +17,6 @@ export class Input {
   /** 关窗口的那一下按键不带进游戏 */
   flush() { this.pressed.clear(); }
   axis(): [number, number] { if (!this.enabled) return [0, 0]; const k = this.keys; return [(k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0), (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0)]; }
+  reset() { this.keys.clear(); this.drag = false; this.endFrame(); }
   endFrame() { this.pressed.clear(); this.dx = this.dy = this.wheel = 0; }
 }

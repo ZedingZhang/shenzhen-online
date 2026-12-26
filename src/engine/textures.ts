@@ -7,14 +7,26 @@ const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3
 
 /** 可平铺的分形噪声，返回 size×size 的 0..1 数组 */
 export function fractal(size: number, base: number, octaves: number, seed: number, gain = 0.5): Float32Array {
-  const out = new Float32Array(size * size); let amp = 1, tot = 0;
+  const out = new Float32Array(size * size);
+  const lo = new Uint32Array(size), hi = new Uint32Array(size), weight = new Float64Array(size);
+  let amp = 1, tot = 0;
   for (let o = 0; o < octaves; o++) {
     const p = base << o; if (p > size) break;
     const r = makeRng(seed + o * 101), lat = new Float32Array(p * p); for (let i = 0; i < lat.length; i++) lat[i] = r();
     const k = p / size;
-    for (let y = 0; y < size; y++) {
-      const v = y * k, y0 = Math.floor(v), fy = v - y0, sy = fy * fy * (3 - 2 * fy), a = (y0 % p) * p, b = ((y0 + 1) % p) * p;
-      for (let x = 0; x < size; x++) { const u = x * k, x0 = Math.floor(u), fx = u - x0, sx = fx * fx * (3 - 2 * fx), x1 = (x0 + 1) % p; out[y * size + x] += amp * lerp(lerp(lat[a + x0], lat[a + x1], sx), lerp(lat[b + x0], lat[b + x1], sx), sy); }
+    // 横纵坐标使用相同的周期与平滑权重，每个八度只计算一行。
+    for (let i=0; i<size; i++) {
+      const t = i*k, j = Math.floor(t), f = t-j;
+      lo[i] = j;
+      hi[i] = j+1 === p ? 0 : j+1;
+      weight[i] = f*f*(3-2*f);
+    }
+    for (let y=0; y<size; y++) {
+      const a = lo[y]*p, b = hi[y]*p, sy = weight[y], row = y*size;
+      for (let x=0; x<size; x++) {
+        const x0 = lo[x], x1 = hi[x], sx = weight[x];
+        out[row+x] += amp * lerp(lerp(lat[a+x0],lat[a+x1],sx), lerp(lat[b+x0],lat[b+x1],sx), sy);
+      }
     }
     tot += amp; amp *= gain;
   }
@@ -35,11 +47,21 @@ function paint(size: number, fn: (i: number, x: number, y: number) => RGB | numb
   g.putImageData(im, 0, 0); return c;
 }
 export function normalFrom(h: Float32Array, size: number, strength: number): THREE.CanvasTexture {
-  return tex(paint(size, (_, x, y) => {
-    const l = h[y * size + ((x + size - 1) % size)], r = h[y * size + ((x + 1) % size)], u = h[((y + size - 1) % size) * size + x], d = h[((y + 1) % size) * size + x];
-    const nx = (l - r) * strength, ny = (d - u) * strength, L = Math.hypot(nx, ny, 1);
-    return [(nx / L) * 127 + 128, (ny / L) * 127 + 128, (1 / L) * 127 + 128];
-  }), false);
+  const c = canvas(size), g = c.getContext('2d')!, im = g.createImageData(size,size), d = im.data;
+  for (let y=0; y<size; y++) {
+    const row = y*size, above = ((y+size-1)%size)*size, below = ((y+1)%size)*size;
+    for (let x=0; x<size; x++) {
+      const nx = (h[row + (x ? x-1 : size-1)] - h[row + (x+1 === size ? 0 : x+1)]) * strength;
+      const ny = (h[below+x] - h[above+x]) * strength;
+      const length = Math.sqrt(nx*nx + ny*ny + 1), i = 4*(row+x);
+      d[i] = (nx/length)*127 + 128;
+      d[i+1] = (ny/length)*127 + 128;
+      d[i+2] = (1/length)*127 + 128;
+      d[i+3] = 255;
+    }
+  }
+  g.putImageData(im,0,0);
+  return tex(c,false);
 }
 const mix = (a: RGB, b: RGB, t: number): RGB => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 
@@ -47,16 +69,23 @@ export interface Pbr { map: THREE.Texture; normalMap?: THREE.Texture }
 const cache = new Map<string, Pbr>();
 const memo = (k: string, f: () => Pbr) => { let v = cache.get(k); if (!v) cache.set(k, (v = f())); return v; };
 
+/** 地表贴图已合并进纹理数组，不再让缓存长期持有它们的原始 canvas。 */
+export function releaseBaked(maps: (Pbr | null)[]) {
+  for (const [key,entry] of cache) if (maps.includes(entry)) cache.delete(key);
+}
+
 export const grassTex = () => memo('grass', () => {
   const S = 512, n1 = fractal(S, 4, 5, 11), n2 = fractal(S, 64, 3, 12, 0.7), r = makeRng(5);
-  const c = paint(S, (i) => { const t = n1[i] * 0.55 + n2[i] * 0.45; const p = mix(hex('#4c6a2c'), hex('#86a24a'), t); const k = 0.86 + n2[i] * 0.28; return [p[0] * k, p[1] * k, p[2] * k]; });
+  const dark = hex('#4c6a2c'), light = hex('#86a24a');
+  const c = paint(S, (i) => { const t = n1[i] * 0.55 + n2[i] * 0.45; const p = mix(dark,light,t); const k = 0.86 + n2[i] * 0.28; return [p[0] * k, p[1] * k, p[2] * k]; });
   const g = c.getContext('2d')!;
   for (let i = 0; i < 9000; i++) { const x = r() * S, y = r() * S, a = r() * 6.28, L = 4 + r() * 8; g.strokeStyle = r() < 0.5 ? `rgba(150,178,86,${0.1 + r() * 0.22})` : `rgba(44,66,22,${0.1 + r() * 0.22})`; g.lineWidth = 1 + r(); g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * L, y + Math.sin(a) * L); g.stroke(); }
   return { map: tex(c), normalMap: normalFrom(n2, S, 3) };
 });
 export const forestTex = () => memo('forest', () => {
   const S = 512, n1 = fractal(S, 4, 5, 21), n2 = fractal(S, 32, 4, 22, 0.7), r = makeRng(8);
-  const c = paint(S, (i) => { const t = n1[i] * 0.6 + n2[i] * 0.4; return mix(hex('#3a4a22'), hex('#6d7440'), t); });
+  const dark = hex('#3a4a22'), light = hex('#6d7440');
+  const c = paint(S, (i) => { const t = n1[i] * 0.6 + n2[i] * 0.4; return mix(dark,light,t); });
   const g = c.getContext('2d')!;
   for (let i = 0; i < 2600; i++) { const x = r() * S, y = r() * S; g.save(); g.translate(x, y); g.rotate(r() * 6.28); g.fillStyle = [`rgba(128,96,48,.55)`, `rgba(96,72,36,.5)`, `rgba(86,112,48,.55)`, `rgba(160,120,60,.4)`][(r() * 4) | 0]; g.beginPath(); g.ellipse(0, 0, 2 + r() * 4, 1 + r() * 2, 0, 0, 7); g.fill(); g.restore(); }
   return { map: tex(c), normalMap: normalFrom(n2, S, 4) };
@@ -139,9 +168,6 @@ export const railTex = () => memo('rail', () => {
   for (let i = 0; i < 8; i++) g.fillRect(i * 16 + 5, 0, 5, 128); g.fillRect(0, 100, 128, 7); g.fillRect(0, 0, 128, 12);
   return { map: tex(c) };
 }).map;
-/** 圆形柔光点（灯光晕、萤火虫、脚下阴影共用） */
-export const glowTex = () => memo('glow', () => { const c = canvas(128), g = c.getContext('2d')!, k = g.createRadialGradient(64, 64, 0, 64, 64, 64); k.addColorStop(0, 'rgba(255,255,255,1)'); k.addColorStop(0.25, 'rgba(255,255,255,.45)'); k.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = k; g.fillRect(0, 0, 128, 128); return { map: tex(c, false, false) }; }).map;
-
 export const FONT = '"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif';
 /** 招牌图集：把一批文字排进一张大贴图，返回每条的 uv 矩形和宽高比 */
 export function signAtlas(items: { text: string; bg: string; fg: string; sub?: string }[]): { tex: THREE.Texture; uv: { u0: number; v0: number; u1: number; v1: number; ar: number }[] } {

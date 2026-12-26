@@ -1,9 +1,10 @@
 // 存档与数值。
 import type { Look } from '../actors/humanoid';
 import { clamp } from '../util/math';
-export interface Parked { x: number; z: number; yaw: number }
+/** 高度只用于区分桥上、桥下。旧存档缺少 y 时仍在地面恢复。 */
+export interface Parked { x: number; y?: number; z: number; yaw: number }
 export interface Save {
-  v: 1; name: string; look: Look; day: number; hour: number; x: number; z: number; yaw: number; money: number; sat: number; energy: number; mood: number; home: string | null; quest: number;
+  v: 1; name: string; look: Look; day: number; hour: number; x: number; y?: number; z: number; yaw: number; money: number; sat: number; energy: number; mood: number; home: string | null; quest: number;
   scooter: null | { own: boolean; until: number; at: Parked | null }; car: null | { until: number; at: Parked | null; color: number };
   office: null | { level: number; perf: number; days: number; last: number }; rider: { n: number; good: number; on: number }; driver: { n: number; rate: number }; sights: Record<string, { day: number; hour: number; img: string }>; volunteer: { n: number; last: number }; flags: Record<string, number>; metro: number; meals: number; log: string[];
 }

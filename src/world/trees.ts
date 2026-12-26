@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { CURB, Surf, type City } from './city';
 import { hash2, makeRng } from '../util/math';
 import * as T from '../engine/textures';
+import { InstanceBatch } from './instanceBatch';
 
 type V3 = [number, number, number];
 const GN = 'float gh(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); } float gn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(gh(i), gh(i+vec2(1,0)), f.x), mix(gh(i+vec2(0,1)), gh(i+vec2(1,1)), f.x), f.y); }';
@@ -58,25 +59,46 @@ function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
   return g.build();
 }
 
-interface Chunk { cx: number; cz: number; lod: (THREE.InstancedMesh | null)[]; kind: number }
+interface Chunk {
+  cx: number; cz: number; mesh: THREE.InstancedMesh;
+  level: number; kind: number; distant: boolean;
+}
 export class Trees {
   readonly uTime = { value: 0 }; readonly uWind = { value: 1 }; range = 90; far = 620; private mat: THREE.MeshStandardMaterial; private depth: THREE.MeshDepthMaterial; private geos: THREE.BufferGeometry[][]; private chunks = new Map<number, Chunk[]>();
+  readonly group = new THREE.Group();
+  private distant: InstanceBatch[];
+  private dirty = new Set<number>();
+  private view = new THREE.Frustum();
+  private clip = new THREE.Matrix4();
   constructor() {
     this.mat = this.material(); this.depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: this.mat.map, alphaTest: 0.42, side: THREE.DoubleSide }); this.geos = [0, 1, 2, 3, 4, 5].map((k) => [treeGeo(k, 0), treeGeo(k, 1), treeGeo(k, 2)]);
+    this.distant = this.geos.map(lods => new InstanceBatch(this.group, lods[2], this.mat, false, 256));
   }
   /** 装入一块瓦片的树：data 每 6 个数一棵（x,y,z,缩放,朝向,树种），坐标相对 parent */
   add(tile: number, data: Float32Array, parent: THREE.Object3D, ox: number, oz: number) {
     const S = 128, map = new Map<string, number[]>(); for (let i = 0; i < data.length; i += 6) { const k = `${Math.floor(data[i] / S)},${Math.floor(data[i + 2] / S)},${data[i + 5]}`, a = map.get(k); if (a) a.push(i); else map.set(k, [i]); }
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color(), out: Chunk[] = [];
     for (const [k, ids] of map) {
-      const [a, b, kind] = k.split(',').map(Number), mat = new Float32Array(ids.length * 16), cols = new Float32Array(ids.length * 3); let sphere: THREE.Sphere | null = null;
-      ids.forEach((o, i) => { const s = data[o + 3], h = hash2(o, tile), h2 = hash2(o + 9, tile); m.compose(new THREE.Vector3(data[o], data[o + 1], data[o + 2]), q.setFromAxisAngle(up, data[o + 4]), new THREE.Vector3(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); m.toArray(mat, i * 16); const v = 1.12 + h2 * 0.5; col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2)).toArray(cols, i * 3); });
-      const im = new THREE.InstancedBufferAttribute(mat, 16), ic = new THREE.InstancedBufferAttribute(cols, 3), lod = [0, 1, 2].map((l) => { const me = new THREE.InstancedMesh(this.geos[kind][l], this.mat, 0); me.instanceMatrix = im; me.instanceColor = ic; me.count = ids.length; if (!sphere) { me.computeBoundingSphere(); sphere = me.boundingSphere; } else me.boundingSphere = sphere.clone(); me.receiveShadow = l === 0; me.castShadow = l < 2 && kind < 4; me.customDepthMaterial = this.depth; me.visible = false; if (l < 2 && kind < 4) me.layers.enable(1); parent.add(me); return me; });
-      out.push({ cx: ox + (a + 0.5) * S, cz: oz + (b + 0.5) * S, lod, kind });
+      const [a, b, kind] = k.split(',').map(Number), mat = new Float32Array(ids.length * 16), cols = new Float32Array(ids.length * 3); const pos = new THREE.Vector3(), scale = new THREE.Vector3();
+      ids.forEach((o, i) => { const s = data[o + 3], h = hash2(o, tile), h2 = hash2(o + 9, tile); m.compose(pos.set(data[o], data[o + 1], data[o + 2]), q.setFromAxisAngle(up, data[o + 4]), scale.set(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); m.toArray(mat, i * 16); const v = 1.12 + h2 * 0.5; col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2)).toArray(cols, i * 3); });
+      // 每个分块只挂一个实例网格。切换细节仅换共享几何，不复制矩阵和包围体。
+      const mesh = new THREE.InstancedMesh(this.geos[kind][0], this.mat, 0);
+      mesh.instanceMatrix = new THREE.InstancedBufferAttribute(mat, 16);
+      mesh.instanceColor = new THREE.InstancedBufferAttribute(cols, 3);
+      mesh.count = ids.length;
+      mesh.computeBoundingSphere();
+      mesh.boundingSphere!.radius += 2; // 低模叶片较宽，给风摆也留一点余量
+      mesh.customDepthMaterial = this.depth;
+      mesh.visible = false;
+      parent.add(mesh);
+      out.push({ cx: ox + (a + 0.5) * S, cz: oz + (b + 0.5) * S, mesh, level: -1, kind, distant: false });
     }
     this.chunks.set(tile, out);
   }
-  remove(tile: number) { for (const c of this.chunks.get(tile) ?? []) for (const m of c.lod) { m!.removeFromParent(); m!.dispose(); } this.chunks.delete(tile); }
+  remove(tile: number) {
+    for (const c of this.chunks.get(tile) ?? []) if (c.distant) this.dirty.add(c.kind);
+    this.chunks.delete(tile); // 由 World.drop 统一释放分块实例缓冲区
+  }
   private material() {
     const m = new THREE.MeshStandardMaterial({ map: T.foliageAtlas(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0 }); m.alphaToCoverage = true; m.envMapIntensity = 0.5;
     m.onBeforeCompile = (s) => {
@@ -99,9 +121,41 @@ export class Trees {
     };
     return m;
   }
-  update(cam: THREE.Vector3, time: number) {
+  update(camera: THREE.PerspectiveCamera, time: number) {
     this.uTime.value = time;
-    for (const list of this.chunks.values()) for (const c of list) { const d = Math.max(Math.abs(cam.x - c.cx), Math.abs(cam.z - c.cz)) - 64, small = c.kind >= 4 ? 0.45 : 1, l = d < this.range * small ? 0 : d < this.range * 3.2 * small ? 1 : d < this.far * small ? 2 : 3; for (let i = 0; i < 3; i++) c.lod[i]!.visible = i === l; }
+    const cam = camera.position;
+    this.view.setFromProjectionMatrix(this.clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const list of this.chunks.values()) for (const c of list) {
+      const dx = Math.max(0, Math.abs(cam.x - c.cx) - 64), dz = Math.max(0, Math.abs(cam.z - c.cz) - 64);
+      const small = c.kind >= 4 ? 0.45 : 1;
+      const d2 = (dx * dx + dz * dz) / (small * small);
+      const level = d2 < this.range ** 2 ? 0 : d2 < (this.range * 3.2) ** 2 ? 1 : d2 < this.far ** 2 ? 2 : 3;
+      // 近景还要投射阴影和参与倒影，保留独立包围球。最远一级仅在主镜头绘制。
+      const distant = level === 2 && this.view.intersectsObject(c.mesh);
+      if (c.distant !== distant) {
+        c.distant = distant;
+        this.dirty.add(c.kind);
+      }
+      if (c.level === level) continue;
+      const mesh = c.mesh;
+      c.level = level;
+      mesh.visible = level < 2;
+      if (!mesh.visible) continue;
+      mesh.geometry = this.geos[c.kind][level];
+      mesh.receiveShadow = level === 0;
+      mesh.castShadow = level < 2 && c.kind < 4;
+      if (mesh.castShadow) mesh.layers.enable(1);
+      else mesh.layers.disable(1);
+    }
+    if (!this.dirty.size) return;
+    for (const kind of this.dirty) this.distant[kind].begin();
+    for (const list of this.chunks.values()) for (const c of list) {
+      if (!c.distant || !this.dirty.has(c.kind)) continue;
+      const offset = c.mesh.parent!.position;
+      this.distant[c.kind].append(c.mesh, offset.x, offset.z);
+    }
+    for (const kind of this.dirty) this.distant[kind].end();
+    this.dirty.clear();
   }
 }
 
@@ -109,6 +163,11 @@ export class Trees {
 export class Grass {
   mesh: THREE.Mesh; readonly uTime = { value: 0 }; private readonly uP = { value: new THREE.Vector3() }; private readonly uR = { value: 30 };
   private n = 0; private cs = 0.3; private cx = 1e9; private cz = 1e9; private inst!: THREE.InstancedBufferAttribute; private readonly tuft: THREE.BufferGeometry;
+  // 环形格索引 → 紧凑的 GPU 实例索引以及其逆表，空地不占绘制名额。
+  private slots = new Int32Array(0);
+  private cells = new Int32Array(0);
+  private live = 0;
+  private density = 0;
   constructor(private c: City) {
     const p: number[] = [], nr: number[] = [], h: number[] = [], idx: number[] = [], r = makeRng(3);
     for (let i = 0; i < 7; i++) { // 一簇七片细叶，分段弯曲
@@ -135,24 +194,64 @@ export class Grass {
           reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.1,1.15,.5) * directLight.color * min(pow(max(dot(normalize(vViewPosition), -directionalLights[0].direction), 0.), 3.), .5) * .2 * vH * vG.w; reflectedLight.directSpecular *= .25; reflectedLight.indirectSpecular *= .4;
           #endif`);
     };
-    this.mesh = new THREE.Mesh(g, m); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true; this.setDensity(1);
+    this.mesh = new THREE.Mesh(g, m); this.mesh.frustumCulled = false; this.mesh.receiveShadow = true;
   }
   /** 密度 1 约为每平方米 11 簇 */
   setDensity(d: number) {
+    if (this.density === d) return;
+    this.density = d;
     const R = d >= 1 ? 27 : 22; this.cs = 0.3 / Math.sqrt(d); this.n = Math.ceil((2 * R) / this.cs); this.uR.value = R; const g = new THREE.InstancedBufferGeometry(); for (const k of ['position', 'normal', 'ht']) g.setAttribute(k, this.tuft.getAttribute(k)); g.setIndex(this.tuft.index);
-    this.inst = new THREE.InstancedBufferAttribute(new Float32Array(this.n * this.n * 4), 4).setUsage(THREE.DynamicDrawUsage); g.setAttribute('inst', this.inst); g.instanceCount = this.n * this.n; if (this.mesh.geometry !== this.tuft) this.mesh.geometry.dispose(); this.mesh.geometry = g; this.cx = 1e9;
+    this.inst = new THREE.InstancedBufferAttribute(new Float32Array(this.n * this.n * 4), 4).setUsage(THREE.DynamicDrawUsage); g.setAttribute('inst', this.inst); this.slots = new Int32Array(this.n * this.n).fill(-1);
+    this.cells = new Int32Array(this.slots.length);
+    g.instanceCount = this.live = 0; if (this.mesh.geometry !== this.tuft) this.mesh.geometry.dispose(); this.mesh.geometry = g; this.cx = 1e9;
+  }
+  /** 生成时缺少脚下的瓦片。它到达后即使角色没移动也要补上草丛。 */
+  invalidate(ox: number, oz: number) {
+    const x = this.cx * this.cs, z = this.cz * this.cs, r = this.uR.value + 2;
+    if (x + r >= ox && x - r <= ox + this.c.tile && z + r >= oz && z - r <= oz + this.c.tile) this.cx = 1e9;
   }
   private cell(gx: number, gz: number) {
-    const n = this.n, a = this.inst.array as Float32Array, o = ((((gz % n) + n) % n) * n + (((gx % n) + n) % n)) * 4, x = (gx + hash2(gz, gx)) * this.cs, z = (gz + hash2(gx + 7, gz)) * this.cs, s = this.c.surface(x, z), k = hash2(gx, gz), ok = (s === Surf.Grass || s === Surf.Median || (s === Surf.Wood && k < 0.5)) && this.edge(x, z);
-    a[o] = x; a[o + 1] = ok ? this.c.ground(x, z) + CURB : -50; a[o + 2] = z; a[o + 3] = ok ? Math.floor(75 + k * 70) + hash2(gz + 3, gx) * 0.999 : 0;
+    const n = this.n, a = this.inst.array as Float32Array;
+    const cell = ((gz % n + n) % n) * n + (gx % n + n) % n;
+    let slot = this.slots[cell];
+    const x = (gx + hash2(gz, gx)) * this.cs, z = (gz + hash2(gx + 7, gz)) * this.cs;
+    const s = this.c.surface(x, z), k = hash2(gx, gz);
+    if (!(s === Surf.Grass || s === Surf.Median || (s === Surf.Wood && k < 0.5)) || !this.edge(x, z)) {
+      if (slot >= 0) {
+        // 用最后一簇补洞，无需搬动其余格子。
+        const last = --this.live;
+        if (slot !== last) {
+          a.copyWithin(slot * 4, last * 4, last * 4 + 4);
+          this.cells[slot] = this.cells[last];
+          this.slots[this.cells[slot]] = slot;
+        }
+        this.slots[cell] = -1;
+      }
+      return;
+    }
+    if (slot < 0) {
+      slot = this.live++;
+      this.slots[cell] = slot;
+      this.cells[slot] = cell;
+    }
+    this.inst.setXYZW(slot, x, this.c.ground(x, z) + CURB, z, Math.floor(75 + k * 70) + hash2(gz + 3, gx) * 0.999);
   }
   /** 贴着路缘的半格不种，免得草叶穿到路面上 */
   private edge(x: number, z: number) { const G = (s: Surf) => s === Surf.Grass || s === Surf.Wood || s === Surf.Median; return G(this.c.surface(x + 0.5, z)) && G(this.c.surface(x - 0.5, z)) && G(this.c.surface(x, z + 0.5)) && G(this.c.surface(x, z - 0.5)); }
   update(p: THREE.Vector3, time: number) {
     this.uTime.value = time; this.uP.value.copy(p); const x = Math.floor(p.x / this.cs), z = Math.floor(p.z / this.cs), dx = x - this.cx, dz = z - this.cz, n = this.n, h = n >> 1; if (Math.abs(dx) < 3 && Math.abs(dz) < 3) return;
     const all = Math.abs(dx) >= n || Math.abs(dz) >= n, x0 = x - h, z0 = z - h; this.cx = x; this.cz = z;
-    if (all) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) this.cell(x0 + i, z0 + j);
+    if (all) {
+      this.slots.fill(-1);
+      this.live = 0;
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) this.cell(x0 + i, z0 + j);
+    }
     else { for (let k = 0; k < Math.abs(dx); k++) { const gx = dx > 0 ? x0 + n - 1 - k : x0 + k; for (let j = 0; j < n; j++) this.cell(gx, z0 + j); } for (let k = 0; k < Math.abs(dz); k++) { const gz = dz > 0 ? z0 + n - 1 - k : z0 + k; for (let i = 0; i < n; i++) this.cell(x0 + i, gz); } }
-    this.inst.needsUpdate = true;
+    (this.mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = this.live;
+    this.inst.clearUpdateRanges();
+    if (this.live) {
+      this.inst.addUpdateRange(0, this.live * 4);
+      this.inst.needsUpdate = true;
+    }
   }
 }
