@@ -4,6 +4,7 @@ import { footGround } from '../actors/walk';
 import { playerAxles } from '../actors/dynamics';
 import type { Traffic } from './traffic';
 import type { Peds } from './peds';
+import type { Walker } from './pedestrianPhysics';
 import { CAR_SIZE } from './vehicles';
 import { ContactShadows } from './contact';
 import { Surf, type City } from './city';
@@ -125,11 +126,22 @@ export class MotionFx {
     }
   }
 
+  private impactShadow(w: Walker) {
+    const r = w.reaction;
+    if (!r || r.support) return;
+    const flat = Math.sin(r.tilt), lift = Math.max(0,r.hip-w.y-.93*(w.scale ?? 1));
+    const floor = footGround(this.city,w,r.heading,1);
+    const pitch = -Math.atan(floor(0,.5)-floor(0,-.5));
+    const bank = Math.atan((floor(.5,0)-floor(-.5,0))*Math.cos(pitch));
+    this.contacts.add(w.x,w.y,w.z,r.heading,pitch,bank,.5,.45+.66*flat,.44/(1+2*lift),false);
+  }
+
   update(dt: number, p: Player, traffic: Traffic, peds: Peds, eye: THREE.Vector3, rides: (Ride | null)[],
       wet: number, night: number, height: number, cheap: boolean) {
     const sh = this.contacts;
     sh.begin(eye);
-    if (!p.ride && p.human.group.visible) {
+    if (p.reaction && !p.ride) this.impactShadow(p.walker);
+    else if (!p.ride && p.human.group.visible) {
       const { x, y, z } = p.pos, h = this.city.heightAt(x,z,y);
       const floor = footGround(this.city,p.pos,p.yaw,1,h);
       const pitch = -Math.atan(floor(0,.5)-floor(0,-.5));
@@ -145,15 +157,7 @@ export class MotionFx {
       sh.add(c.x, c.y, c.z, c.yaw, c.pitch, 0, hw + .44, hl + .38, .68, c.type !== 'scooter');
     }
     for (const h of peds.list) if (h.on && h.d<48 && !h.body?.reaction) sh.add(h.x,h.y,h.z,h.yaw,0,0,.5,.45,.44,false);
-    for (const w of traffic.contacts?.people ?? []) {
-      const r = w.reaction;
-      if (!r || r.support) continue;
-      const flat = Math.sin(r.tilt), lift = Math.max(0,r.hip-w.y-.93*(w.scale ?? 1));
-      const floor = footGround(this.city,w,r.heading,1);
-      const pitch = -Math.atan(floor(0,.5)-floor(0,-.5));
-      const bank = Math.atan((floor(.5,0)-floor(-.5,0))*Math.cos(pitch));
-      sh.add(w.x,w.y,w.z,r.heading,pitch,bank,.5,.45+.66*flat,.44/(1+2*lift),false);
-    }
+    for (const w of traffic.contacts?.people ?? []) if (w.reaction) this.impactShadow(w);
     sh.end();
 
     this.uniforms.uTime.value += dt;

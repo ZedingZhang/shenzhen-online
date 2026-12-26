@@ -4,7 +4,7 @@ import { boxContact, Contact, type Box } from './collision';
 import { advanceWalker, hitWalker, type Walker } from './pedestrianPhysics';
 import { CAR_AXLES, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
 import type { StreetCar } from './parking';
-import type { City } from './city';
+import { outsideMap, type City } from './city';
 import type { Solids } from './solids';
 
 interface Position { x:number; y:number; z:number }
@@ -40,7 +40,7 @@ export class VehicleBody implements Box {
 }
 
 // 先消除几何重叠，再对仍在相向运动的接触点施加冲量。静物的逆质量和逆惯量为零。
-export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
+export function collide(a: VehicleBody, q: Contact, b?: VehicleBody, bike?: VehicleBody) {
   const { nx,nz,x,z } = q;
   const ax = x-a.x, az = z-a.z, bx = b ? x-b.x : 0, bz = b ? z-b.z : 0;
   // 若轻车已经抵住障碍，下一轮应把位移分给后车，否则质量差会令轻车反复嵌入障碍。
@@ -65,8 +65,18 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
   // 沿接触面的摩擦只消耗相对滑动。上限随法向冲量变化，掠过墙面不会像踩死刹车。
   const at = az*nz+ax*nx, bt = bz*nz+bx*nx;
   const slip = dx*nz-dz*nx+normal*(an*at*ia+bn*bt*ib);
-  const limit = normal*(b ? .22 : .16);
-  const tangent = clamp(-slip/(mass+at*at*ia+bt*bt*ib),-limit,limit);
+  let target = 0;
+  if (b && bike && (a===bike || b===bike)) {
+    // 弧形保险杠推着侧倒的两轮车时，沿接触面将车架拨向近侧，避免一直顶着车架加速。
+    const car = a===bike ? b : a;
+    if (Math.abs(nx*car.ux+nz*car.uz)>.7 && Math.abs(car.speed)>.35) {
+      const offset = (a.x-b.x)*nz-(a.z-b.z)*nx;
+      const dir = Math.sign(Math.abs(offset)>.08 ? offset : dx*nz-dz*nx) || 1;
+      target = dir*(1.8+.14*Math.abs(car.speed));
+    }
+  }
+  const limit = normal*(target ? .4 : b ? .22 : .16);
+  const tangent = clamp((target-slip)/(mass+at*at*ia+bt*bt*ib),-limit,limit);
   const jx = nx*normal+nz*tangent, jz = nz*normal-nx*tangent;
   a.vx += jx*ma; a.vz += jz*ma;
   a.omega = clamp(a.omega+(an*normal+at*tangent)*ia,-2.8,2.8);
@@ -78,12 +88,8 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
   }
 }
 
-/** 路边车受到明显撞击才脱离静态车位。驻车制动仍在，轮胎滑动后停稳。 */
-class DisplacedCar extends VehicleBody {
-  constructor(readonly car: StreetCar) {
-    super();
-    this.set(parkedType(car.code),car,car.yaw,0);
-  }
+/** 脱离控制的车辆受路面摩擦减速，湿路上的滑移距离更长。 */
+export class SlidingBody extends VehicleBody {
   brake(dt: number, city: City, wet: number) {
     const v = Math.hypot(this.vx,this.vz);
     const brake = (6.8-2.1*wet)*dt;
@@ -91,9 +97,17 @@ class DisplacedCar extends VehicleBody {
     this.vx *= drag; this.vz *= drag;
     this.omega = Math.sign(this.omega)*Math.max(0,Math.abs(this.omega)-brake*.62);
     const x = this.x+this.vx*dt, z = this.z+this.vz*dt;
-    if ((city.wet(x,z) && !city.deckAt(x,z,this.y)) || Math.abs(city.heightAt(x,z,this.y)-this.y)>1.1) {
+    if (outsideMap(city,x,z) || (city.wet(x,z) && !city.deckAt(x,z,this.y)) || Math.abs(city.heightAt(x,z,this.y)-this.y)>1.1) {
       this.vx = this.vz = this.omega = 0;
     }
+  }
+}
+
+/** 路边车受到明显撞击才脱离静态车位。驻车制动仍在，轮胎滑动后停稳。 */
+class DisplacedCar extends SlidingBody {
+  constructor(readonly car: StreetCar) {
+    super();
+    this.set(parkedType(car.code),car,car.yaw,0);
   }
   park(city: City) {
     const { x,y,z,yaw,car } = this;
@@ -158,8 +172,16 @@ export class VehicleContacts {
     return true;
   }
 
-  step(dt: number, city: City, solids?: Solids, player?: VehicleBody, wet = 0) {
-    const cars = this.cars, count = cars.length;
+  step(dt: number, city: City, solids?: Solids, controlled?: VehicleBody | Walker, wet = 0, bike?: SlidingBody) {
+    const cars = this.cars, count = cars.length, walkers = this.people.length;
+    // 主角与车流同步推进。只在本次求解期间加入，避免下一帧或上车后留下自己的碰撞体。
+    let player: VehicleBody | undefined;
+    if (controlled instanceof VehicleBody) player = controlled;
+    else if (controlled) this.people.push(controlled);
+    if (bike) {
+      bike.brake(dt,city,wet);
+      cars.push(bike);
+    }
     for (const a of this.sliding) {
       a.brake(dt,city,wet);
       cars.push(a);
@@ -179,7 +201,7 @@ export class VehicleContacts {
         for (let j=0;j<i;j++) {
           const b = cars[j], range = a.hl+b.hl+.8;
           if (Math.abs(a.x-b.x)>range || Math.abs(a.z-b.z)>range || Math.abs(a.y-b.y)>2) continue;
-          if (boxContact(a,b,this.hit)) { collide(a,this.hit,b); overlap = true; }
+          if (boxContact(a,b,this.hit)) { collide(a,this.hit,b,bike); overlap = true; }
         }
       }
       // 每轮最后执行静物与行人约束，后处理的重车也不会把前车推到行人身上。
@@ -197,6 +219,8 @@ export class VehicleContacts {
           overlap = true;
         }
         for (const p of this.people) {
+          // 人车分离之初仍会短暂重叠，不能让自己的两轮车再把骑手击飞一次。
+          if (a===bike && p===controlled && p.reaction) continue;
           if (Math.abs(p.x-a.x) > a.hl+1.3 || Math.abs(p.z-a.z) > a.hl+1.3) continue;
           if (hitWalker(a,p,this.hit,dt,city,solids)) {
             collide(a,this.hit);
@@ -207,5 +231,6 @@ export class VehicleContacts {
       if (!overlap) break;
     }
     cars.length = count;
+    this.people.length = walkers;
   }
 }

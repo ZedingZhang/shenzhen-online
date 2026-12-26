@@ -2,18 +2,21 @@
 import * as THREE from 'three';
 import { Human, buildHumanGeometry, type Look } from './humanoid';
 import { RideBike } from './bike';
+import { FALLEN_SIZE, FallenBike } from './fallenBike';
 import { helmet } from './helmet';
 import { B } from './figure';
 import { footGround } from './walk';
 import { Chassis, playerAxles, bikeBrake } from './dynamics';
 import { VehicleBody, VehicleContacts } from '../world/vehiclePhysics';
+import { walkerAt, type Reaction, type Walker } from '../world/pedestrianPhysics';
+import { impactPose } from './impactPose';
 import { drivePose, driverSeat } from './driving';
 import type { Solids } from '../world/solids';
 import type { World } from '../world/world';
 import type { Traffic } from '../world/traffic';
 import { CAR_SIZE, CarMesh, type CarType } from '../world/vehicles';
 import { wheelPlane } from '../world/vehicleSize';
-import { Surf, type City } from '../world/city';
+import { outsideMap, Surf, type City } from '../world/city';
 import { SHELTER_WET } from '../world/rainCover';
 import type { Input } from '../engine/input';
 import { clamp, damp, dampAngle, wrapPi } from '../util/math';
@@ -38,6 +41,7 @@ function carPose(city: City, type: CarType, { x, y, z }: THREE.Vector3, ux: numb
 export class Ride {
   pos = new THREE.Vector3(); yaw = 0; pitch = 0; bank = 0; group: THREE.Group; bike: RideBike | null = null; mesh: CarMesh | null = null;
   constructor(readonly kind: RideKind, readonly type: CarType, color: number, private release?: () => void) { if (kind === 'bike') { this.bike = new RideBike(color); this.group = this.bike.group; } else { this.mesh = new CarMesh(type, color); this.group = this.mesh.group; } this.group.rotation.order = 'YXZ'; }
+  tip = 0;
   private unpark?: () => void;
   park(world: World) {
     if (this.kind === 'car') {
@@ -54,7 +58,7 @@ export class Ride {
     this.unpark?.();
     this.unpark = undefined;
     if (!solids) return;
-    const [hl,hw,h] = this.kind === 'bike' ? [.85,.2,1.06] : CAR_SIZE[this.type];
+    const [hl,hw,h] = this.tip ? FALLEN_SIZE : this.kind === 'bike' ? [.85,.2,1.06] : CAR_SIZE[this.type];
     this.unpark = solids.park(this.pos, this.yaw, hl, hw, h);
   }
   dispose() {
@@ -65,7 +69,20 @@ export class Ride {
     this.bike?.dispose();
     this.mesh?.dispose();
   }
-  sync(lean = 0) { this.group.position.copy(this.pos); this.group.rotation.set(this.pitch, this.yaw, this.bank + lean); }
+  sync(lean = 0) {
+    const g = this.group;
+    g.position.copy(this.pos);
+    g.rotation.set(this.pitch, this.yaw, this.bank + lean);
+    if (this.tip) {
+      // 绕车架中线翻倒，接地支点从轮胎过渡到脚踏和车把。
+      const sin = Math.sin(this.tip), cos = Math.cos(this.tip);
+      g.translateX(.52*sin);
+      const bar = (this.bike ? .295 : .345)*Math.abs(sin)-1.025*cos;
+      const pedal = .19*Math.abs(sin)-(this.bike && sin<0 ? .51 : .17)*cos;
+      g.translateY(Math.max(0,bar,pedal));
+      g.rotateZ(this.tip);
+    }
+  }
 }
 
 export class Player {
@@ -73,6 +90,11 @@ export class Player {
   onStep: (run: boolean) => void = () => {}; onLand: () => void = () => {}; onCrash: (v: number, car: boolean) => void = () => {}; onWater: () => void = () => {};
   readonly body = new VehicleBody();
   readonly contacts: VehicleContacts;
+  readonly walker: Walker = walkerAt(this.pos,this.yaw,1);
+  private landed = false;
+  private fallenBike?: FallenBike;
+  onUnseated: (ride:Ride) => void = () => {};
+  get reaction() { return this.walker.reaction; }
   onPedestrianHit: (speed:number) => void = () => {};
   private normal: THREE.BufferGeometry;
   private seated?: THREE.BufferGeometry;
@@ -91,9 +113,12 @@ export class Player {
     this.human.group.scale.setScalar(l.height);
   }
   get driving() { return this.ride?.kind === 'car'; }
-  get groundSpeed() { return this.driving ? Math.hypot(this.speed,this.chassis.lateral) : Math.abs(this.speed); }
+  get groundSpeed() {
+    if (this.reaction) return Math.hypot(this.walker.vx,this.walker.vz);
+    return this.driving ? Math.hypot(this.speed,this.chassis.lateral) : Math.abs(this.speed);
+  }
   get canDismount() {
-    return !!this.ride && (this.driving ? this.groundSpeed < .8 && Math.abs(this.chassis.yawRate)<.35 : this.groundSpeed < 2.5);
+    return !this.reaction && !!this.ride && (this.driving ? this.groundSpeed < .8 && Math.abs(this.chassis.yawRate)<.35 : this.groundSpeed < 2.5);
   }
   get sheltered() {
     const {x,y,z} = this.pos;
@@ -105,7 +130,15 @@ export class Player {
   private tireWet: number | null = null;
   private bikeSteer = 0;
   private helmet?: THREE.Mesh;
+  get slidingRide() { return this.fallenBike?.ride; }
+  parkFallenBike() {
+    this.fallenBike?.ride.park(this.w);
+    this.fallenBike = undefined;
+  }
   private resetMotion() {
+    this.parkFallenBike();
+    this.walker.reaction = undefined;
+    this.walker.vx = this.walker.vz = 0;
     this.bikeSteer = 0;
     this.tireWet = null;
     this.chassis.reset();
@@ -120,11 +153,12 @@ export class Player {
     this.sync();
   }
   mount(r: Ride) {
+    this.resetMotion();
     r.setParked();
+    if (r.tip) r.tip = r.bank = 0;
     this.ride = r;
     this.pos.copy(r.pos);
     this.yaw = r.yaw;
-    this.resetMotion();
     this.human.action = r.kind === 'car' ? 'sit' : 'ride';
     this.human.hold = 0;
     this.human.group.visible = true;
@@ -192,7 +226,12 @@ export class Player {
     }
   }
   /** 水面与地图边界不能走 */
-  private blocked(x: number, z: number) { const C = this.w.city, b = C.bounds; if (x < b[0] + 30 || z < b[1] + 30 || x > b[2] - 30 || z > b[3] - 30) return true; const s = C.surface(x, z); return (s === Surf.Water || s === Surf.Sea) && !C.deckAt(x, z, this.pos.y); }
+  private blocked(x: number, z: number) {
+    const C = this.w.city;
+    if (outsideMap(C,x,z)) return true;
+    const s = C.surface(x,z);
+    return (s===Surf.Water || s===Surf.Sea) && !C.deckAt(x,z,this.pos.y);
+  }
 
   update(dt: number, input: Input, camYaw: number) {
     if (dt <= 0) return;
@@ -200,8 +239,8 @@ export class Player {
     const sprint = !this.frozen && (k.has('ShiftLeft') || k.has('ShiftRight'));
     const brake = !this.frozen && k.has('Space');
     const x = this.pos.x, z = this.pos.z, wasGrounded = this.grounded;
-    const roadWet = this.ride && this.w.sky.wet.uWet.value > .001 ? this.groundWet() : 0;
-    if (!this.ride && !this.frozen && input.enabled && input.hit('Space')) this.jumpBuffer = 0.12;
+    const roadWet = this.w.sky?.wet.uWet.value>.001 ? this.groundWet() : 0;
+    if (!this.ride && !this.frozen && input.enabled && input.hit('Space') && !this.reaction) this.jumpBuffer = 0.12;
     this.wetHint -= dt;
     // 33 m/s 车速下每一步不超过 28 cm。动画、镜头和音效仍按渲染帧更新。
     const steps = Math.ceil(dt * 120), h = dt / steps;
@@ -212,17 +251,19 @@ export class Player {
         const old = this.tireWet ?? roadWet;
         this.tireWet = damp(old,roadWet,roadWet > old ? 14 : 3,h);
       }
-      const wet = this.tireWet ?? 0;
+      const wet = this.tireWet ?? roadWet;
       if (this.driving) {
         impact = Math.max(impact,this.drive(h,ax,ay,brake,sprint,wet));
         pedestrianHit = Math.max(pedestrianHit,this.body.pedestrianHit);
-      } else {
-        this.contacts.step(h,this.w.city,this.w.solids);
-        this.walk(h, ax, ay, input, camYaw, sprint, brake, wet);
-      }
+      } else this.moveOutsideCar(h,ax,ay,input,camYaw,sprint,brake,wet);
     }
     if (impact > 3.5) this.onCrash(impact,true);
     if (pedestrianHit) this.onPedestrianHit(pedestrianHit);
+    if (this.reaction && !this.ride) {
+      this.human.group.visible = true;
+      impactPose(this.human,this.walker,this.w.city,dt,this.helmet?.visible);
+      return;
+    }
     const distance = Math.hypot(this.pos.x - x, this.pos.z - z);
     this.odo += distance;
     // 轮子按沿车身的位移滚动，侧撞产生的横移不算轮胎滚过的距离。
@@ -241,6 +282,71 @@ export class Player {
     human.update(dt,speed,floor);
     this.sync(signed,brake);
     if (floor && wasGrounded && speed > .5 && human.stepIndex !== step) this.onStep(speed > 4.4);
+  }
+  /** 步行和骑行都按本小步的实际位移计算接触速度。撞击后由同一套行人物理接管。 */
+  private moveOutsideCar(dt: number, ax: number, ay: number, input: Input, camYaw: number, sprint: boolean, brake: boolean, wet: number) {
+    const w = this.walker, previous = w.reaction, C = this.w.city;
+    const x = this.pos.x, z = this.pos.z;
+    if (!previous) {
+      this.walk(dt,ax,ay,input,camYaw,sprint,brake,wet);
+      w.r = this.ride ? .42 : .36;
+      w.x = this.pos.x; w.z = this.pos.z;
+      w.y = this.grounded ? this.pos.y : C.heightAt(w.x,w.z,this.pos.y);
+      w.jumpHeight = Math.max(0,this.pos.y-w.y);
+      w.jumpSpeed = this.vy;
+      w.vx = (w.x-x)/dt; w.vz = (w.z-z)/dt;
+      w.yaw = this.yaw; w.scale = this.human.group.scale.y;
+    }
+    w.moved = false;
+    this.contacts.step(dt,C,this.w.solids,w,wet,this.fallenBike);
+    const bike = this.fallenBike;
+    if (bike) {
+      const stopped = bike.update(dt,C);
+      if (stopped && (!w.reaction || Math.hypot(w.x-bike.x,w.z-bike.z)>1.8)) this.parkFallenBike();
+    }
+    if (!w.moved) return;
+    const r = w.reaction;
+    this.pos.x = w.x; this.pos.z = w.z;
+    if (this.grounded || previous || r) this.pos.y = w.y;
+    if (!previous && !r) {
+      // 走向停稳的车只阻挡步伐。沿车门擦过不会算作车辆撞击。
+      if (Math.hypot(w.x-x,w.z-z)<Math.abs(this.speed)*dt*.6) this.slowAtObstacle();
+      return;
+    }
+    if (this.ride && r) this.riderImpact(this.ride,r);
+    this.yaw = w.yaw ?? this.yaw;
+    this.speed = this.airT = this.jumpBuffer = this.human.air = 0;
+    this.grounded = !r || r.kind==='stumble' || r.grounded || r.rise>0;
+    this.vy = r?.vy ?? 0;
+    if (r && r!==previous) {
+      // 倒地后再次被轻推仍是同一次落地，只有重新腾空或起身再摔才重放触地反馈。
+      if (!previous || previous.rise>0 || r.kind==='launch') this.landed = false;
+      this.onCrash(r.strength,false);
+    }
+    if (r?.grounded && !this.landed) {
+      this.landed = true;
+      this.onLand();
+    }
+    if (!r) this.human.resetSteps();
+  }
+  private riderImpact(ride: Ride, r: Reaction) {
+    const w = this.walker;
+    if (r.kind==='stumble') {
+      // 轻碰仍能扶住车把。侧向分量决定车身倾斜和修正转向的方向。
+      const side = Math.sin(r.heading-this.yaw);
+      w.yaw = this.yaw;
+      this.lean = r.tilt*(.22*r.side-.7*side);
+      this.bikeSteer = -.85*this.lean;
+      return;
+    }
+    ride.yaw = this.yaw;
+    ride.pos.copy(this.pos);
+    this.fallenBike = new FallenBike(ride,w);
+    this.ride = null;
+    this.tireWet = null;
+    this.lean = this.bikeSteer = 0;
+    w.r = .36;
+    this.onUnseated(ride);
   }
   private walk(dt: number, ax: number, ay: number, input: Input, camYaw: number, sprintKey: boolean, brake: boolean, wet: number) {
     const moving = ax !== 0 || ay !== 0, slow = input.keys.has('KeyC') || input.keys.has('ControlLeft'), L = Math.hypot(ax, ay) || 1, dir = Math.atan2((-ax / L) * Math.cos(camYaw) + (ay / L) * Math.sin(camYaw), (ax / L) * Math.sin(camYaw) + (ay / L) * Math.cos(camYaw)), C = this.w.city; let vx = 0, vz = 0; const rd = this.ride;
@@ -277,21 +383,17 @@ export class Player {
       const p = { x: this.pos.x + dx / n, z: this.pos.z + dz / n };
       C.resolve(p, this.pos.y, r);
       this.w.solids.push(p, this.pos.y, r);
-      const c = this.traffic.push(p, this.pos.y, r);
-      if (c) {
-        const a = c.body, speed = a ? Math.hypot(a.vx,a.vz) : Math.abs(c.v);
-        if (speed > 3.5) {
-          this.onCrash(speed,false);
-          if (a) { a.vx *= .2; a.vz *= .2; }
-          else c.v *= .2;
-        }
-      }
       if (this.blocked(p.x, p.z)) { if (this.wetHint <= 0) { this.wetHint = 6; this.onWater(); } if (!this.blocked(p.x, this.pos.z)) p.z = this.pos.z; else if (!this.blocked(this.pos.x, p.z)) p.x = this.pos.x; else { p.x = this.pos.x; p.z = this.pos.z; } }
       // 在高处时不允许走空：依次尝试沿单轴滑动
       if (this.grounded) { const y = this.pos.y, ok = (x: number, z: number) => C.heightAt(x, z, y) > y - 0.75; if (!ok(p.x, p.z)) { if (ok(p.x, this.pos.z)) p.z = this.pos.z; else if (ok(this.pos.x, p.z)) p.x = this.pos.x; else { p.x = this.pos.x; p.z = this.pos.z; } } }
       this.pos.x = p.x; this.pos.z = p.z; if (this.grounded) { const h = C.heightAt(p.x, p.z, this.pos.y); if (h > this.pos.y - 0.75) this.pos.y = h > this.pos.y ? Math.min(h, this.pos.y + 0.1) : Math.max(h, this.pos.y - 0.1); }
     }
-    const want = Math.hypot(dx, dz), got = Math.hypot(this.pos.x - x0, this.pos.z - z0); if (want > 1e-4 && got < want * 0.6) { if (this.ride && Math.abs(this.speed) > 6) this.onCrash(Math.abs(this.speed), false); this.speed *= this.ride ? 0.8 : 0.9; }
+    const want = Math.hypot(dx, dz), got = Math.hypot(this.pos.x-x0,this.pos.z-z0);
+    if (want>1e-4 && got<want*.6) this.slowAtObstacle();
+  }
+  private slowAtObstacle() {
+    if (this.ride && Math.abs(this.speed)>6) this.onCrash(Math.abs(this.speed),false);
+    this.speed *= this.ride ? .8 : .9;
   }
   private drive(dt: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number) {
     const C = this.w.city, rd = this.ride!, [hl] = CAR_SIZE[rd.type];
@@ -342,6 +444,9 @@ export class Player {
 
 export class FollowCam {
   yaw = 0; pitch = 0.2; dist = 4.6; private cd = 4.6; private f = new THREE.Vector3(); private target = new THREE.Vector3(); private init = false; fov = 58; idle = 0; private k = 0;
+  private shoulder = .35;
+  private framing = 0;
+  private framed?: Reaction;
   private driverView = false;
   private glance = 0;
   private tilt = 0;
@@ -366,7 +471,27 @@ export class FollowCam {
     const fov = clamp(this.fov+20,70,89);
     if (c.fov !== fov) { c.fov = fov; c.updateProjectionMatrix(); }
   }
-  snap() { this.init = false; }
+  snap() { this.init = false; this.shoulder = .35; this.framing = 0; this.framed = undefined; }
+
+  /** 撞击时车身可能正好挡在镜头前。只在受阻时选一次可见的侧面，随后仍由鼠标控制。 */
+  private impactView(p: Player, r: Reaction, hy: number, pitch: number, dist: number) {
+    const {x,z} = p.pos, y = p.pos.y+hy, cp = Math.cos(pitch)*dist, dy = Math.sin(pitch)*dist;
+    const clear = (yaw:number) => {
+      const dx = -Math.sin(yaw)*cp, dz = -Math.cos(yaw)*cp;
+      return dist*Math.min(p.w.city.ray(x,y,z,x+dx,y+dy,z+dz),
+        p.w.solids.ray(x,y,z,dx,dy,dz,.12,p.contacts.cars));
+    };
+    let best = clear(this.yaw);
+    if (best>=Math.min(3,dist)) return;
+    let yaw = this.yaw;
+    for (const shift of [.75,-.75,1.25,-1.25,1.65,-1.65,2.2,-2.2,Math.PI]) {
+      const angle = this.yaw-r.side*shift, d = clear(angle);
+      if (d>best+.15) { best=d; yaw=angle; }
+      if (best>=Math.min(3.6,dist)) break;
+    }
+    this.yaw = yaw;
+    this.framed = r;
+  }
   /** 转到某个朝向；背后太挤时改从斜侧看 */
   face(yaw: number, p: Player, need = 3) { let best = yaw, bd = -1; const y = p.pos.y + 1.5; for (const o of [0, 0.6, -0.6, 1.1, -1.1, 1.5, -1.5]) { const a = yaw + o, t = p.w.city.ray(p.pos.x, y, p.pos.z, p.pos.x - Math.sin(a) * 5, y, p.pos.z - Math.cos(a) * 5) * 5; if (t > bd + 0.4) { bd = t; best = a; } if (bd >= need) break; } this.yaw = best; this.snap(); }
   update(dt: number, input: Input, p: Player) {
@@ -387,8 +512,23 @@ export class FollowCam {
     if (input.enabled) { this.yaw -= input.dx * s; this.pitch = clamp(this.pitch + input.dy * s, -0.72, 1.25); this.dist = clamp(this.dist * Math.pow(1.13, input.wheel), 1.5, 14); if (input.dx || input.dy) this.idle = 0; else this.idle += dt; }
     if (p.ride && this.idle > (car ? 0.7 : 1.2) && Math.abs(p.speed) > 2) this.yaw = dampAngle(this.yaw, p.speed < 0 && car ? this.yaw : p.yaw, car ? 2.6 : 1.3, dt); if (car && this.idle > 1.5) this.pitch = damp(this.pitch, 0.2, 0.8, dt);
     this.k = damp(this.k, car ? 1 : 0, 5, dt); const height = car ? CAR_SIZE[p.ride!.type][2]+.04 : 1.5;
-    const hy = (1.5 * p.human.group.scale.y) * (1 - this.k) + height * this.k, shoulder = 0.35 * (1 - this.k), g = this.init ? 1 - Math.exp(-(p.ride ? (car ? 22 : 14) : 20) * dt) : 1, sx = Math.cos(this.yaw) * -shoulder, sz = Math.sin(this.yaw) * shoulder; this.f.lerp(this.target.set(p.pos.x, p.pos.y + hy, p.pos.z), g);
-    const dist = this.dist + (p.ride ? (car ? 3 : 1.2) : 0), cp = Math.cos(this.pitch), dx = -Math.sin(this.yaw) * cp, dy = Math.sin(this.pitch), dz = -Math.cos(this.yaw) * cp, f = this.f, X = f.x + sx, Z = f.z + sz, st = C.ray(f.x, f.y, f.z, X, f.y, Z), ox = f.x + sx * st * 0.8, oz = f.z + sz * st * 0.8; let want = dist; const t = Math.min(C.ray(ox, f.y, oz, ox + dx * dist, f.y + dy * dist, oz + dz * dist),
+    // 只追踪身体重心，不随翻滚转动。倒地时抬高视角，给车身和滑行动作留出空间。
+    const r = p.reaction, scale = p.human.group.scale.y;
+    const fall = r && r.kind!=='stumble' ? 1-r.rise : 0;
+    this.framing = damp(this.framing,fall,fall ? 9 : 5,dt);
+    const hy = r ? Math.max(.55,r.hip-p.pos.y+.56*scale*Math.max(0,Math.cos(r.tilt)))
+      : 1.5*scale*(1-this.k)+height*this.k;
+    const pitch = this.pitch+Math.max(0,.52-this.pitch)*this.framing;
+    const dist = this.dist + (p.ride ? (car ? 3 : 1.2) : 0)+Math.max(0,5.5-this.dist)*this.framing;
+    if (!r) this.framed = undefined;
+    else if (this.framed!==r && !input.dx) this.impactView(p,r,hy,pitch,dist);
+    this.shoulder = damp(this.shoulder,r ? 0 : .35,14,dt);
+    const shoulder = this.shoulder*(1-this.k);
+    const g = this.init ? 1-Math.exp(-(p.ride ? (car ? 22 : 14) : 20)*dt) : 1;
+    const sx = -Math.cos(this.yaw)*shoulder, sz = Math.sin(this.yaw)*shoulder;
+    this.f.lerp(this.target.set(p.pos.x,p.pos.y+hy,p.pos.z),g);
+    if (r) { this.f.x=p.pos.x; this.f.z=p.pos.z; }
+    const cp = Math.cos(pitch), dx = -Math.sin(this.yaw)*cp, dy = Math.sin(pitch), dz = -Math.cos(this.yaw) * cp, f = this.f, X = f.x + sx, Z = f.z + sz, st = C.ray(f.x, f.y, f.z, X, f.y, Z), ox = f.x + sx * st * 0.8, oz = f.z + sz * st * 0.8; let want = dist; const t = Math.min(C.ray(ox, f.y, oz, ox + dx * dist, f.y + dy * dist, oz + dz * dist),
       p.w.solids.ray(ox, f.y, oz, dx * dist, dy * dist, dz * dist)); if (t < 1) want = Math.max(0.35, t * dist - 0.28);
     const ceil = Math.min(C.ceilingAt(ox, oz, p.pos.y), C.ceilingAt(ox + dx * want, oz + dz * want, p.pos.y)); if (f.y + dy * want > ceil - 0.22 && dy > 0.01) want = Math.max(0.35, Math.min(want, (ceil - 0.22 - f.y) / dy));
     this.cd = !this.init || want < this.cd ? want : damp(this.cd, want, 4, dt); this.init = true; const c = this.cam.position; c.set(ox + dx * this.cd, f.y + dy * this.cd, oz + dz * this.cd); const gy = Math.max(0.3, C.heightAt(c.x, c.z, p.pos.y + 0.4) + 0.25); if (c.y < gy) c.y = gy; this.cam.lookAt(ox, f.y + 0.05, oz);

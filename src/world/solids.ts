@@ -227,9 +227,11 @@ export class Solids {
   }
 
   /** 镜头到焦点的线段与树干和街景的第一次相交，保留近平面宽度。 */
-  ray(x: number, y: number, z: number, dx: number, dy: number, dz: number, radius = .14) {
+  ray(x: number, y: number, z: number, dx: number, dy: number, dz: number, radius = .14, moving?: readonly Solid[]) {
     let best = 1;
-    for (const s of this.query(Math.min(x, x + dx) - radius, Math.min(z, z + dz) - radius, Math.max(x, x + dx) + radius, Math.max(z, z + dz) + radius)) {
+    const hits = this.query(Math.min(x,x+dx)-radius,Math.min(z,z+dz)-radius,Math.max(x,x+dx)+radius,Math.max(z,z+dz)+radius);
+    if (moving) for (const car of moving) hits.add(car);
+    for (const s of hits) {
       let lo = 0, hi = best;
       const slab = (p: number, v: number, half: number) => {
         if (Math.abs(v) < 1e-9) return Math.abs(p) <= half;

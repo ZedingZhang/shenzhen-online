@@ -70,6 +70,7 @@ export class Game {
     };
     this.player.onLand = () => { audio.land(); this.effects.step(this.player, this.player.groundWet(), true); };
     this.player.onPedestrianHit = speed => audio.bump(speed);
+    this.player.onUnseated = ride => this.releaseRide(ride);
     this.player.onWater = () => ui.toast('前面是水，过不去'); this.player.onCrash = (v, car) => this.crash(v, car); this.traffic.onHonk = (c) => { const d = Math.hypot(c.x - this.player.pos.x, c.z - this.player.pos.z); if (d < 40) audio.horn(1 - d / 45); }; input.onLockLost = () => { if (this.running && !ui.busy && !this.busy && !this.shotMode && performance.now() - this.shown > 900) this.screens.pause(); }; ui.onModal = open => { if (open) audio.motor(null); else this.shown = performance.now(); };
     const o = QUALITY[engine.quality];
     this.traffic.setMax(o.cars);
@@ -128,6 +129,7 @@ export class Game {
     if (fresh) { const d = this.dest!, q = this.nav.route(this.player.pos.x, this.player.pos.z, d.x, d.z, 'foot').pts, t = q.find((p) => Math.hypot(p[0] - this.player.pos.x, p[1] - this.player.pos.z) > 14) ?? q[1]; this.player.yaw = Math.atan2(t[0] - this.player.pos.x, t[1] - this.player.pos.z); const o = { x: this.player.pos.x + Math.sin(this.player.yaw) * 6, z: this.player.pos.z + Math.cos(this.player.yaw) * 6 }; this.world.city.resolve(o, this.player.pos.y, 0.4); this.world.solids.push(o, this.player.pos.y, 0.4); this.player.place(o.x, o.z, this.player.yaw); this.cam.face(this.player.yaw, this.player); await this.intro(); }
   }
   private clearRides() {
+    this.player.parkFallenBike();
     for (const r of new Set([this.scooter,this.car,this.streetCar,this.player.ride,...this.bikes])) r?.dispose();
     this.scooter = this.car = this.streetCar = null;
     this.bikes = [];
@@ -373,25 +375,39 @@ export class Game {
   leaveRide(force = false) {
     const r = this.player.dismount(force);
     if (!r) { this.ui.toast('这里没有下车空间，往前挪一点试试'); return; }
-    this.audio.motor(null);
+    this.releaseRide(r);
     if (r.kind === 'car' && !force) {
       this.audio.carDoor();
       this.save();
     }
+  }
+  private releaseRide(r: Ride) {
+    this.audio.motor(null);
     if (r.kind === 'bike') {
       this.bikes.push(r);
       while (this.bikes.length > 6) this.bikes.shift()!.dispose();
     }
   }
-  private crash(v: number, car: boolean) { if (this.crashT > 0) return; this.crashT = 2.5; this.audio.crash(v); if (car) this.jobs.bump(v); else if (v > 5) { add(this.s, 'energy', -2); add(this.s, 'mood', -2); this.ui.toast(this.player.ride ? '撞了一下，慢点骑' : '被车蹭到了，过马路看着点', 'bad'); } }
+  private crash(v: number, car: boolean) {
+    if (this.player.reaction) this.audio.bump(v);
+    if (this.crashT>0) return;
+    if (!this.player.reaction) this.audio.crash(v);
+    if (car) this.jobs.bump(v);
+    else if (v>5) {
+      add(this.s,'energy',-2);
+      add(this.s,'mood',-2);
+      this.ui.toast(this.player.ride ? '撞了一下，慢点骑' : '被车撞倒了，过马路看着点','bad');
+    }
+    if (!this.player.reaction || v>5) this.crashT = 2.5;
+  }
 
   /** F 和 E 独立。车停在店门口或取餐点时，仍可按 F 上车。 */
   private vehicleAction(allowPayment = true): Act | null {
     const p = this.player, pos = p.pos, w = this.world;
-    if (p.ride || !p.grounded) return null;
+    if (p.ride || p.reaction || !p.grounded) return null;
     const candidates: Act[] = [];
     const add = (d: number, text: string, run: Act['run']) => candidates.push({ d,text,run,key:'F' });
-    for (const r of [this.scooter,...this.bikes]) if (r && Math.abs(pos.y-r.pos.y) < 1.8) {
+    for (const r of [this.scooter,...this.bikes]) if (r && p.slidingRide!==r && Math.abs(pos.y-r.pos.y) < 1.8) {
       const d = Math.hypot(pos.x-r.pos.x,pos.z-r.pos.z)-.6;
       if (d < 1.6) add(d,r.kind === 'bike' ? '骑上单车' : '骑上电动车',() => this.board(r));
     }
@@ -417,6 +433,7 @@ export class Game {
 
   /** 眼前能做的事，取最近的一件 */
   private look(includeVehicle = true): Act | null {
+    if (this.player.reaction) return null;
     const p = this.player, x = p.pos.x, z = p.pos.z, s = this.s, L: Act[] = [];
     const put = (d: number, max: number, text: string, run: Act['run'], key = 'E') => {
       if (d < max) L.push({ d,key,text,run });
@@ -473,7 +490,8 @@ export class Game {
       // 车流与主角先读同一时刻的行人位置。随后按同一小步推进附近车辆，最后行人再迈步。
       const me: Block = {
         x:p.pos.x, z:p.pos.z, y:p.pos.y, r:p.driving ? 1.6 : .45,
-        vx:Math.sin(p.yaw)*p.speed, vz:Math.cos(p.yaw)*p.speed, me:true,
+        vx:p.reaction ? p.walker.vx : Math.sin(p.yaw)*p.speed,
+        vz:p.reaction ? p.walker.vz : Math.cos(p.yaw)*p.speed, me:true,
       };
       const bl = [...this.blocks, me];
       for (const n of this.npcs) if (n.h.group.visible && n.stand) bl.push(n.stand.body);
@@ -503,7 +521,7 @@ export class Game {
     w.update(dt, s.hour, p.pos);
     const sheltered = p.sheltered;
     const covered = p.driving || sheltered;
-    const umbrella = !covered && !p.ride && w.sky.rain > .35 && p.human.action === 'move';
+    const umbrella = !covered && !p.ride && !p.reaction && w.sky.rain > .35 && p.human.action === 'move';
     if (!p.ride) p.human.hold = umbrella ? 1 : 0;
     this.umb(umbrella);
     const box = this.scooter?.mesh?.scooter?.cargo;
@@ -554,7 +572,7 @@ export class Game {
       const wave = (n.id==='chen' && !this.s.home) || (n.id==='aqiang' && this.s.quest===3 && !this.s.flags.aqiang);
       n.h.action = n.hello>0 ? 'talk' : d<9 && d>2.4 && wave ? 'wave' : n.id==='aqiang' ? 'phone' : 'move';
       n.h.update(dt,0);
-      if (!this.player.driving && d<.55 && Math.abs(p.y-g.position.y)<1.8) {
+      if (!this.player.driving && !this.player.reaction && d<.55 && Math.abs(p.y-g.position.y)<1.8) {
         p.x -= (n.x-p.x)/(d||1)*.05;
         p.z -= (n.z-p.z)/(d||1)*.05;
       }
@@ -626,6 +644,13 @@ export class Game {
   }
   private keys(dt: number) {
     const I = this.input;
+    if (this.player.reaction) {
+      this.act = null;
+      this.actT = 0;
+      this.ui.prompt(null);
+      if (I.hit('Escape')) this.screens.pause();
+      return;
+    }
     const f = I.hit('KeyF'), e = I.hit('KeyE');
     this.actT -= dt;
     if (this.actT <= 0 || e || f) { this.actT = .09; this.act = this.look(!e); }
@@ -652,7 +677,7 @@ export class Game {
       const q = currentQuest(s);
       const len = d ? routeLength(p.pos, d, this.route) : 0;
       if (this.jobs.active) this.jobs.hud(ui.dist(len));
-      ui.hud({ time: hhmm(s.hour), date: `第 ${s.day} 天 ${WEEK[weekday(s.day)]} · ${{ sunny: '晴', cloudy: '多云', rain: '下雨' }[this.world.sky.weather]} ${tempOf(s.day, s.hour)}℃`, next: s.sat < 20 ? { text: '肚子咕咕叫，找点吃的', hot: true } : s.energy < 18 ? { text: '困得不行了，回去睡一觉', hot: true } : null, quest: q ? { title: q.ch + ' · ' + q.title, step: q.step, dist: d && !this.jobs.active ? `${d.name} · ${ui.dist(len)}` : q.tip } : { title: '自由生活', step: '主线已完成', dist: d ? `${d.name} · ${ui.dist(len)}` : '' }, sat: s.sat, energy: s.energy, mood: s.mood, money: s.money, stamina: p.ride && p.ride.kind !== 'bike' ? 1 : p.stamina, exhausted: p.exhausted, keys: p.driving ? '<kbd>W</kbd>油门<kbd>S</kbd>刹车/倒车<kbd>A D</kbd>转向<kbd>空格</kbd>手刹<kbd>V</kbd>视角<kbd>H</kbd>喇叭<kbd>F</kbd>下车' : p.ride ? '<kbd>Shift</kbd>加速<kbd>空格</kbd>刹车<kbd>F</kbd>下车<kbd>M</kbd>地图' : '<kbd>Tab</kbd>手机<kbd>M</kbd>地图<kbd>P</kbd>拍照<kbd>F</kbd>上车<kbd>Shift</kbd>跑' });
+      ui.hud({ time: hhmm(s.hour), date: `第 ${s.day} 天 ${WEEK[weekday(s.day)]} · ${{ sunny: '晴', cloudy: '多云', rain: '下雨' }[this.world.sky.weather]} ${tempOf(s.day, s.hour)}℃`, next: s.sat < 20 ? { text: '肚子咕咕叫，找点吃的', hot: true } : s.energy < 18 ? { text: '困得不行了，回去睡一觉', hot: true } : null, quest: q ? { title: q.ch + ' · ' + q.title, step: q.step, dist: d && !this.jobs.active ? `${d.name} · ${ui.dist(len)}` : q.tip } : { title: '自由生活', step: '主线已完成', dist: d ? `${d.name} · ${ui.dist(len)}` : '' }, sat: s.sat, energy: s.energy, mood: s.mood, money: s.money, stamina: p.ride && p.ride.kind !== 'bike' ? 1 : p.stamina, exhausted: p.exhausted, keys: p.reaction ? '<kbd>Esc</kbd>暂停' : p.driving ? '<kbd>W</kbd>油门<kbd>S</kbd>刹车/倒车<kbd>A D</kbd>转向<kbd>空格</kbd>手刹<kbd>V</kbd>视角<kbd>H</kbd>喇叭<kbd>F</kbd>下车' : p.ride ? '<kbd>Shift</kbd>加速<kbd>空格</kbd>刹车<kbd>F</kbd>下车<kbd>M</kbd>地图' : '<kbd>Tab</kbd>手机<kbd>M</kbd>地图<kbd>P</kbd>拍照<kbd>F</kbd>上车<kbd>Shift</kbd>跑' });
     }
     ui.speed(p.ride ? Math.round(p.groundSpeed*3.6) : null);
     if (this.hudT <= 0) { this.hudT = 0.5; this.marks = this.markers(); this.labelT -= 0.5; if (this.labelT <= 0) { this.labelT = 2; this.label = this.world.city.label(p.pos.x, p.pos.z); const inD = this.world.city.inDistrict(p.pos.x, p.pos.z); if (!inD && this.outT <= 0) { this.outT = 60; this.ui.toast('已经出了南山区，第一版的内容都在南山'); } this.outT -= 2; } } ui.minimap(p.pos.x, p.pos.z, this.cam.yaw, p.yaw, this.marks, this.route, this.label, p.driving);

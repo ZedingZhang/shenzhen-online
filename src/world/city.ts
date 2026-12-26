@@ -86,6 +86,12 @@ export class Canopy {
 /** 一段桥面，供行走、行车和镜头查询 */
 export interface DeckSeg { ax: number; az: number; ay: number; bx: number; bz: number; by: number; hw: number; L: number; road: number }
 
+/** 地图外缘预留 30 米，主动移动和受撞后的滑行使用同一条边界。 */
+export function outsideMap(city: City, x: number, z: number) {
+  const b = city.bounds;
+  return x<b[0]+30 || z<b[1]+30 || x>b[2]-30 || z>b[3]-30;
+}
+
 export class City {
   bounds: Box; tile: number; cell: number; nx: number; nz: number; gw: number; gh: number; kinds: string[];
   buildings: Building[] = []; roads: Road[] = []; decks: Deck[]; stations: Station[]; lines: Line[]; pois: Poi[] = []; places: Place[]; border: number[]; treeRows: number[][]; landmarks: Json['landmarks']; nodeCount: number;

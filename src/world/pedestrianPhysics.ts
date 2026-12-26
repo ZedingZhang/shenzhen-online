@@ -1,6 +1,6 @@
 // 车与行人共用 120 Hz 物理步。x/y/z 保持脚下所在道路层，骨盆的世界高度单独积分。
 import { clamp, damp, dampAngle, smooth } from '../util/math';
-import type { City } from './city';
+import { outsideMap, type City } from './city';
 import { circleContact, Contact, type Box } from './collision';
 import type { Solids } from './solids';
 import type { VehicleBody } from './vehiclePhysics';
@@ -8,6 +8,8 @@ import type { VehicleBody } from './vehiclePhysics';
 export interface Walker {
   x: number; y: number; z: number; r: number; vx: number; vz: number;
   yaw?: number; scale?: number; reaction?: Reaction; moved?: boolean;
+  /** 普通跳跃中接触车辆时，保留脚底离路面的高度和竖直速度。 */
+  jumpHeight?: number; jumpSpeed?: number;
 }
 
 export function walkerAt(p: {x:number; y:number; z:number}, yaw:number, scale:number, r=.36) {
@@ -50,14 +52,16 @@ function strike(p: Walker, a: VehicleBody, q: Contact, closing: number, slip: nu
   // 已经倒下的人再次受力时，保留当前身体朝向和离地高度，轻推只让身体滑动。
   const old = p.reaction;
   const tumbling = old && old.kind!=='stumble' && old.tilt>.25;
-  const kind = strength>=8.6 ? 'launch' : strength>=3.1 || tumbling ? 'fall' : 'stumble';
+  const height = old ? 0 : p.jumpHeight ?? 0;
+  const kind = strength>=8.6 ? 'launch' : strength>=3.1 || tumbling || height>.08 ? 'fall' : 'stumble';
   const launch = kind === 'launch';
   // 低矮的车头先扫到腿，腾空时上身向来车一侧翻。高车头的水平推力占比更大。
   const lift = clamp((2.5-a.height)*.54,.15,.64)*Math.abs(front);
   const side = Math.sign(Math.abs(offset)>.06 ? offset : p.vx*a.uz-p.vz*a.ux) || 1;
-  const upward = launch ? clamp(strength*(.17+.27*lift),2.1,6.6) : 0;
+  const airborne = height>0 ? p.jumpSpeed ?? 0 : 0;
+  const upward = launch ? Math.max(airborne,clamp(strength*(.17+.27*lift),2.1,6.6)) : airborne;
   p.reaction = {
-    kind, strength, age:0, hip:old?.hip ?? p.y+.93*scale,
+    kind, strength, age:0, hip:old?.hip ?? p.y+height+.93*scale,
     vy:tumbling && !launch ? old.vy : upward,
     heading:tumbling ? old.heading : Math.atan2(jx,jz)+(launch && lift>.3 ? Math.PI : 0),
     tilt:old?.tilt ?? 0, tiltRate:clamp(1.1+strength*.24,1.2,5.4),
@@ -126,7 +130,7 @@ function obstructed(p: Walker, city: City, solids: Solids | undefined) {
 // 限制在当前道路层。碰撞分离和自由运动都要更新脚下高度，尤其是上坡撞击的第一帧。
 function followGround(p: Walker, city: City, x: number, z: number) {
   const surface = city.heightAt(p.x,p.z,p.y);
-  if (Math.abs(surface-p.y)>1.05 || (city.wet(p.x,p.z) && !city.deckAt(p.x,p.z,p.y))) {
+  if (outsideMap(city,p.x,p.z) || Math.abs(surface-p.y)>1.05 || (city.wet(p.x,p.z) && !city.deckAt(p.x,p.z,p.y))) {
     p.x = x; p.z = z;
     p.vx *= -.12; p.vz *= -.12;
     return false;
@@ -152,8 +156,8 @@ function firstContact(a: VehicleBody, p: Walker, q: Contact, dt: number) {
 
 /** 返回仍需再次解算的接触。行人碰静止的车、沿车身平行走、两者已经分离都不触发撞击。 */
 export function hitWalker(a: VehicleBody, p: Walker, q: Contact, dt: number, city: City, solids?: Solids) {
-  if (Math.abs(a.y-p.y)>1.5 || !touch(a,p,q)) return false;
   let r = p.reaction;
+  if (Math.abs(a.y-p.y)>1.5 || (!r && p.y+(p.jumpHeight ?? 0)>a.y+a.height) || !touch(a,p,q)) return false;
   if (r && r.kind!=='stumble' && overCar(a,p,r)) return false;
   const contact = r ? q : firstContact(a,p,q,dt);
   const ux = a.vx+(contact.z-a.z)*a.omega, uz = a.vz-(contact.x-a.x)*a.omega;
@@ -233,7 +237,8 @@ export function advanceWalker(p: Walker, dt: number, city: City, solids: Solids 
     r.hip = p.y+.93*scale;
     r.tilt = (.14+.09*r.strength)*Math.sin(Math.PI*clamp(r.age/.66));
     p.yaw = dampAngle(p.yaw ?? 0,Math.atan2(p.vx,p.vz),6,dt);
-    if (r.age > .68 && r.separated>.12) p.reaction = undefined;
+    // 保险杠圆角分离几毫米后仍可能再次贴上。等这一步站稳再交还控制，避免重复踉跄。
+    if (r.age>.68 && r.separated>.12 && Math.hypot(p.vx,p.vz)<.26) p.reaction = undefined;
     return;
   }
 

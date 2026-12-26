@@ -179,6 +179,11 @@ export class Screens {
   shoot() { const g = this.g; if (g.player.driving) { g.ui.toast('先停车下来再拍'); return; } g.shotMode = true; this.yaw = g.cam.yaw; this.pitch = 0.05; this.zoom = 55; g.ui.showHud(false); this.finder = g.ui.overlay('finder', '<div><span class="hit"></span><br><small>左键或空格拍照 · 滚轮变焦 · P 或 Esc 收起</small></div>'); g.audio.open(); }
   private end() { const g = this.g; this.finder?.remove(); this.finder = null; g.shotMode = false; g.ui.showHud(true); g.cam.snap(); g.engine.camera.fov = g.cam.fov; g.engine.camera.updateProjectionMatrix(); g.player.human.group.visible = true; }
   shotFrame(dt: number) {
+    if (this.g.player.reaction) {
+      this.end();
+      this.g.cam.update(dt,this.g.input,this.g.player);
+      return;
+    }
     const g = this.g, I = g.input, c = g.engine.camera, p = g.player, k = 0.0022 * I.sensitivity * (this.zoom / 55); void dt; if (I.enabled) { this.yaw -= I.dx * k; this.pitch = clamp(this.pitch - I.dy * k, -1.2, 1.3); this.zoom = clamp(this.zoom + I.wheel * 4, 14, 72); } p.human.group.visible = false; c.position.set(p.pos.x, p.pos.y + 1.62, p.pos.z); c.lookAt(c.position.x + Math.sin(this.yaw) * Math.cos(this.pitch), c.position.y + Math.sin(this.pitch), c.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)); if (c.fov !== this.zoom) { c.fov = this.zoom; c.updateProjectionMatrix(); } c.updateMatrixWorld();
     let hit: string | null = null, bd = 1e9; for (const q of SIGHTS) { const d = Math.hypot(q.x - p.pos.x, q.z - p.pos.z); if (d > q.r) continue; const y = g.world.city.ground(q.x, q.z) + q.h, v = new THREE.Vector3(q.x, y, q.z).project(c), inside = d < Math.max(30, q.r * 0.3) && q.h < 8, ok = inside || (v.z < 1 && Math.abs(v.x) < 0.8 && Math.abs(v.y) < 0.95); if (ok && d < bd) { bd = d; hit = q.id; } } this.hit = hit; const q = SIGHTS.find((x) => x.id === hit), t = q ? `${q.name}${g.s.sights[q.id] ? '（已打卡）' : ''}` : '对准一处景点就能打卡'; const h = this.finder?.querySelector('.hit'); if (h && h.textContent !== t) h.textContent = t; if (I.hit('Mouse0') || I.hit('Space')) this.snap(); else if (I.hit('KeyP') || I.hit('Escape')) this.end();
   }

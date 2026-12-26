@@ -306,5 +306,8 @@ function buildBag(b: Mesher, bg: number, on: (x: number, y: number, off: number,
 }
 
 export function buildHumanGeometry(L: Look, lod: Lod = 0, steering = false): THREE.BufferGeometry {
-  const b = new Mesher(lod), fem = L.slim < 0.97; buildHead(b, L, fem); buildHair(b, L); if (L.top === 'camo') buildCap(b); buildClothes(b, L, fem, steering); return b.build();
+  const b = new Mesher(lod), fem = L.slim < 0.97; buildHead(b, L, fem); buildHair(b, L); if (L.top === 'camo') buildCap(b); buildClothes(b, L, fem, steering);
+  const geometry = b.build();
+  geometry.userData.backpack = L.bag!==null;
+  return geometry;
 }
