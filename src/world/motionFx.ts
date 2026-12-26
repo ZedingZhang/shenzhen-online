@@ -144,7 +144,16 @@ export class MotionFx {
       const [hl, hw] = CAR_SIZE[c.type];
       sh.add(c.x, c.y, c.z, c.yaw, c.pitch, 0, hw + .44, hl + .38, .68, c.type !== 'scooter');
     }
-    for (const h of peds.list) if (h.on && h.d < 48) sh.add(h.x,h.y,h.z,h.yaw,0,0,.5,.45,.44,false);
+    for (const h of peds.list) if (h.on && h.d<48 && !h.body?.reaction) sh.add(h.x,h.y,h.z,h.yaw,0,0,.5,.45,.44,false);
+    for (const w of traffic.contacts?.people ?? []) {
+      const r = w.reaction;
+      if (!r || r.support) continue;
+      const flat = Math.sin(r.tilt), lift = Math.max(0,r.hip-w.y-.93*(w.scale ?? 1));
+      const floor = footGround(this.city,w,r.heading,1);
+      const pitch = -Math.atan(floor(0,.5)-floor(0,-.5));
+      const bank = Math.atan((floor(.5,0)-floor(-.5,0))*Math.cos(pitch));
+      sh.add(w.x,w.y,w.z,r.heading,pitch,bank,.5,.45+.66*flat,.44/(1+2*lift),false);
+    }
     sh.end();
 
     this.uniforms.uTime.value += dt;

@@ -2,6 +2,7 @@
 import type { Game } from './game';
 import { Style, type Poi } from '../world/city';
 import { Human, buildHumanGeometry, randomLook } from '../actors/humanoid';
+import { Bystander } from '../actors/bystander';
 import { Ride } from '../actors/player';
 import { CAR_SIZE } from '../world/vehicles';
 import { carReach } from '../world/parking';
@@ -13,7 +14,7 @@ import { makeRng, pick, shuffle } from '../util/math';
 export interface Offer { from: string; to: string; ax: number; az: number; bx: number; bz: number; km: number; fee: number; limit: number }
 type LocalOffer = Offer & { pickup: number };
 export interface Order { kind: 'food' | 'ride'; o: Offer; stage: 0 | 1; left: number; total: number; bumps: number; chatT: number }
-interface Active extends Order { rider: Human | null }
+interface Active extends Order { rider: Human | null; waiting?: Bystander }
 
 export function orderTarget({ stage, o }: Order) {
   return stage ? { x:o.bx, z:o.bz, name:o.to } : { x:o.ax, z:o.az, name:o.from };
@@ -109,17 +110,32 @@ export class Jobs {
     const rider = new Human(buildHumanGeometry(look), look.height);
     const q = city.nearestRoad(o.ax, o.az, 30);
     const x = o.ax - (q?.uz ?? 0)*3.1, z = o.az + (q?.ux ?? 0)*3.1;
-    rider.group.position.set(x, city.ground(x,z)+.15, z);
+    rider.group.position.set(x,city.heightAt(x,z,city.ground(x,z)+.4),z);
     rider.group.rotation.y = q ? Math.atan2(q.uz,-q.ux) : 0;
     this.g.world.scene.add(rider.group);
     this.active.rider = rider;
+    this.active.waiting = new Bystander(rider);
   }
   cancel(silent = false) { const a = this.active; if (!a) return; a.rider?.dispose(); this.active = null; this.g.ui.job(null); this.g.questTarget(); if (!silent) { add(this.g.s, 'mood', -4); this.g.ui.toast('订单已取消', 'bad'); this.g.save(); } }
   bump(v: number) { const g = this.g, fix = Math.round(v * v * 0.5); if (v > 7 && g.player.driving) { g.s.money = Math.max(0, g.s.money - fix); g.ui.toast(`碰擦了一下，维修费 ¥${fix}`, 'bad'); } if (g.player.ride === g.car && this.active?.kind === 'ride' && this.active.stage === 1) { this.active.bumps++; g.ui.caption('乘客', pick(['“哎哟！师傅稳一点！”', '“我还不想这么快见到同事……”', '“安全带系好了，没事，没事。”']), 3); } }
   /** 走到取送点时可以做的事 */
   act(): { text: string; run: () => Promise<void> } | null {
     const a = this.active; if (!a) return null; const g = this.g, p = g.player, x = a.stage ? a.o.bx : a.o.ax, z = a.stage ? a.o.bz : a.o.az, d = Math.hypot(p.pos.x - x, p.pos.z - z); if (a.kind === 'food') { if (d > 7 || Math.abs(p.speed) > 6) return null; return a.stage ? { text: '送达', run: () => this.done() } : { text: `取餐  ${a.o.from}`, run: async () => { await g.ui.fade('“您的餐齐了，慢走”', () => { g.pass(3); }, 300); a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.good(); } }; }
-    if (!p.driving || p.ride !== g.car || d > 11 || p.groundSpeed > 1.2) return null; return a.stage ? { text: '乘客下车', run: () => this.done() } : { text: '乘客上车', run: async () => { if (a.rider) { a.rider.dispose(); a.rider = null; } a.stage = 1; g.setDest(orderTarget(a)); g.save(); g.audio.open(); g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4); } };
+    if (!p.driving || p.ride !== g.car || d>11 || p.groundSpeed>1.2) return null;
+    if (a.stage) return { text:'乘客下车', run:() => this.done() };
+    // 乘客可能被撞离原上车点。等人站稳、回到车辆附近且在同一层才能上车。
+    const w = a.waiting?.body;
+    if (w && (w.reaction || Math.hypot(p.pos.x-w.x,p.pos.z-w.z)>11 || Math.abs(p.pos.y-w.y)>1.8)) return null;
+    return { text:'乘客上车', run:async () => {
+      a.rider?.dispose();
+      a.rider = null;
+      a.waiting = undefined;
+      a.stage = 1;
+      g.setDest(orderTarget(a));
+      g.save();
+      g.audio.open();
+      g.ui.caption('乘客', `“去${a.o.to}，谢谢。”`, 4);
+    } };
   }
   private async done() {
     const g = this.g, a = this.active!, s = g.s, late = a.left < 0; this.active = null; g.ui.job(null);
@@ -128,7 +144,19 @@ export class Jobs {
     g.questTarget(); g.check(); g.save();
   }
   update(dt: number) {
-    const a = this.active; if (!a) return; const g = this.g; a.left -= dt; if (a.rider) { const p = g.player.pos, h = a.rider, dx = p.x - h.group.position.x, dz = p.z - h.group.position.z; h.group.visible = Math.hypot(dx, dz) < 160; h.action = Math.hypot(dx, dz) < 40 ? 'wave' : 'phone'; h.update(dt, 0); } if (a.kind === 'ride' && a.stage === 1 && g.player.ride === g.car) { a.chatT -= dt; if (a.chatT <= 0) { a.chatT = 26 + Math.random() * 16; g.ui.caption('乘客', pick(CHAT), 6); } }
+    const a = this.active;
+    if (!a) return;
+    const g = this.g;
+    a.left -= dt;
+    if (a.rider) {
+      const p = g.player.pos, h = a.rider, d = Math.hypot(p.x-h.group.position.x,p.z-h.group.position.z);
+      h.group.visible = d < 160;
+      if (h.group.visible && !a.waiting?.update(dt,g.world,g.traffic,g.player)) {
+        h.action = d < 40 ? 'wave' : 'phone';
+        h.update(dt,0);
+      }
+    }
+    if (a.kind === 'ride' && a.stage === 1 && g.player.ride === g.car) { a.chatT -= dt; if (a.chatT <= 0) { a.chatT = 26 + Math.random() * 16; g.ui.caption('乘客', pick(CHAT), 6); } }
   }
   hud(distance: string) {
     const a = this.active;

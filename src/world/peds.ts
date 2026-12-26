@@ -5,13 +5,15 @@ import type { At, Edge, Nav } from './nav';
 import type { Block, Traffic } from './traffic';
 import { Human, buildHumanGeometry, randomLook, strideOf } from '../actors/humanoid';
 import { footGround } from '../actors/walk';
+import { impactPose } from '../actors/impactPose';
+import { walkerAt } from './pedestrianPhysics';
 import { CLIP, CrowdMesh } from '../actors/crowdmesh';
 import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
 import { FootPath } from './footPath';
 import { pushBox, Solids } from './solids';
 import type { VehicleBody } from './vehiclePhysics';
 
-interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; dodge: number; path: [number,number][] }
+interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; dodge: number; body?: Block; path: [number,number][] }
 const LOOKS = 14, CAPS = 260, UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a];
 export interface PedModel {
   near: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; height: number;
@@ -41,8 +43,15 @@ export class Peds {
     const mid = people.map(p => p.mid), far = people.map(p => p.far);
     this.geos = people.map(p => p.near);
     this.hs = people.map(p => p.height);
-    this.mesh = new CrowdMesh(mid, far, mid.map(() => Math.ceil(CAPS / LOOKS) + 6), CAPS, this.geos[0]); this.group.add(this.mesh.group); for (let i = 0; i < rigs; i++) { const h = new Human(this.geos[i % LOOKS], 1); h.group.visible = false; this.group.add(h.group); this.rigs.push({ h, p: null }); }
+    this.mesh = new CrowdMesh(mid, far, mid.map(() => Math.ceil(CAPS / LOOKS) + 6), CAPS, this.geos[0]); this.group.add(this.mesh.group);
+    for (let i=0;i<rigs;i++) this.addRig();
     for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0, scan: 0, dodge: 0, path: [] }); }
+  }
+  private addRig() {
+    const h = new Human(this.geos[this.rigs.length % LOOKS],1);
+    h.group.visible = false;
+    this.group.add(h.group);
+    this.rigs.push({ h, p:null });
   }
   private rigCount = 0;
   setMax(n: number, rigs = this.rigs.length) {
@@ -56,7 +65,7 @@ export class Peds {
     this.candT = this.bindT = 0;
     this.mesh.begin(); this.mesh.end();
   }
-  private off(p: Ped) { p.on = false; if (p.rig >= 0) { this.rigs[p.rig].p = null; this.rigs[p.rig].h.group.visible = false; p.rig = -1; } }
+  private off(p: Ped) { p.on = false; p.body = undefined; if (p.rig >= 0) { this.rigs[p.rig].p = null; this.rigs[p.rig].h.group.visible = false; p.rig = -1; } }
   private ok(r: Road) { return r.kind >= CAR_KINDS ? r.kind < 21 && r.kind !== K.steps : r.kind >= 2 && r.kind <= 7; }
   private offset(p: Ped, r: Road) { return r.kind >= CAR_KINDS ? p.lat * Math.max(0.2, r.w / 2 - 0.45) : r.kind === K.living ? p.side * (r.w / 2 - 0.5) : p.side * (r.w / 2 + (r.kind <= 3 ? 3 : r.kind === 4 ? 2.3 : 1.7) + p.lat * (r.kind <= 4 ? 0.55 : 0.25)); }
   private spawn(px: number, pz: number, near: boolean) {
@@ -156,8 +165,7 @@ export class Peds {
     const f = x*a.ux+z*a.uz, l = x*a.uz-z*a.ux;
     const gap = Math.abs(f)-a.hl;
     if (Math.abs(l) > a.hw+.75 || gap < -.25) { p.dodge = 0; return 0; }
-    if (!p.dodge && Math.abs(l) < a.hw+.48 &&
-        ((f*a.speed>0 && gap < .7+Math.abs(a.speed)*.58) || (a.yielding && gap < 1.55))) {
+    if (!p.dodge && Math.abs(l)<a.hw+.48 && f*a.speed>0 && gap<.55+Math.min(4,Math.abs(a.speed)*.48)) {
       const side = (Math.abs(l)>.65 ? l : ax*a.uz-az*a.ux || l) >= 0 ? 1 : -1;
       for (const sign of [side,-side]) {
         const d = sign*.63, u = p.x+d*a.uz, v = p.z-d*a.ux;
@@ -170,6 +178,23 @@ export class Peds {
     const side = Math.sign(p.dodge);
     p.dodge = side*Math.max(0,Math.abs(p.dodge)-dt);
     return side;
+  }
+
+  private resume(p: Ped) {
+    p.v = p.wait = p.scan = p.dodge = 0;
+    p.path.length = 0;
+    const q = this.nav.pose(p.e.r,p.t,p.dir,this.offset(p,p.e.r),this.q);
+    if (Math.hypot(q.x-p.x,q.z-p.z)<8) return;
+    // 离原目标较远时从落点重新接入附近的步道，避免瞬移或在镜头中消失。
+    const near = this.city.nearestRoad?.(p.x,p.z,32,r => this.ok(r) && !!r.raised===!!p.e.r.raised);
+    const point = near && this.nav.edgeAt(near);
+    if (near && point) {
+      p.e = point.e; p.t = point.s;
+      if (near.r.kind<CAR_KINDS) {
+        const across = (p.z-near.z)*near.ux-(p.x-near.x)*near.uz;
+        p.side = across*p.dir>=0 ? 1 : -1;
+      }
+    } else p.path.push([q.x,q.z]);
   }
 
   private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number, traffic: Traffic, car?: VehicleBody) {
@@ -190,7 +215,8 @@ export class Peds {
       }
     }
     const dx = q.x-p.x, dz = q.z-p.z, D = Math.hypot(dx,dz);
-    if (!p.path.length && D > 14) { this.off(p); return; }
+    // 被撞离路点后允许从眼前的实际落点走回去，远处脱离道路图再回收。
+    if (!p.path.length && D>14 && p.d>47) { this.off(p); return; }
     let pace = p.pace * (this.rain ? 1.35 : 1);
     let ax = dx/(D||1), az = dz/(D||1);
     const mx = px-p.x, mz = pz-p.z, md = p.d;
@@ -254,7 +280,7 @@ export class Peds {
     this.fr.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse)); let live = 0; for (const p of this.list) if (p.on) live++; const want = Math.min(this.n * this.density, this.cand.length * 0.75), near = live < want * 0.3; for (let i = near ? 16 : 3; i > 0 && live < want; i--) this.spawn(px, pz, near);
     // 同一帧先分配骨骼，再填充远处人群。切换时不会同时显示两个模型或缺失一帧。
     this.bindT -= dt;
-    if (this.bindT <= 0) {
+    if (this.bindT <= 0 || this.list.some(p => p.rig < 0 && p.body?.reaction)) {
       this.bindT = .3;
       for (const p of this.list) if (p.on) p.d = Math.hypot(p.x - px,p.z - pz);
       this.bind();
@@ -262,8 +288,22 @@ export class Peds {
     const blocks: Block[] = []; const M = this.mesh; M.begin();
     for (const p of this.list) {
       if (!p.on) continue;
+      const body = p.body;
+      if (body?.moved) {
+        body.moved = false;
+        p.x = body.x; p.y = body.y; p.z = body.z; p.yaw = body.yaw ?? p.yaw;
+        if (!body.reaction) this.resume(p);
+      }
       p.d = Math.hypot(p.x-px,p.z-pz);
       if (p.d > 150) { this.off(p); continue; }
+      if (body?.reaction) {
+        const h = this.rigs[p.rig].h;
+        impactPose(h,body,this.city,dt);
+        p.v = 0;
+        p.phase = h.phase;
+        blocks.push(body);
+        continue;
+      }
       const x = p.x, z = p.z;
       this.move(p,dt,px,py,pz,me.r,traffic,me.body);
       if (!p.on) continue;
@@ -271,7 +311,12 @@ export class Peds {
       p.y = Math.abs(ground-p.y) > 1.6 ? ground : damp(p.y,ground,14,dt);
       const phaseStep = (p.v / (strideOf(p.v)*p.s)) * Math.PI * 2 * dt;
       p.phase += phaseStep;
-      if (p.d < 70) blocks.push({ x: p.x, z: p.z, y: p.y, r: .36, walker:true, vx: dt ? (p.x-x)/dt : 0, vz: dt ? (p.z-z)/dt : 0 });
+      if (p.d < 70) {
+        const b = p.body ??= walkerAt(p,p.yaw,p.s);
+        b.x=p.x; b.y=p.y; b.z=p.z; b.yaw=p.yaw;
+        b.vx=dt ? (p.x-x)/dt : 0; b.vz=dt ? (p.z-z)/dt : 0;
+        blocks.push(b);
+      }
       if (p.d > 47) {
         this.sp.center.set(p.x, p.y+1, p.z);
         if (!this.fr.intersectsSphere(this.sp)) continue;
@@ -303,5 +348,26 @@ export class Peds {
     M.end();
     return blocks;
   }
-  private bind() { const near = this.list.filter((p) => p.on && p.d < 26).sort((a, b) => a.d - b.d).slice(0, this.rigCount), keep = new Set(near); for (const r of this.rigs) if (r.p && !keep.has(r.p)) { r.p.rig = -1; r.p = null; r.h.group.visible = false; } for (const p of near) { if (p.rig >= 0) continue; const i = this.rigs.findIndex((r) => !r.p); if (i < 0) break; const r = this.rigs[i]; r.p = p; p.rig = i; r.h.mesh.geometry = this.geos[p.k]; r.h.group.scale.setScalar(p.s); r.h.phase = p.phase; r.h.group.visible = true; } }
+  private bind() {
+    // 动态姿态需要骨架。优先复用已有的近景名额，低画质下也能显示倒地和起身。
+    const active = this.list.filter(p => p.on && p.body?.reaction);
+    const near = this.list.filter(p => p.on && p.d<26 && !p.body?.reaction)
+      .sort((a,b) => a.d-b.d).slice(0,Math.max(0,this.rigCount-active.length));
+    const keep = new Set([...active,...near]);
+    while (this.rigs.length<keep.size) this.addRig();
+    for (const r of this.rigs) if (r.p && !keep.has(r.p)) {
+      r.p.rig = -1; r.p = null; r.h.group.visible = false;
+    }
+    for (const p of keep) {
+      if (p.rig>=0) continue;
+      p.rig = this.rigs.findIndex(r => !r.p);
+      const r = this.rigs[p.rig];
+      r.p=p;
+      r.h.mesh.geometry=this.geos[p.k];
+      r.h.group.scale.setScalar(p.s);
+      r.h.resetSteps();
+      r.h.phase=p.phase;
+      r.h.group.visible=true;
+    }
+  }
 }

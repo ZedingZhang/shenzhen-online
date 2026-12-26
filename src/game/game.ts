@@ -17,6 +17,7 @@ import { aimLights } from '../world/roadLights';
 import { Hostel } from '../world/hostel';
 import { RiceRollShop } from '../world/riceRolls';
 import { MotionFx } from '../world/motionFx';
+import { Bystander } from '../actors/bystander';
 import { BIKE_COLORS } from '../actors/bike';
 import { umbrellaGeometry, umbrellaMaterial } from '../actors/umbrella';
 import { FollowCam, Player, Ride } from '../actors/player';
@@ -36,7 +37,7 @@ import { HOMES, MENUS, PLACES, QUESTS, ROLLS, SIGHTS } from './data';
 import { WEEK, add, hhmm, isWork, points, store, tempOf, weatherOf, weekday, type Parked, type Save } from './state';
 import { clamp, makeRng } from '../util/math';
 
-export interface Npc { id: string; name: string; h: Human; x: number; z: number; yaw: number; hello: number; on: () => boolean; talk: () => Promise<void> }
+export interface Npc { id: string; name: string; h: Human; stand?: Bystander; x: number; z: number; yaw: number; hello: number; on: () => boolean; talk: () => Promise<void> }
 interface Act { d: number; key: string; text: string; run: () => void | Promise<void> }
 export const MIN_PER_SEC = 0.4; // 现实 1 分钟 = 游戏 24 分钟，一整天约一小时；睡觉和上班会快进
 
@@ -68,7 +69,7 @@ export class Game {
       this.effects.step(this.player, wet, false);
     };
     this.player.onLand = () => { audio.land(); this.effects.step(this.player, this.player.groundWet(), true); };
-    this.player.onYield = () => ui.toast('礼让行人，自动制动');
+    this.player.onPedestrianHit = speed => audio.bump(speed);
     this.player.onWater = () => ui.toast('前面是水，过不去'); this.player.onCrash = (v, car) => this.crash(v, car); this.traffic.onHonk = (c) => { const d = Math.hypot(c.x - this.player.pos.x, c.z - this.player.pos.z); if (d < 40) audio.horn(1 - d / 45); }; input.onLockLost = () => { if (this.running && !ui.busy && !this.busy && !this.shotMode && performance.now() - this.shown > 900) this.screens.pause(); }; ui.onModal = open => { if (open) audio.motor(null); else this.shown = performance.now(); };
     const o = QUALITY[engine.quality];
     this.traffic.setMax(o.cars);
@@ -174,6 +175,8 @@ export class Game {
     this.traffic.clear();
     this.peds.clear();
     this.blocks = [];
+    for (const n of this.npcs) { n.stand = undefined; n.h.group.visible = false; }
+    this.jobs.active?.waiting?.reset();
     w.update(.016, this.s?.hour ?? 10, this.player.pos);
     const t = performance.now();
     while (!w.ready(x,z) && performance.now()-t < 15000) {
@@ -427,8 +430,8 @@ export class Game {
       if (p.canDismount) return { d:0,key:'F',text:p.driving ? '下车' : '停好车',run:() => this.leaveRide() };
       return null;
     }
-    for (const n of this.npcs) if (n.h.group.visible && Math.abs(n.h.group.position.y-p.pos.y) < 1.8)
-      put(D(n) - .6, 2, `和${n.name}聊聊`, async () => { n.hello=9; await n.talk(); });
+    for (const n of this.npcs) if (n.h.group.visible && !n.stand?.body.reaction && Math.abs(n.h.group.position.y-p.pos.y) < 1.8)
+      put(D(n.h.group.position) - .6, 2, `和${n.name}聊聊`, async () => { n.hello=9; await n.talk(); });
     const vehicle = includeVehicle && this.vehicleAction();
     if (vehicle) L.push(vehicle);
     if (raised) return L.sort((a,b) => a.d-b.d)[0] ?? null;
@@ -473,10 +476,9 @@ export class Game {
         vx:Math.sin(p.yaw)*p.speed, vz:Math.cos(p.yaw)*p.speed, me:true,
       };
       const bl = [...this.blocks, me];
-      const person = (v:THREE.Vector3) => bl.push({ x:v.x,y:v.y,z:v.z,r:.38,vx:0,vz:0,walker:true });
-      for (const n of this.npcs) if (n.h.group.visible) person(n.h.group.position);
-      const rider = this.jobs.active?.rider;
-      if (rider?.group.visible) person(rider.group.position);
+      for (const n of this.npcs) if (n.h.group.visible && n.stand) bl.push(n.stand.body);
+      const order = this.jobs.active;
+      if (order?.rider?.group.visible && order.waiting) bl.push(order.waiting.body);
       for (const r of [this.car,this.streetCar]) if (r && p.ride !== r)
         bl.push({ x:r.pos.x,z:r.pos.z,y:r.pos.y,r:1.4,vx:0,vz:0 });
       this.traffic.density = this.flow();
@@ -528,7 +530,36 @@ export class Game {
   }
   private flow() { const h = this.s.hour; return h < 5 ? 0.18 : h < 7 ? 0.2 + (h - 5) * 0.25 : h < 9.6 ? 0.85 : h < 17 ? 0.62 : h < 19.8 ? 0.85 : h < 22.5 ? 0.6 : 0.35; }
   private crowd() { const h = this.s.hour; return (h < 5.5 ? 0.07 : h < 7 ? 0.3 : h < 9.5 ? 0.9 : h < 11.4 ? 0.55 : h < 13.5 ? 0.95 : h < 17 ? 0.6 : h < 21.5 ? 1 : h < 23.3 ? 0.55 : 0.2) * (this.world.sky.rain > 0.4 ? 0.55 : 1); }
-  private npcFrame(dt: number) { const p = this.player.pos; for (const n of this.npcs) { const d = Math.hypot(n.x - p.x, n.z - p.z), v = d < 90 && n.on(), g = n.h.group; if (v && !g.visible) { g.position.set(n.x, this.world.city.heightAt(n.x, n.z, this.world.city.ground(n.x, n.z) + 0.4), n.z); g.rotation.y = n.yaw; } g.visible = v; if (!v) continue; n.hello -= dt; const a = Math.atan2(p.x - n.x, p.z - n.z), df = Math.atan2(Math.sin(a - g.rotation.y), Math.cos(a - g.rotation.y)); if (n.hello > 0) g.rotation.y += df * Math.min(1, dt * 5); n.h.lookYaw += ((d < 6 ? clamp(df, -1, 1) * 0.7 : 0) - n.h.lookYaw) * Math.min(1, dt * 5); n.h.action = n.hello > 0 ? 'talk' : d < 9 && d > 2.4 && ((n.id === 'chen' && !this.s.home) || (n.id === 'aqiang' && this.s.quest === 3 && !this.s.flags.aqiang)) ? 'wave' : n.id === 'aqiang' ? 'phone' : 'move'; n.h.update(dt, 0); if (!this.player.driving && d < 0.55 && Math.abs(p.y-g.position.y) < 1.8) { this.player.pos.x -= ((n.x - p.x) / (d || 1)) * 0.05; this.player.pos.z -= ((n.z - p.z) / (d || 1)) * 0.05; } } }
+  private npcFrame(dt: number) {
+    const p = this.player.pos, city = this.world.city;
+    for (const n of this.npcs) {
+      const g = n.h.group, origin = g.visible ? g.position : n;
+      if (Math.hypot(origin.x-p.x,origin.z-p.z)>=90 || !n.on()) {
+        g.visible = false;
+        n.stand = undefined;
+        continue;
+      }
+      if (!g.visible) {
+        g.visible = true;
+        g.position.set(n.x,city.heightAt(n.x,n.z,city.ground(n.x,n.z)+.4),n.z);
+        g.rotation.y = n.yaw;
+        n.stand = new Bystander(n.h);
+      }
+      n.hello -= dt;
+      if (n.stand?.update(dt,this.world,this.traffic,this.player)) continue;
+      const d = Math.hypot(n.x-p.x,n.z-p.z);
+      const a = Math.atan2(p.x-n.x,p.z-n.z), df = Math.atan2(Math.sin(a-g.rotation.y),Math.cos(a-g.rotation.y));
+      if (n.hello>0) g.rotation.y += df*Math.min(1,dt*5);
+      n.h.lookYaw += ((d<6 ? clamp(df,-1,1)*.7 : 0)-n.h.lookYaw)*Math.min(1,dt*5);
+      const wave = (n.id==='chen' && !this.s.home) || (n.id==='aqiang' && this.s.quest===3 && !this.s.flags.aqiang);
+      n.h.action = n.hello>0 ? 'talk' : d<9 && d>2.4 && wave ? 'wave' : n.id==='aqiang' ? 'phone' : 'move';
+      n.h.update(dt,0);
+      if (!this.player.driving && d<.55 && Math.abs(p.y-g.position.y)<1.8) {
+        p.x -= (n.x-p.x)/(d||1)*.05;
+        p.z -= (n.z-p.z)/(d||1)*.05;
+      }
+    }
+  }
   private navigate(dt: number, live: boolean) {
     const p = this.player.pos, d = this.dest;
     if (d && live) {
@@ -641,7 +672,7 @@ export class Game {
       put(h.x,h.z,'家','#00756f','家');
     }
     if (s.office) put(this.officeDoor.x,this.officeDoor.z,'班','#4a4f8c');
-    for (const n of this.npcs) if (n.h.group.visible) put(n.x,n.z,'人','#7a5aa0');
+    for (const n of this.npcs) if (n.h.group.visible) put(n.h.group.position.x,n.h.group.position.z,'人','#7a5aa0');
     if (this.scooter && this.player.ride !== this.scooter) put(this.scooter.pos.x,this.scooter.pos.z,'电','#b98a00');
     if (this.car && this.player.ride !== this.car) put(this.car.pos.x,this.car.pos.z,'车','#3f6f9a');
     if (this.streetCar && this.player.ride !== this.streetCar) put(this.streetCar.pos.x,this.streetCar.pos.z,'驾','#197977');

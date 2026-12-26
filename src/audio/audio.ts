@@ -27,6 +27,11 @@ export class Audio {
   crash(v: number) { const k = clamp(v / 14, 0.25, 1); this.burst(0.32, 0.7 * k, 'lowpass', 700); this.burst(0.18, 0.35 * k, 'bandpass', 2400, 1.2, 0.02); this.tone(74, 0.26, 0.5 * k, 'sine', 0, this.sfx, -30); }
   horn(v = 1) { this.tone(415, 0.4, 0.09 * v, 'sawtooth'); this.tone(523, 0.4, 0.07 * v, 'sawtooth'); }
   metro() { [784, 988, 1175].forEach((f, i) => this.tone(f, 0.7, 0.09, 'sine', i * 0.2)); this.burst(2.6, 0.24, 'lowpass', 420, 0.7, 0.8); }
+  bump(speed: number) {
+    const k = clamp(speed/14,.12,1);
+    this.burst(.07+.09*k,.34*k,'lowpass',480);
+    this.burst(.045,.15*k,'bandpass',880,.85);
+  }
   land() { this.burst(0.16, 0.4, 'lowpass', 400); }
   carDoor() {
     this.burst(.06,.16,'bandpass',1870,1.1);

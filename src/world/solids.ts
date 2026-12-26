@@ -184,9 +184,12 @@ export class Solids {
     }
     return obstacle;
   }
-  push(p: Point, y: number, r: number) {
+  push(p: Point, y: number, r: number, overCar?: (s: Solid) => boolean) {
     let hit = false;
     for (const s of this.query(p.x - r, p.z - r, p.x + r, p.z + r)) {
+      // 受撞腾空的人能从车顶经过。滑动的车已在车辆求解器内，不能再按原车位推人。
+      if (overCar && (s.car || this.parked.has(s)) &&
+          ((s.car && this.parking.sliding.has(s.car)) || overCar(s))) continue;
       if (y > s.y + s.height || y + 1.5 < s.y) continue;
       if (s.hl) {
         if (pushBox(p, r, s.x, s.z, s.ux, s.uz, s.hl, s.hw)) hit = true;

@@ -1,13 +1,13 @@
 // 车身在路面上的平动、偏航和接触。高度及俯仰仍由轮胎下的道路决定。
 import { clamp } from '../util/math';
-import { boxContact, circleContact, Contact, type Box } from './collision';
+import { boxContact, Contact, type Box } from './collision';
+import { advanceWalker, hitWalker, type Walker } from './pedestrianPhysics';
 import { CAR_AXLES, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
 import type { StreetCar } from './parking';
 import type { City } from './city';
 import type { Solids } from './solids';
 
 interface Position { x:number; y:number; z:number }
-export interface Walker extends Position { vx:number; vz:number; r:number }
 const MASS: Record<CarType,number> = { sedan:1490, suv:1900, van:2120, taxi:1550, bus:11600, scooter:185 };
 
 export class VehicleBody implements Box {
@@ -15,7 +15,7 @@ export class VehicleBody implements Box {
   hl = 0; hw = 0; height = 0;
   vx = 0; vz = 0; omega = 0;
   invMass = 0; invInertia = 0;
-  impact = 0; yielding = false;
+  impact = 0; pedestrianHit = 0;
   // 本次求解中不能继续压入的方向（墙、停车位、行人）。
   supportX = 0; supportZ = 0;
   get speed() { return this.vx*this.ux+this.vz*this.uz; }
@@ -33,7 +33,7 @@ export class VehicleBody implements Box {
     this.vx = this.ux*speed+this.uz*lateral;
     this.vz = this.uz*speed-this.ux*lateral;
     this.omega = omega;
-    this.impact = 0; this.yielding = false;
+    this.impact = this.pedestrianHit = 0;
     this.supportX = this.supportZ = 0;
     return this;
   }
@@ -138,25 +138,6 @@ export class VehicleContacts {
     parking.version++;
   }
 
-  private separatePerson(a: VehicleBody, p: Walker) {
-    const q = this.hit;
-    if (Math.abs(a.y-p.y) > 1.5 || !circleContact(a,p.x,p.z,p.r,q)) return false;
-    // 来不及刹停或被夹在墙角时，车身让出最后的空间。禁止把人挤进墙或拖在车底。
-    a.x += q.nx*(q.depth+.001); a.z += q.nz*(q.depth+.001);
-    const into = -(a.vx*q.nx+a.vz*q.nz);
-    if (into > 0) {
-      if (Math.abs(q.nx*a.ux+q.nz*a.uz) > .5) {
-        a.vx = a.vz = 0;
-      } else {
-        a.vx += into*q.nx; a.vz += into*q.nz;
-      }
-    }
-    if (a.omega*((q.z-a.z)*q.nx-(q.x-a.x)*q.nz) < 0) a.omega = 0;
-    a.supportX = q.nx; a.supportZ = q.nz;
-    a.yielding = true;
-    return true;
-  }
-
   private walls(a: VehicleBody, city: City, corners: boolean) {
     // 玩家车和被撞移的路边车再检查四个保险杠角，避免斜撞时车角伸进楼体。
     const q = this.hit, p = this.probe;
@@ -189,6 +170,7 @@ export class VehicleContacts {
       if (a.omega) a.face(a.yaw+a.omega*dt);
     }
     if (player) cars.push(player);
+    for (const p of this.people) if (p.reaction) advanceWalker(p,dt,city,solids,wet);
     // 同时碰到多辆车、墙和行人时迭代收敛。无接触时一轮就结束。
     for (let pass=0;pass<4;pass++) {
       let overlap = false;
@@ -215,8 +197,11 @@ export class VehicleContacts {
           overlap = true;
         }
         for (const p of this.people) {
-          if (Math.abs(p.x-a.x) > a.hl+1 || Math.abs(p.z-a.z) > a.hl+1) continue;
-          if (this.separatePerson(a,p)) overlap = true;
+          if (Math.abs(p.x-a.x) > a.hl+1.3 || Math.abs(p.z-a.z) > a.hl+1.3) continue;
+          if (hitWalker(a,p,this.hit,dt,city,solids)) {
+            collide(a,this.hit);
+            overlap = true;
+          }
         }
       }
       if (!overlap) break;

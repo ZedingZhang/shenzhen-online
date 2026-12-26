@@ -1,38 +1,14 @@
 // 米、秒、弧度。车辆坐标 +Z 向前，+X 向左。渲染层只读取这些状态。
 import { clamp, damp, smooth } from '../util/math';
 import { VAN_AXLES, type CarType } from '../world/vehicleSize';
-import type { VehicleBody, Walker } from '../world/vehiclePhysics';
 
 export const WHEELBASE = 2.84;
 export const PLAYER_AXLES = { front: WHEELBASE / 2, rear: -WHEELBASE / 2, halfTrack: .798 };
 export const playerAxles = (type: CarType) => type === 'van' ? VAN_AXLES : PLAYER_AXLES;
 export const TYRE_RADIUS = 0.34;
 const MAX_BRAKE = 11.8, GRAVITY = 9.81;
-export const traction = (soft:boolean,wet:number) => (soft ? .66 : 1)*(1-.3*clamp(wet));
+const traction = (soft:boolean,wet:number) => (soft ? .66 : 1)*(1-.3*clamp(wet));
 const towardZero = (v: number, change: number) => Math.abs(v) <= change ? 0 : v - Math.sign(v) * change;
-
-/** 用底盘的附着力和坡度预判前进或倒车时的刹停距离。 */
-export function brakeForWalker(a: VehicleBody, people: readonly Walker[], dir: number, holding: boolean, grip: number, slope: number) {
-  if (!dir || !people.length) return false;
-  const v = Math.abs(a.speed), grade = Math.tan(slope);
-  const decel = Math.max(1,MAX_BRAKE*grip+dir*GRAVITY*Math.sin(slope));
-  // 松闸比触发多留一点距离，消除临界速度下加油、刹车交替和制动灯闪烁。
-  const stopping = v*v/(2*decel)+.55+.045*v+(holding ? 1.9 : 0);
-  for (const p of people) {
-    const dx = p.x-a.x, dz = p.z-a.z, along = dx*a.ux+dz*a.uz;
-    const gap = along*dir-a.hl-p.r;
-    if (gap < -p.r || gap > stopping) continue;
-    // 同一坡道上远处的行人可能有数米高差。只忽略既不在本层也不在坡面延长线上的人。
-    const dy = p.y-a.y;
-    if (Math.abs(dy)>1.5 && Math.abs(dy-along*grade)>1.5) continue;
-    const eta = clamp(gap/Math.max(v,1),0,1.3);
-    const across = dx*a.uz-dz*a.ux;
-    const lateral = p.vx*a.uz-p.vz*a.ux-a.lateral;
-    const turning = .5*a.speed*clamp(a.omega,-.6,.6)*eta*eta;
-    if (Math.abs(across+eta*lateral-turning)<a.hw+p.r+(holding ? .16 : .04)) return true;
-  }
-  return false;
-}
 
 export class Chassis {
   steer = 0;
@@ -53,15 +29,15 @@ export class Chassis {
   }
 
   /** 单轨模型，先算纵向附着力，再给转向分配剩余抓地力。步长不超过 1/120 秒。 */
-  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number, wheelbase = WHEELBASE, emergency = false) {
+  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number, wheelbase = WHEELBASE) {
     const grip = traction(soft,wet);
     const speed = Math.abs(v), top = soft ? 7 : boost ? 33 : 25;
     const braking = ay * v < 0;
-    const brakeForce = (hand || emergency ? MAX_BRAKE : 9.5) * grip;
+    const brakeForce = (hand ? MAX_BRAKE : 9.5) * grip;
     let next = v;
     this.shiftDelay = Math.max(0, this.shiftDelay - dt);
     if (ay >= 0) this.shiftDelay = 0;
-    this.braking = emergency || hand || braking || this.shiftDelay > 0;
+    this.braking = hand || braking || this.shiftDelay > 0;
     if (this.braking) {
       next = towardZero(v, brakeForce * dt);
       // 按住 S 刹停后稍作停顿再倒车，轻点刹车不会立刻后溜。

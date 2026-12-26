@@ -33,7 +33,7 @@ function flatCity() {
   return {
     tile: 384, nx: 4, nz: 4, bounds: [-768, -768, 768, 768],
     resolve: () => false, heightAt: () => 0, ground: () => 0, surface: () => Surf.Road,
-    deckAt: () => null, ceilingAt: () => Infinity, ray: () => 1,
+    deckAt: () => null, ceilingAt: () => Infinity, ray: () => 1, wet: () => false,
   };
 }
 function actor(car = true, wet = 0) {
@@ -2168,50 +2168,98 @@ test('南头文化街驾驶位车辆压到路沿时，四轮独立贴地，停�
   }
 });
 
-test('礼让横穿者，持续按油门只制动一次，雨天提早刹车，退出危险方向后恢复控制', () => {
-  function brake(wet) {
-    const p = actor(true,wet), gas = controls(0,1), start = 29, notices = [];
-    p.speed = 20;
-    p.contacts.people.push({x:0,y:0,z:start,vx:0,vz:0,r:.36});
-    p.onYield = () => notices.push(p.pos.z);
-    let changes = 0, braking = false;
-    for (let i=0;i<480;i++) {
-      const v = p.speed;
+test('有行人也完全由玩家控制油门和刹车，只在实际接触时施加反作用力', () => {
+  for (const wet of [0,1]) {
+    const p = actor(true,wet), free = actor(true,wet), gas = controls(0,1);
+    p.speed = free.speed = 18;
+    const w = {x:0,y:0,z:30,vx:0,vz:0,r:.36};
+    p.contacts.people.push(w);
+    let hits = 0;
+    p.onPedestrianHit = () => hits++;
+    for (let i=0;i<240;i++) {
       p.update(1/120,gas,0);
-      if (braking !== p.chassis.braking) { changes++; braking = !braking; }
-      assert.ok(v-p.speed <= (wet ? 8.26 : 11.8)/120+1e-6);
-      assert.ok(p.pos.z+2.38+.36 < start);
+      free.update(1/120,gas,0);
+      assert.equal(p.chassis.braking,false);
+      if (!hits) {
+        near(p.pos.z,free.pos.z,1e-8);
+        near(p.speed,free.speed,1e-8);
+        assert.equal(w.z,30);
+      } else {
+        assert.ok(p.pos.z>27 && free.speed-p.speed>0 && free.speed-p.speed<2);
+        break;
+      }
     }
-    assert.equal(changes,1);
-    assert.equal(notices.length,1);
-    assert.equal(p.speed,0);
-    p.update(.05,controls(0,-1),0);
-    assert.ok(p.speed < 0);
-    return notices[0];
+    assert.equal(hits,1);
+    const v = p.speed;
+    for (let i=0;i<30;i++) p.update(1/60,controls(0,0,'Space'),0);
+    assert.ok(p.chassis.braking && p.speed<v-2);
+    assert.equal(hits,1);
   }
-  assert.ok(brake(1) < brake(0));
 });
 
-test('正向和倒车都挡住行人，不挤动受困者，不拖行，桥下及车侧行人不误刹', async () => {
+test('正向和倒车按车速踉跄、摔倒或撞飞，偏心冲量方向正确，落地后起身', async () => {
   const { CAR_SIZE } = await load('world/vehicleSize');
-  for (const [type,yaw,speed,fps] of [['sedan',.7,33,20],['suv',-1.8,28,60],['van',2.9,-6,144]]) {
+  for (const [type,yaw,speed,fps,side,kind] of [
+    ['sedan',.7,1.8,60,-.45,'stumble'], ['sedan',-.8,5.5,30,.5,'fall'],
+    ['van',2.9,-6,144,-.5,'fall'], ['suv',-1.8,17,60,.48,'launch'], ['sedan',.7,33,20,-.6,'launch'],
+  ]) {
     const p = actor(), [hl,hw] = CAR_SIZE[type];
     const s = Math.sin(yaw), c = Math.cos(yaw), dir = Math.sign(speed);
     const where = (f,l,y=0) => ({x:s*f+c*l,z:c*f-s*l,y,r:.36,vx:0,vz:0});
-    const start = dir*(hl+.6), person = where(start,.42);
+    const start = dir*(hl+.46), person = where(start,side);
+    const by = where(start,hw+.65), below = where(start,0,-5), behind = where(-start,0);
     p.ride.type = type;
     p.yaw = yaw; p.speed = speed;
-    p.contacts.people.push(person);
-    for (let i=0;i<fps;i++) {
-      p.update(1/fps,controls(0,dir),yaw);
-      assert.ok((person.x-p.pos.x)*dir*s+(person.z-p.pos.z)*dir*c >= hl+.36-1e-6);
+    p.contacts.people.push(person,by,below,behind);
+    let hits = 0, peak = 0, tilt = 0, down = false, rising = false, seen = false;
+    p.onPedestrianHit = () => hits++;
+    for (let i=0;i<8*fps;i++) {
+      p.update(1/fps,hits ? controls(0,0,'Space') : controls(),yaw);
+      const r = person.reaction;
+      if (!r) { if (seen) break; continue; }
+      if (!seen) {
+        assert.equal(r.kind,kind);
+        assert.ok((person.vx*s+person.vz*c)*dir>.6*Math.abs(speed));
+        assert.ok((person.vx*c-person.vz*s)*side>0);
+        seen = true;
+      }
+      peak = Math.max(peak,r.hip-person.y-.93);
+      tilt = Math.max(tilt,r.tilt);
+      down ||= r.grounded;
+      rising ||= r.rise>0;
     }
-    assert.deepEqual(person,where(start,.42));
-    near(p.speed,0,1e-8);
-    p.contacts.people.splice(0,1,where(start,hw+.65),where(start,0,-5),where(-start,0));
-    for (let i=0;i<fps;i++) p.update(1/fps,controls(0,dir),yaw);
-    assert.ok(p.speed*dir>2);
+    assert.equal(hits,1);
+    assert.ok(seen && !person.reaction);
+    assert.equal(peak>.5,kind==='launch');
+    assert.equal(tilt>1.4,kind!=='stumble');
+    assert.equal(down && rising,kind!=='stumble');
+    assert.deepEqual(by,where(start,hw+.65));
+    assert.deepEqual(below,where(start,0,-5));
+    assert.deepEqual(behind,where(-start,0));
   }
+});
+
+test('撞击按接触点相对速度传递动量，车身侧滑和旋转也能推人，平行或远离时不触发', async () => {
+  const { VehicleBody,VehicleContacts } = await load('world/vehiclePhysics');
+  function impact(speed,lateral,spin,x,z,vx=0,vz=0) {
+    const a = new VehicleBody().set('sedan',{x:0,z:0,y:0},0,speed,lateral,spin);
+    const p = {x,z,y:0,vx,vz,r:.36}, contacts = new VehicleContacts();
+    contacts.people.push(p);
+    contacts.step(1/120,flatCity(),undefined,a);
+    near(a.vx/a.invMass+68*p.vx,lateral/a.invMass+68*vx,.001);
+    near(a.vz/a.invMass+68*p.vz,speed/a.invMass+68*vz,.001);
+    return p;
+  }
+  assert.equal(impact(12,0,0,0,2.7,0,10).reaction.kind,'stumble');
+  assert.equal(impact(7,0,0,0,2.7,0,-2).reaction.kind,'launch');
+  assert.ok(impact(10,5,0,1.27,.8).vx>4);
+  assert.ok(impact(0,0,1.2,1.28,2).vx>1);
+  assert.equal(impact(10,0,0,1.28,0).reaction,undefined);
+  assert.equal(impact(-6,0,0,0,2.7).reaction,undefined);
+  assert.equal(impact(0,0,0,0,2.7,0,-2).reaction,undefined);
+  const graze = impact(30,0,0,1.28,2.34);
+  assert.equal(graze.reaction.kind,'fall');
+  assert.ok(graze.vx>graze.vz && graze.vz>0);
 });
 
 test('车辆接触只消除相向速度，追尾传递动量，重车受推较小，偏心侧撞产生旋转', async () => {
@@ -2276,33 +2324,46 @@ test('正撞停放车辆会回弹，擦过车侧能前进，被侧撞仍在滑�
   assert.equal(hits.length,2);
 });
 
-test('路人横穿时先避车再回到步道，20–144 Hz 都不进入车身，路空后能继续起步', async () => {
+test('路人横穿时会尝试避让，没能躲开时切换到受力骨架，起身后从落点继续走', async () => {
   const { Traffic } = await load('world/traffic');
   for (const fps of [20,60,144]) {
     const p = actor(), city = p.w.city;
     const road = {id:0,kind:16,w:3,p:[-40,8,40,8],n:[0,0,1,1]};
     Object.assign(city,{roads:[road],nodeCount:2,roadsIn:()=>[0],wet:()=>false,surface:()=>Surf.Walk});
     const { crowd,nav } = await streetCrowd(city,p.w.solids);
+    crowd.setMax(6,0); // 低画质没有常驻骨架时仍要能看到受撞动作。
     const traffic = new Traffic(city,nav,0,p.w.solids), cam = new PerspectiveCamera();
     p.traffic = traffic;
     p.contacts = traffic.contacts;
     const walker = crowd.list[0], dt = 1/fps;
     Object.assign(walker,{on:true,e:nav.edges[0],t:39.4,x:-.6,z:8,dir:1,lat:0,pace:1.4,v:1.4,yaw:Math.PI/2});
     const people = () => crowd.update(dt,p.pos.x,0,p.pos.z,cam,traffic,{r:.4,v:p.speed,body:p.body});
-    let blocks = people(), fastest = 0, min = Infinity;
+    let blocks = people(), hits = 0, fastest = 0, high = 0, low = Infinity, resumed = 0;
+    const body = blocks[0];
     p.speed = 17;
-    for (let i=0;i<3*fps;i++) {
+    p.onPedestrianHit = () => hits++;
+    for (let i=0;i<7*fps;i++) {
+      const x = walker.x, z = walker.z;
       traffic.plan(dt,i*dt,p.pos.x,p.pos.z,cam,blocks);
-      p.update(dt,controls(0,1),0);
+      p.update(dt,hits ? controls(0,0,'Space') : controls(0,1),0);
       traffic.finish(cam);
       blocks = people();
       assert.equal(blocks.length,1);
-      assert.equal(pushBox({...walker},.35,p.pos.x,p.pos.z,0,1,2.38,.93),false);
-      fastest = Math.max(fastest,walker.v);
-      min = Math.min(min,p.speed);
+      assert.equal(blocks[0],body);
+      assert.ok(walker.on && Math.hypot(walker.x-x,walker.z-z)<24*dt);
+      if (body.reaction) {
+        assert.equal(body.reaction.kind,'launch');
+        const h = crowd.rigs[walker.rig].h;
+        assert.ok(h.group.visible);
+        const hip = h.boneWorld('root').y;
+        high = Math.max(high,hip);
+        if (body.reaction.grounded) low = Math.min(low,hip);
+      } else if (hits) resumed += Math.hypot(walker.x-x,walker.z-z);
+      else fastest = Math.max(fastest,walker.v);
     }
-    assert.ok(fastest>2 && walker.x>3.5 && walker.on);
-    assert.ok(min<1 && p.pos.z>12 && p.speed>5);
+    assert.equal(hits,1);
+    assert.ok(fastest>2 && high>1.75 && low>.1 && low<.45 && resumed>1);
+    assert.ok(!body.reaction && walker.rig===-1 && walker.v>0);
   }
 });
 
@@ -2358,9 +2419,10 @@ test('与车流追尾时在同一时间步传递动量，迎面撞击后分离�
   }
 });
 
-test('多车夹挤时轻型电动车不能被推进行人身体，也不能同后车持续重叠', async () => {
+test('多车夹挤时冲量会从前面的电动车传给行人，车辆不持续重叠', async () => {
   const { VehicleBody } = await load('world/vehiclePhysics');
-  const { boxContact,Contact } = await load('world/collision');
+  const { boxContact,circleContact,Contact } = await load('world/collision');
+  const { hipClearance } = await load('world/pedestrianPhysics');
   const p = actor(), q = new Contact();
   p.speed = 24;
   const front = new VehicleBody().set('scooter',{x:0,z:4.3,y:0},0,0);
@@ -2368,12 +2430,20 @@ test('多车夹挤时轻型电动车不能被推进行人身体，也不能同�
   const person = {x:0,y:0,z:front.z+front.hl+.5+.36,r:.36,vx:0,vz:0};
   p.contacts.cars.push(rear,front);
   p.contacts.people.push(person);
+  let first;
   for (let i=0;i<240;i++) {
     p.update(1/120,controls(0,1),0);
-    assert.ok(front.z+front.hl<=person.z-person.r+1e-6);
-    for (const b of [front,rear]) if (boxContact(p.body,b,q)) assert.ok(q.depth<.01);
+    const r = person.reaction;
+    first ??= r?.last;
+    for (const b of [front,rear,p.body]) {
+      if (b!==p.body && boxContact(p.body,b,q)) assert.ok(q.depth<.01);
+      if (circleContact(b,person.x,person.z,person.r-.01,q)) {
+        assert.ok(r && r.hip-hipClearance(r,1)>b.height*.5-.03);
+      }
+    }
   }
-  assert.ok(p.groundSpeed < .1 && front.z>4.6);
+  assert.equal(first,front);
+  assert.ok(p.groundSpeed>5 && person.z>10);
 });
 
 test('步行主角被来车碰到后，车流同步不会把刚刚减掉的速度加回去', async () => {
@@ -2456,23 +2526,190 @@ test('路边车被撞后滑移停稳，旧车位释放、模型和碰撞一致�
   }
 });
 
-test('上下长坡能识别同一坡面的行人，下坡更早制动，停车前没有突然归零的速度跳变', () => {
-  const brake = grade => {
-    const p = actor(true,.5), gas = controls(0,1);
-    p.w.city.ground = p.w.city.heightAt = (_x,z) => grade*z;
+test('上下长坡能识别同层行人，撞飞后沿实际坡面落地，脚和头不埋进坡里', async () => {
+  const { impactPose } = await load('actors/impactPose');
+  for (const grade of [-.15,0,.15]) {
+    const p = actor(true,.5), gas = controls(0,1), h = actor(false).human;
+    const ground = (_x,z) => grade*z;
+    p.w.city.ground = p.w.city.heightAt = ground;
     p.speed = 22;
     p.ride.pitch = -Math.atan(grade);
-    p.contacts.people.push({x:0,y:46*grade,z:46,vx:0,vz:0,r:.36});
-    let start;
-    for (let i=0;i<100;i++) {
-      const prev = p.speed;
+    const w = {x:0,y:46*grade,z:46,vx:0,vz:0,r:.36,scale:h.group.scale.y,yaw:Math.PI/2};
+    p.contacts.people.push(w);
+    let hits = 0, down = 0;
+    p.onPedestrianHit = () => hits++;
+    for (let i=0;i<200;i++) {
       p.update(1/20,gas,0);
-      if (p.chassis.braking) start ??= p.pos.z;
-      assert.ok(prev-p.speed < .61);
+      assert.equal(p.chassis.braking,false);
+      if (!w.reaction) { if (hits) break; continue; }
+      near(w.y,ground(w.x,w.z),.01);
+      assert.ok(p.speed>15);
+      impactPose(h,w,p.w.city,1/20);
+      if (!w.reaction.grounded) continue;
+      down++;
+      for (const bone of ['head','root','handL','handR','footL','footR']) {
+        const point = h.boneWorld(bone);
+        assert.ok(point.y>=ground(point.x,point.z)-.02);
+      }
     }
-    assert.ok(p.speed===0 && p.pos.z>41 && p.pos.z<43);
-    return start;
-  };
-  const down = brake(-.15), flat = brake(0), up = brake(.15);
-  assert.ok(down<flat && flat<up);
+    assert.equal(hits,1);
+    assert.ok(down>10 && !w.reaction);
+  }
+});
+
+test('行人被夹在墙前时不会穿墙、反复弹起或一直卡在倒地姿态', () => {
+  for (const speed of [1.1,4.5,17]) {
+    const p = actor(), wall = 4.05, w = {x:0,z:3.15,y:0,vx:0,vz:0,r:.36};
+    p.w.city.resolve = (pt,y,r) => {
+      if (pt.z+r<=wall) return false;
+      pt.z = wall-r;
+      return true;
+    };
+    p.contacts.people.push(w);
+    p.speed = speed;
+    let hits = 0;
+    p.onPedestrianHit = () => hits++;
+    for (let i=0;i<420;i++) {
+      p.update(1/60,controls(0,1),0);
+      assert.ok(w.z+w.r<=wall+.001);
+    }
+    assert.equal(hits,1);
+    assert.ok(!w.reaction);
+  }
+});
+
+test('剧情人物也会被撞倒，起身后从落点走回原位，途中不会瞬移', async () => {
+  const { Bystander } = await load('actors/bystander');
+  const p = actor(), h = actor(false).human;
+  p.w.city.wet = () => false;
+  h.group.position.set(.45,0,3.1);
+  const npc = new Bystander(h);
+  p.contacts.people.push(npc.body);
+  p.speed = 5;
+  let hits = 0, far = 0;
+  p.onPedestrianHit = () => hits++;
+  for (let i=0;i<600;i++) {
+    const pos = h.group.position.clone();
+    p.update(1/60,hits ? controls(0,-1) : controls(),0);
+    npc.update(1/60,p.w,p.traffic,p);
+    if (npc.body.reaction) assert.equal(npc.body.reaction.kind,'fall');
+    const next = h.group.position;
+    assert.ok(Math.hypot(pos.x-next.x,pos.z-next.z)<.14);
+    far = Math.max(far,next.z);
+  }
+  assert.equal(hits,1);
+  assert.ok(far>5 && !npc.body.reaction);
+  near(h.group.position.x,.45,.001);
+  near(h.group.position.z,3.1,.001);
+  assert.equal(npc.body.vz,0);
+});
+
+test('乘客倒地、离车太远或在另一层时不能上车，走回后接驾和存档正常', async () => {
+  const { Jobs } = await load('game/jobs');
+  const p = actor(), world = p.w;
+  world.scene = new Group();
+  world.city.nearestRoad = () => null;
+  const jobs = new Jobs({world,player:p,car:p.ride,setDest(){},save(){},audio:{open(){}},ui:{caption(){}}});
+  const o = {from:'车站',to:'小区',ax:0,az:0,bx:50,bz:0,fee:13,km:1,limit:240};
+  const order = {kind:'ride',stage:0,o,left:240,total:240,bumps:0,chatT:14};
+  jobs.restore(order);
+  const w = jobs.active.waiting.body;
+  assert.equal(jobs.act().text,'乘客上车');
+  w.reaction = {kind:'fall'};
+  assert.deepEqual(jobs.snapshot(),order);
+  assert.equal(jobs.act(),null);
+  w.reaction = undefined;
+  w.x = 12;
+  assert.equal(jobs.act(),null);
+  w.x = 3; w.y = -5;
+  assert.equal(jobs.act(),null);
+  w.y = 0;
+  await jobs.act().run();
+  assert.equal(jobs.active.stage,1);
+  assert.ok(!jobs.active.rider && !jobs.active.waiting);
+  assert.equal(world.scene.children.length,0);
+});
+
+test('同一撞击在湿路上滑行更远，离开车身后即使玩家下车也会继续落地和起身', async () => {
+  const { VehicleContacts,VehicleBody } = await load('world/vehiclePhysics');
+  const city = flatCity();
+  function slide(wet) {
+    const a = new VehicleBody().set('sedan',{x:0,y:0,z:0},0,16), contacts = new VehicleContacts();
+    const w = {x:0,y:0,z:2.7,r:.36,vx:0,vz:0};
+    contacts.people.push(w);
+    contacts.step(1/120,city,undefined,a,wet);
+    assert.equal(w.reaction.kind,'launch');
+    let landing = 0;
+    for (let i=0;i<960 && w.reaction;i++) {
+      contacts.step(1/120,city,undefined,undefined,wet);
+      if (w.reaction?.grounded && !landing) landing = w.z;
+    }
+    assert.ok(landing>12 && !w.reaction);
+    return {landing,z:w.z};
+  }
+  const dry = slide(0), rain = slide(1);
+  near(dry.landing,rain.landing,1e-6);
+  assert.ok(rain.z>dry.z+1);
+});
+
+test('腾空落在停放的车顶时会由车身托住并滑落，不会瞬间横移到车外', async () => {
+  const { VehicleContacts,VehicleBody } = await load('world/vehiclePhysics');
+  const { hipClearance } = await load('world/pedestrianPhysics');
+  const city = flatCity(), solids = new Solids(city), contacts = new VehicleContacts();
+  const a = new VehicleBody().set('sedan',{x:0,y:0,z:0},0,17);
+  const w = {x:.04,y:0,z:2.72,r:.36,vx:0,vz:0};
+  solids.park({x:0,y:0,z:15.8},0,2.38,.93,1.48);
+  contacts.people.push(w);
+  contacts.step(1/120,city,solids,a);
+  let firstTilt, lastTilt;
+  for (let i=0;i<960 && w.reaction;i++) {
+    const { x,z } = w;
+    contacts.step(1/120,city,solids);
+    assert.ok(Math.hypot(w.x-x,w.z-z)<.16);
+    const r = w.reaction;
+    if (r?.support) {
+      firstTilt ??= r.tilt;
+      lastTilt = r.tilt;
+      assert.ok(r.hip-hipClearance(r,1)>1.45);
+    }
+  }
+  assert.ok(firstTilt-lastTilt>.15 && w.z>19 && !w.reaction);
+});
+
+test('倒地后被另一辆车轻碰会换方向滑动，身体不瞬间弹回站姿', async () => {
+  const { VehicleContacts,VehicleBody } = await load('world/vehiclePhysics');
+  const city = flatCity(), contacts = new VehicleContacts();
+  const a = new VehicleBody().set('sedan',{x:0,y:0,z:0},0,5.5);
+  const w = {x:0,y:0,z:2.72,r:.36,vx:0,vz:0};
+  contacts.people.push(w);
+  contacts.step(1/120,city,undefined,a);
+  for (let i=0;i<480 && w.reaction?.rest<.16;i++) contacts.step(1/120,city);
+  const { hip,heading } = w.reaction;
+  assert.ok(hip<.25 && w.reaction.grounded);
+  const b = new VehicleBody().set('sedan',{x:w.x,y:0,z:w.z+3.22},Math.PI,2.7);
+  contacts.step(1/120,city,undefined,b);
+  contacts.step(1/120,city);
+  assert.ok(b.pedestrianHit>2 && w.vz<-2);
+  near(w.reaction.hip,hip,.02);
+  near(w.reaction.heading,heading,.02);
+  for (let i=0;i<480 && w.reaction;i++) contacts.step(1/120,city);
+  assert.equal(w.reaction,undefined);
+});
+
+test('被撞离原步道后按落点所在的一侧重新接路，正反方向都不横穿车道', async () => {
+  const city = flatCity(), solids = new Solids(city);
+  const old = {id:0,kind:16,w:3,p:[-40,0,40,0],n:[0,0,1,1]};
+  const road = {id:1,kind:4,w:8,p:[-40,20,0,20,40,20],n:[0,2,1,3,2,4]};
+  Object.assign(city,{roads:[old,road],nodeCount:5,roadsIn:()=>[0,1],surface:()=>Surf.Walk,
+    nearestRoad:()=>({r:road,i:1,t:.25,x:10,z:20,ux:1,uz:0})});
+  const { crowd,nav,tick } = await streetCrowd(city,solids);
+  for (const dir of [1,-1]) for (const side of [1,-1]) {
+    const p = crowd.list[0], z = 20+side*6.3;
+    Object.assign(p,{on:true,e:nav.edges[0],t:50,x:10,z:0,dir,lat:0,pace:1.4,v:0,yaw:dir*Math.PI/2});
+    p.body = {x:10,y:0,z,r:.36,vx:0,vz:0,moved:true,walker:true,yaw:p.yaw};
+    for (let j=0;j<60;j++) tick(0,20);
+    assert.equal(p.e.r,road);
+    assert.ok((p.x-10)*dir>1);
+    near(p.z,z,.05);
+  }
 });

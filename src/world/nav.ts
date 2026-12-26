@@ -20,6 +20,15 @@ export class Nav {
     } this.first[city.roads.length] = this.edges.length;
   }
   private cumOf(r: Road) { let c = this.cum[r.id]; if (!c) { c = new Float32Array(r.p.length / 2); for (let i = 1; i < c.length; i++) c[i] = c[i - 1] + Math.hypot(r.p[i * 2] - r.p[i * 2 - 2], r.p[i * 2 + 1] - r.p[i * 2 - 1]); this.cum[r.id] = c; } return c; }
+  /** 从最近道路上的投影恢复到对应边和沿路里程。 */
+  edgeAt(q: { r: Road; i: number; t: number }) {
+    const c = this.cumOf(q.r), s = c[q.i]+(c[q.i+1]-c[q.i])*q.t;
+    const end = this.first[q.r.id+1];
+    let i = this.first[q.r.id];
+    if (i>=end) return;
+    while (i+1 < end && s>this.edges[i].s1+.01) i++;
+    return { e:this.edges[i],s };
+  }
   edgesOf(road: number) { return this.edges.slice(this.first[road], this.first[road + 1]); }
   at(node: number) { return this.adj[node]; }
   /** 沿路里程 s、向右偏 off 处的位置；dir=-1 时按逆向取左右 */
@@ -83,11 +92,7 @@ export class Nav {
       const q = mode === 'car' ? this.gate(x,z,accept) :
         this.gate(x,z,r => !r.raised && accept(r)) ?? this.gate(x,z,accept);
       if (!q) return;
-      const c = this.cumOf(q.r), s = c[q.i]+(c[q.i+1]-c[q.i])*q.t;
-      const end = this.first[q.r.id+1];
-      let i = this.first[q.r.id];
-      while (i+1 < end && s > this.edges[i].s1+.01) i++;
-      return {e:this.edges[i],s};
+      return this.edgeAt(q);
     };
     let a = locate(x0,z0), b = locate(x1,z1);
     if (!a || !b) return direct;

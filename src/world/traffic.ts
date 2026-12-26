@@ -5,12 +5,13 @@ import { carSpeed, type At, type Edge, type Nav } from './nav';
 import { CAR_SIZE, CarPool, PAINTS, type CarType } from './vehicles';
 import { pushBox, type Solids } from './solids';
 import { VehicleBody, VehicleContacts } from './vehiclePhysics';
+import type { Walker } from './pedestrianPhysics';
 import { signal } from './props';
 import { clamp, damp, wrapPi } from '../util/math';
 
 export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: number; lane: number; off: number; s: number; x: number; z: number; y: number; yaw: number; pitch: number; v: number; cap: number; stuck: number; seed: number; hs: number; pedal: number; honk: number; braking: boolean; scan: number; shift: number; aim: number; body?: VehicleBody }
 /** 其他会挡路的对象：玩家、行人 */
-export interface Block { x: number; z: number; y: number; r: number; vx: number; vz: number; car?: Car; me?: boolean; walker?: boolean }
+export interface Block extends Walker { car?: Car; me?: boolean; walker?: boolean }
 const HL = (t: CarType) => CAR_SIZE[t][0], HW = (t: CarType) => CAR_SIZE[t][1];
 const CELL = 14, key = (x: number, z: number) => Math.floor(x / CELL) * 100003 + Math.floor(z / CELL);
 
@@ -75,7 +76,7 @@ export class Traffic {
       const a = c.body!;
       c.x = a.x; c.z = a.z; c.yaw = a.yaw;
       c.v = a.speed;
-      if (a.impact > .8 || a.yielding) c.braking = true;
+      if (a.impact > .8) c.braking = true;
     }
     this.fr.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse));
     this.pool.begin(cam.position);
