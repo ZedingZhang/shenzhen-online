@@ -58,7 +58,8 @@ const VS = 'varying vec2 v; void main(){ v = uv; gl_Position = vec4(position.xy,
 const DEPTH = /* glsl */ `
 uniform sampler2D tDepth; uniform vec2 uNF, uTan;
 float viewZ(float d){ return 2. * uNF.x * uNF.y / (uNF.y + uNF.x - (d * 2. - 1.) * (uNF.y - uNF.x)); } // 正值，离镜头的深度
-float depthAt(vec2 uv){ return viewZ(texture2D(tDepth, uv).r); }
+// 深度缓冲只有第 0 层，分支内不依赖屏幕空间导数。
+float depthAt(vec2 uv){ return viewZ(textureLod(tDepth, uv, 0.).r); }
 vec3 posAt(vec2 uv, float z){ return vec3((uv * 2. - 1.) * uTan * z, -z); }
 float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))); }`;
 const AO_FS = /* glsl */ `varying vec2 v; uniform vec2 uPx; ${DEPTH}
@@ -179,6 +180,18 @@ export class Engine {
     const w = innerWidth || 1280, h = innerHeight || 720, q = QUALITY[this.quality], d = Math.min(devicePixelRatio || 1, q.dpr); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); this.renderer.setPixelRatio(d); this.renderer.setSize(w, h, false);
     const W = Math.max(8, Math.floor(w * d)), H = Math.max(8, Math.floor(h * d)); this.rt.setSize(W, H); this.hdr.setSize(W, H); this.shaft.setSize(W >> 2, H >> 2); this.bloom.setSize(W, H); this.px.set(1 / W, 1 / H);
     const aw = Math.ceil(W * q.ao), ah = Math.ceil(H * q.ao); for (const t of this.ao) t.setSize(aw, ah); this.aoPx.set(1 / Math.max(1, aw), 1 / Math.max(1, ah)); this.onResize(w * d, h * d);
+  }
+  /** 提交与主画面相同的 HDR 着色器变体。编译期间无需生成阴影图。 */
+  async prepare(scene: THREE.Scene) {
+    const r = this.renderer, prev = r.getRenderTarget(), auto = r.shadowMap.autoUpdate;
+    try {
+      r.setRenderTarget(this.rt);
+      r.shadowMap.autoUpdate = false;
+      await r.compileAsync(scene, this.camera);
+    } finally {
+      r.shadowMap.autoUpdate = auto;
+      r.setRenderTarget(prev);
+    }
   }
   private pass(m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget | null) { this.renderer.setRenderTarget(to); this.fsq.material = m; this.fsq.render(this.renderer); }
   render(scene: THREE.Scene, exposure: number, night: number, atmo?: Atmo) {

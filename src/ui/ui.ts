@@ -1,46 +1,159 @@
 // 界面层：HUD、对话、菜单、手机、地图、标题与设置。只负责显示和取回玩家的选择，不改游戏数值。
 import type { Input } from '../engine/input';
 import type { Audio } from '../audio/audio';
-import type { CityMap } from './map';
-import { clamp } from '../util/math';
+import { drawArrow, type CityMap } from './map';
+import { createAtlas, type AtlasOptions } from './atlas';
+import { distanceText } from '../game/places';
 
-export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; }
+import { el, esc } from './dom';
+export { el, esc } from './dom';
 export interface Opt { text: string; note?: string; off?: boolean }
 export interface HudData { time: string; date: string; next: { text: string; hot: boolean } | null; quest: { title: string; step: string; dist: string } | null; sat: number; energy: number; mood: number; money: number; stamina: number; exhausted: boolean; keys: string }
 export interface MapMark { x: number; z: number; icon: string; col: string; label?: string }
 
 export class UI {
-  private root = document.getElementById('ui')!; private hudEl: HTMLElement; private q: Record<string, HTMLElement> = {}; private mini: HTMLCanvasElement; private map: CityMap | null = null; private stack: { el: HTMLElement; key: (e: KeyboardEvent) => void }[] = []; private toasts: HTMLElement; private fadeEl: HTMLElement; private gameEl: HTMLElement | null = null; private lastHud = '';
+  private root = document.getElementById('ui')!; private hudEl: HTMLElement; private q: Record<string, HTMLElement> = {}; private mini: HTMLCanvasElement; private map: CityMap | null = null; private stack: { el: HTMLElement; key: (e: KeyboardEvent) => void }[] = []; private toasts: HTMLElement; private fadeEl: HTMLElement; private gameEl: HTMLElement | null = null; private lastHud?: HudData;
   onModal: (open: boolean) => void = () => {};
   constructor(private input: Input, private audio: Audio) {
     this.hudEl = el('div', 'hud off', `<div class="clock"><b></b><span></span><br><div class="next"></div></div><div class="quest"><h4></h4><p></p><small></small></div>
       <div class="needs"><span>饱食</span><div class="bar"><i data-k="sat"></i></div><em data-n="sat"></em><span>精力</span><div class="bar"><i data-k="energy"></i></div><em data-n="energy"></em><span>心情</span><div class="bar"><i data-k="mood"></i></div><em data-n="mood"></em><div class="cash"></div></div>
       <div class="mini"><canvas width="372" height="372"></canvas><div></div></div><div class="stam bar"><i></i></div><div class="prompt"></div><div class="keys"></div>`);
     for (const k of ['clock b', 'clock span', 'next', 'quest', 'quest h4', 'quest p', 'quest small', 'cash', 'stam', 'stam i', 'prompt', 'keys', 'mini div']) this.q[k] = this.hudEl.querySelector('.' + k)!; this.mini = this.hudEl.querySelector('canvas')!; this.toasts = el('div', 'toasts'); this.fadeEl = el('div', 'fade'); this.root.append(this.hudEl, this.toasts, this.fadeEl);
-    addEventListener('keydown', (e) => { const t = this.stack[this.stack.length - 1]; if (!t || e.repeat || (e.target instanceof HTMLInputElement && e.key !== 'Escape' && e.key !== 'Enter')) return; if (['Tab', 'Escape', 'Space', 'Enter'].includes(e.code)) e.preventDefault(); e.stopImmediatePropagation(); t.key(e); }, true);
+    addEventListener('keydown', e => {
+      const top = this.stack.at(-1);
+      if (!top || e.isComposing || e.keyCode === 229) return;
+      // 输入法、文本编辑、滑杆和已聚焦按钮保留原生键盘操作。
+      if (e.target instanceof HTMLInputElement && !['Escape', 'Tab'].includes(e.code)) return;
+      if (e.target instanceof HTMLButtonElement && (e.key === 'Enter' || e.code === 'Space')) {
+        if (e.repeat) e.preventDefault();
+        return;
+      }
+      if (['Tab', 'Escape', 'Space', 'Enter'].includes(e.code)) e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat) return;
+      top.key(e);
+      if (e.code === 'Tab' && this.stack.at(-1) === top) {
+        const items = [...top.el.querySelectorAll<HTMLElement>('button:enabled, input:enabled, a[href]')]
+          .filter(item => item.getClientRects().length);
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
+        items[next]?.focus();
+      }
+    }, true);
   }
   setMap(m: CityMap) { this.map = m; }
   get busy() { return this.stack.length > 0; }
-  private push(e: HTMLElement, key: (e: KeyboardEvent) => void) { if (!this.stack.length) { this.input.enabled = false; this.input.keys.clear(); this.input.unlock(); this.onModal(true); } this.stack.push({ el: e, key }); this.root.insertBefore(e, this.fadeEl); }
-  private pop(e: HTMLElement) { e.remove(); this.stack = this.stack.filter((s) => s.el !== e); if (!this.stack.length) { this.input.enabled = true; this.input.lock(); this.onModal(false); queueMicrotask(() => this.input.flush()); setTimeout(() => this.input.flush(), 0); } }
+  get mapOpen() { return this.stack.at(-1)?.el.classList.contains('bigmap') === true; }
+  private resumeTimer = 0;
+  private suspend() {
+    clearTimeout(this.resumeTimer);
+    this.input.enabled = false;
+    this.input.reset();
+    this.input.unlock();
+    this.onModal(true);
+  }
+  private resume() {
+    // 当前事件的 Promise 回调可能马上打开下一句对话或另一个窗口。
+    // 等这次切换完成再把鼠标交还给镜头，避免光标锁在上一个按钮上。
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = window.setTimeout(() => {
+      if (this.busy || this.fadeEl.classList.contains('on')) return;
+      this.input.reset();
+      this.input.enabled = true;
+      this.onModal(false);
+      this.input.lock();
+    }, 0);
+  }
+  private push(e: HTMLElement, key: (e: KeyboardEvent) => void) {
+    const prev = this.stack.at(-1);
+    if (prev) prev.el.inert = true;
+    else this.suspend();
+    this.stack.push({ el: e, key });
+    this.root.insertBefore(e, this.fadeEl);
+  }
+  private pop(e: HTMLElement) {
+    e.remove();
+    this.stack = this.stack.filter(s => s.el !== e);
+    const top = this.stack.at(-1);
+    if (top) top.el.inert = false;
+    else this.resume();
+  }
 
   // ---------------------------------------------------------------- 加载与转场
-  private loadEl: HTMLElement | null = null;
-  loading(label: string, p: number) { if (!this.loadEl) { this.loadEl = el('div', 'load', '<div><h1>来深</h1><div class="bar"><i></i></div><p></p></div>'); this.root.append(this.loadEl); } (this.loadEl.querySelector('.bar i') as HTMLElement).style.width = `${Math.round(p * 100)}%`; this.loadEl.querySelector('p')!.textContent = label; }
-  loaded() { const e = this.loadEl; if (!e) return; e.classList.add('gone'); setTimeout(() => e.remove(), 700); this.loadEl = null; }
-  fail(msg: string) { this.loading(msg, 0); }
+  private loadEl = document.getElementById('boot')!;
+  failed = false;
+  loading(label: string, p: number) {
+    if (this.failed) return;
+    const e = this.loadEl, percent = Math.round(p*100) + '%';
+    e.classList.remove('gone');
+    (e.querySelector('.bar i') as HTMLElement).style.width = percent;
+    const status = e.querySelector('p')!;
+    if (status.textContent !== label) status.textContent = label;
+    e.querySelector('span')!.textContent = percent;
+  }
+  loaded() { if (!this.failed) this.loadEl.classList.add('gone'); }
+  fail(msg: string) {
+    if (this.failed) return;
+    // 初次读档失败也会结束黑场，取消它排队的鼠标锁定，保留重试按钮的焦点。
+    this.suspend();
+    this.loading(msg,0);
+    this.failed = true;
+    this.loadEl.querySelector('span')!.textContent = '';
+    const retry = el('button','btn p','重新加载');
+    retry.onclick = () => location.reload();
+    this.loadEl.querySelector('.arrival')!.append(retry);
+    retry.focus();
+  }
   /** 黑场：淡出 → 执行 → 淡入 */
-  async fade(text: string, mid: () => void | Promise<void>, hold = 250) { this.fadeEl.textContent = text; this.fadeEl.classList.add('on'); this.input.enabled = false; await this.wait(380); await mid(); await this.wait(hold); this.fadeEl.classList.remove('on'); if (!this.stack.length) this.input.enabled = true; }
+  async fade(text: string, mid: () => void | Promise<void>, hold = 250) {
+    this.fadeEl.textContent = text;
+    this.fadeEl.classList.add('on');
+    this.suspend();
+    try {
+      await this.wait(380);
+      await mid();
+      await this.wait(hold);
+    } finally {
+      this.fadeEl.classList.remove('on');
+      if (!this.busy) this.resume();
+    }
+  }
   wait(ms: number) { return new Promise<void>((r) => setTimeout(r, ms)); }
 
   // ---------------------------------------------------------------- HUD
   showHud(on: boolean) { this.hudEl.classList.toggle('off', !on); }
   hud(d: HudData) {
-    this.q['stam'].classList.toggle('on', d.stamina < 0.99); this.q['stam'].classList.toggle('out', d.exhausted); this.q['stam i'].style.width = `${d.stamina * 100}%`; const key = JSON.stringify({ ...d, stamina: 0, sat: Math.round(d.sat), energy: Math.round(d.energy), mood: Math.round(d.mood) }); if (key === this.lastHud) return; this.lastHud = key; const q = this.q;
-    q['clock b'].textContent = d.time; q['clock span'].textContent = d.date; q['next'].textContent = d.next?.text ?? ''; q['next'].style.display = d.next ? '' : 'none'; q['next'].classList.toggle('hot', !!d.next?.hot); q['quest'].style.display = d.quest ? '' : 'none'; if (d.quest) { q['quest h4'].textContent = d.quest.title; q['quest p'].textContent = d.quest.step; q['quest small'].textContent = d.quest.dist; }
-    for (const [k, col] of [['sat', '#e9a45b'], ['energy', '#7fc6e8'], ['mood', '#f0889a']] as const) { const v = d[k], b = this.hudEl.querySelector(`[data-k=${k}]`) as HTMLElement; b.style.width = `${v}%`; b.style.background = v < 20 ? '#ff5a4a' : col; b.classList.toggle('low', v < 20); this.hudEl.querySelector(`[data-n=${k}]`)!.textContent = String(Math.round(v)); }
-    q['cash'].textContent = `余额 ¥${d.money.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`; q['keys'].innerHTML = d.keys;
+    const q = this.q, last = this.lastHud;
+    this.lastHud = d;
+    if (last?.stamina !== d.stamina) {
+      q['stam'].classList.toggle('on',d.stamina < .99);
+      q['stam i'].style.width = `${d.stamina*100}%`;
+    }
+    if (last?.exhausted !== d.exhausted) q['stam'].classList.toggle('out',d.exhausted);
+    if (last?.time !== d.time) q['clock b'].textContent = d.time;
+    if (last?.date !== d.date) q['clock span'].textContent = d.date;
+    if (!last || last.next?.text !== d.next?.text || last.next?.hot !== d.next?.hot) {
+      q['next'].textContent = d.next?.text ?? '';
+      q['next'].style.display = d.next ? '' : 'none';
+      q['next'].classList.toggle('hot', !!d.next?.hot);
+    }
+    if (!last || !!last.quest !== !!d.quest) q['quest'].style.display = d.quest ? '' : 'none';
+    if (d.quest) {
+      if (last?.quest?.title !== d.quest.title) q['quest h4'].textContent = d.quest.title;
+      if (last?.quest?.step !== d.quest.step) q['quest p'].textContent = d.quest.step;
+      if (last?.quest?.dist !== d.quest.dist) q['quest small'].textContent = d.quest.dist;
+    }
+    for (const [k,col] of [['sat','#e9a45b'],['energy','#7fc6e8'],['mood','#f0889a']] as const) {
+      const v = d[k];
+      if (last && Math.round(last[k]) === Math.round(v) && (last[k] < 20) === (v < 20)) continue;
+      const b = this.hudEl.querySelector<HTMLElement>(`[data-k=${k}]`)!;
+      b.style.width = `${v}%`;
+      b.style.background = v < 20 ? '#ff5a4a' : col;
+      b.classList.toggle('low', v < 20);
+      this.hudEl.querySelector(`[data-n=${k}]`)!.textContent = String(Math.round(v));
+    }
+    if (last?.money !== d.money) q['cash'].textContent = `余额 ¥${d.money.toLocaleString('zh-CN')}`;
+    if (last?.keys !== d.keys) q['keys'].innerHTML = d.keys;
   }
   prompt(key: string | null, text = '') { const p = this.q['prompt']; if (!key) { p.classList.remove('on'); return; } const h = `<kbd>${key}</kbd>${esc(text)}`; if (p.dataset.h !== h) { p.dataset.h = h; p.innerHTML = h; } p.classList.add('on'); }
   toast(msg: string, kind: '' | 'good' | 'bad' = '') { const t = el('div', 'toast ' + kind); t.textContent = msg; this.toasts.append(t); while (this.toasts.children.length > 5) this.toasts.firstChild!.remove(); setTimeout(() => { t.classList.add('gone'); setTimeout(() => t.remove(), 420); }, 3600 + msg.length * 45); }
@@ -59,7 +172,15 @@ export class UI {
     this.prevSpeed = v;
     this.speedEl ??= this.hudEl.appendChild(el('div', 'speed', '<b></b>公里/时')); this.speedEl.classList.toggle('on', v !== null); if (v !== null) this.speedEl.firstElementChild!.textContent = String(v); }
   /** 进行中的订单 */
-  job(j: { title: string; text: string; k: number; hot: boolean } | null) { if (!j) { this.jobEl?.remove(); this.jobEl = null; return; } this.jobEl ??= this.hudEl.appendChild(el('div', 'job', '<b></b><span></span><div class="bar"><i></i></div>')); const e = this.jobEl; e.querySelector('b')!.textContent = j.title; e.querySelector('span')!.textContent = j.text; (e.querySelector('i') as HTMLElement).style.width = `${j.k * 100}%`; e.classList.toggle('hot', j.hot); }
+  job(j: { title: string; text: string; k: number; hot: boolean } | null) {
+    if (!j) { this.jobEl?.remove(); this.jobEl = null; return; }
+    const e = this.jobEl ??= this.hudEl.appendChild(el('div','job','<b></b><span></span><div class="bar"><i></i></div>'));
+    const title = e.querySelector('b')!, description = e.querySelector('span')!;
+    if (title.textContent !== j.title) title.textContent = j.title;
+    if (description.textContent !== j.text) description.textContent = j.text;
+    e.querySelector('i')!.style.width = `${(j.k*100).toFixed(1)}%`;
+    e.classList.toggle('hot',j.hot);
+  }
   overlay(cls: string, html: string): HTMLElement { const e = el('div', cls, html); this.root.insertBefore(e, this.fadeEl); return e; }
 
   private lastMap = {
@@ -78,11 +199,10 @@ export class UI {
         Math.abs(last.cam-camYaw) < .001 && Math.abs(last.yaw-yaw) < .004) return;
     Object.assign(last, { x,z,cam:camYaw,yaw,marks,wide,route,count:route.length,firstX,firstZ,label });
     const cv = this.mini, g = cv.getContext('2d')!, S = cv.width, k = wide ? 0.62 : 1.05, b = this.map.local(x, z); if (this.q['mini div'].textContent !== label) this.q['mini div'].textContent = label; const rot = camYaw - Math.PI; g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#eeebe2'; g.fillRect(0, 0, S, S); g.save(); g.beginPath(); g.arc(S / 2, S / 2, S / 2, 0, 7); g.clip();
-    g.translate(S / 2, S / 2); g.rotate(rot); g.scale(k, k); g.translate(-x, -z); const h = b.c.width / b.s / 2; g.drawImage(b.c, b.x - h, b.z - h, h * 2, h * 2); if (route.length > 1) { g.strokeStyle = 'rgba(228,87,46,.92)'; g.lineWidth = 7 / k; g.lineJoin = g.lineCap = 'round'; g.beginPath(); g.moveTo(x, z); for (const p of route) g.lineTo(p[0], p[1]); g.stroke(); } g.restore();
+    g.translate(S / 2, S / 2); g.rotate(rot); g.scale(k, k); g.translate(-x, -z); const h = b.c.width / b.s / 2; g.drawImage(b.c, b.x - h, b.z - h, h * 2, h * 2); if (route.length) { g.strokeStyle = 'rgba(228,87,46,.92)'; g.lineWidth = 7 / k; g.lineJoin = g.lineCap = 'round'; g.beginPath(); g.moveTo(x, z); for (const p of route) g.lineTo(p[0], p[1]); g.stroke(); } g.restore();
     const c = Math.cos(rot), s = Math.sin(rot), R = S / 2 - 16; for (const m of marks) { const a = m.x - x, d = m.z - z; let px = (a * c - d * s) * k, py = (a * s + d * c) * k; const D = Math.hypot(px, py); if (D > R) { if (!m.label) continue; px *= R / D; py *= R / D; } g.fillStyle = m.col; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.arc(S / 2 + px, S / 2 + py, m.label ? 14 : 11, 0, 7); g.fill(); g.stroke(); if (m.icon) { g.fillStyle = '#fff'; g.font = 'bold 15px "Microsoft YaHei",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(m.icon, S / 2 + px, S / 2 + py + 1); } }
-    this.arrow(g, S / 2, S / 2, rot - yaw + Math.PI, 1.3); g.fillStyle = '#23262b'; g.font = 'bold 22px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('北', S / 2 + Math.sin(rot) * (S / 2 - 18), S / 2 - Math.cos(rot) * (S / 2 - 18));
+    drawArrow(g, S / 2, S / 2, rot - yaw + Math.PI, 1.3); g.fillStyle = '#23262b'; g.font = 'bold 22px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('北', S / 2 + Math.sin(rot) * (S / 2 - 18), S / 2 - Math.cos(rot) * (S / 2 - 18));
   }
-  private arrow(g: CanvasRenderingContext2D, x: number, y: number, a: number, k: number) { g.save(); g.translate(x, y); g.rotate(a); g.scale(k, k); g.fillStyle = '#00756f'; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, -13); g.lineTo(9, 10); g.lineTo(0, 5); g.lineTo(-9, 10); g.closePath(); g.stroke(); g.fill(); g.restore(); }
 
   // ---------------------------------------------------------------- 对话
   /** 逐句显示；最后一句可带选项。返回选中的下标（无选项为 0） */
@@ -126,22 +246,14 @@ export class UI {
   }
 
   // ---------------------------------------------------------------- 大地图
-  bigmap(px: number, pz: number, yaw: number, marks: MapMark[], places: { name: string; x: number; z: number; tag: string; big?: boolean }[], route: [number, number][], pick: (x: number, z: number, name: string) => void, clear: () => void, credit: string) {
-    const M = this.map!, C = M.city, v = el('div', 'bigmap', `<canvas></canvas><div class="side"><h2>南山区地图</h2><p>点地名或地图任意位置设为目的地。滚轮缩放，拖动平移。</p><input type="text" placeholder="搜索地铁站、景点、吃饭的地方" maxlength="20"><div></div></div><button class="btn close">关闭 M</button><span class="credit">${esc(credit)}</span>`), cv = v.querySelector('canvas')!, g = cv.getContext('2d')!, dpr = Math.min(2, devicePixelRatio || 1); let cx = px, cz = pz, k = 0.3, drag: [number, number] | null = null, moved = 0, raf = 0;
-    const paint = () => { raf = 0; const W = innerWidth * dpr, H = innerHeight * dpr; if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; } const s = k * dpr; M.draw(g, cx, cz, s, W, H, true); const P = (x: number, z: number): [number, number] => [W / 2 + (x - cx) * s, H / 2 + (z - cz) * s]; g.lineJoin = g.lineCap = 'round';
-      g.strokeStyle = '#00756f'; g.lineWidth = 2.5 * dpr; g.setLineDash([12 * dpr, 7 * dpr]); g.beginPath(); for (let i = 0; i < C.border.length; i += 2) { const [a, b] = P(C.border[i], C.border[i + 1]); if (i) g.lineTo(a, b); else g.moveTo(a, b); } g.closePath(); g.globalAlpha = 0.55; g.stroke(); g.globalAlpha = 1; g.setLineDash([]);
-      if (route.length > 1) { g.strokeStyle = 'rgba(228,87,46,.92)'; g.lineWidth = 5 * dpr; g.beginPath(); g.moveTo(...P(px, pz)); for (const p of route) g.lineTo(...P(p[0], p[1])); g.stroke(); }
-      g.textAlign = 'center'; g.textBaseline = 'middle'; const used: [number, number, number, number][] = [], text = (t: string, a: number, b: number, col: string, px2: number) => { const w = t.length * px2 * 0.56, q: [number, number, number, number] = [a - w, b - px2 * 0.8, a + w, b + px2 * 0.8]; if (a < -80 || b < -30 || a > W + 80 || b > H + 30 || used.some((u) => u[0] < q[2] && u[2] > q[0] && u[1] < q[3] && u[3] > q[1])) return; used.push(q); g.font = `600 ${px2}px "Microsoft YaHei",sans-serif`; g.strokeStyle = 'rgba(255,255,255,.92)'; g.lineWidth = 4 * dpr; g.strokeText(t, a, b); g.fillStyle = col; g.fillText(t, a, b); };
-      for (const q of C.stations) { const [a, b] = P(q.x, q.z); if (a < -40 || b < -40 || a > W + 40 || b > H + 40) continue; g.fillStyle = '#fff'; g.strokeStyle = C.lines[q.lines[0]]?.color ?? '#1c9b58'; g.lineWidth = 2.6 * dpr; g.beginPath(); g.arc(a, b, (q.lines.length > 1 ? 6.5 : 5) * dpr, 0, 7); g.fill(); g.stroke(); }
-      for (const p of places) if (p.big) text(p.name, ...P(p.x, p.z), p.tag === '景' ? '#b0471f' : '#2f5d43', 13.5 * dpr); if (k > 0.09) for (const q of C.stations) { const [a, b] = P(q.x, q.z); text(q.name, a, b + 15 * dpr, '#1f4f7a', 12 * dpr); } if (k > 0.16) for (const p of C.places) if (p.kind === 0 || p.kind > 1) text(p.name, ...P(p.x, p.z), '#6a6256', 12 * dpr); if (k > 0.7) for (const p of places) if (!p.big) text(p.name, ...P(p.x, p.z), '#5b5048', 11.5 * dpr);
-      for (const m of marks) { const [a, b] = P(m.x, m.z), y = b - (m.label ? 16 * dpr : 0); g.fillStyle = m.col; g.strokeStyle = '#fff'; g.lineWidth = 2 * dpr; g.beginPath(); g.arc(a, y, 11.5 * dpr, 0, 7); g.fill(); g.stroke(); g.fillStyle = '#fff'; g.font = `bold ${12 * dpr}px "Microsoft YaHei",sans-serif`; g.fillText(m.icon, a, y + dpr); } const [a, b] = P(px, pz); this.arrow(g, a, b, Math.PI - yaw, dpr * 1.15); };
-    const draw = () => { raf ||= requestAnimationFrame(paint); }, close = () => { removeEventListener('resize', draw); cancelAnimationFrame(raf); this.pop(v); }, list = v.querySelector('.side div')!, inp = v.querySelector('input')!;
-    const fill = () => { const t = inp.value.trim(); list.innerHTML = ''; const cl = el('button', '', '<b style="color:var(--acc)">清除目的地</b>'); cl.onclick = () => { clear(); close(); }; if (!t) list.append(cl); const L = (t ? places.filter((p) => p.name.includes(t)) : places.filter((p) => p.big || p.tag === '站')).slice(0, 90); for (const p of L) { const b = el('button', '', `<i>${p.tag}</i>${esc(p.name)}<small>${this.dist(Math.hypot(p.x - px, p.z - pz))}</small>`); b.onclick = () => { pick(p.x, p.z, p.name); close(); }; list.append(b); } if (!L.length) list.append(el('p', '', '没有找到，换个词试试')); }; inp.oninput = fill; fill();
-    cv.onmousedown = (e) => { drag = [e.clientX, e.clientY]; moved = 0; }; v.onmousemove = (e) => { if (!drag) return; cx -= (e.clientX - drag[0]) / k; cz -= (e.clientY - drag[1]) / k; moved += Math.abs(e.clientX - drag[0]) + Math.abs(e.clientY - drag[1]); drag = [e.clientX, e.clientY]; draw(); }; cv.onmouseup = (e) => { if (drag && moved < 5) { pick(cx + (e.clientX - innerWidth / 2) / k, cz + (e.clientY - innerHeight / 2) / k, '自选目的地'); close(); } drag = null; };
-    cv.onwheel = (e) => { const nk = clamp(k * Math.pow(1.2, -Math.sign(e.deltaY)), 0.035, 4), ox = e.clientX - innerWidth / 2, oy = e.clientY - innerHeight / 2; cx += ox / k - ox / nk; cz += oy / k - oy / nk; k = nk; draw(); }; (v.querySelector('.close') as HTMLElement).onclick = close; addEventListener('resize', draw); this.push(v, (e) => { if (e.code === 'Escape' || (e.code === 'KeyM' && !(e.target instanceof HTMLInputElement))) close(); }); this.audio.open(); paint();
+  bigmap(data: AtlasOptions) {
+    const atlas = createAtlas(this.map!, data, () => this.pop(atlas.root));
+    this.push(atlas.root, atlas.key);
+    this.audio.open();
+    atlas.open();
   }
-  dist(d: number) { return d < 950 ? `${Math.round(d / 10) * 10} 米` : `${(d / 1000).toFixed(1)} 公里`; }
+  dist(d: number) { return distanceText(d); }
 
   // ---------------------------------------------------------------- 标题
-  title(hasSave: string | null, credit: string): Promise<'new' | 'load' | 'settings'> { return new Promise((res) => { const t = el('div', 'title', `<div class="in"><h1>来深</h1><p>深圳第三人称模拟 · 第一版 南山区</p></div><div class="foot">${esc(credit)}<br>道路、楼宇与店名来自开放地图；人物、公司、价格与剧情均为虚构；地标外形为示意还原，本作非任何机构官方作品。</div>`), box = t.querySelector('.in')!; const add = (text: string, r: 'new' | 'load' | 'settings', p = false) => { const b = el('button', 'btn' + (p ? ' p' : '')); b.textContent = text; b.onclick = () => { this.audio.start(); this.audio.click(); this.pop(t); res(r); }; box.append(b); }; if (hasSave) add(`继续：${hasSave}`, 'load', true); add(hasSave ? '重新来过' : '来深圳', 'new', !hasSave); add('设置', 'settings'); this.push(t, () => {}); }); }
+  title(hasSave: string | null, credit: string): Promise<'new' | 'load' | 'settings'> { return new Promise((res) => { const t = el('div', 'title', `<div class="in"><h1>来深</h1><p>深圳第三人称模拟 · 第一版 南山区</p></div><div class="foot">${esc(credit)}<br>道路、楼宇与店名来自开放地图；人物、公司、价格与剧情均为虚构；地标外形为示意还原，本作非任何机构官方作品。</div>`), box = t.querySelector('.in')!; const add = (text: string, r: 'new' | 'load' | 'settings', p = false) => { const b = el('button', 'btn' + (p ? ' p' : '')); b.textContent = text; b.onclick = () => { this.audio.start(); this.audio.click(); this.pop(t); res(r); }; box.append(b); }; if (hasSave) add(`继续：${hasSave}`, 'load', true); add(hasSave ? '重新来过' : '来深圳', 'new', !hasSave); add('设置', 'settings'); this.push(t, e => { if (e.key === 'Enter') box.querySelector('button')?.click(); }); }); }
 }

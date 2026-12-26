@@ -12,6 +12,7 @@ import { Cells, type Poi } from '../world/city';
 import { textPlane } from '../world/props';
 import { aimLights } from '../world/roadLights';
 import { Hostel } from '../world/hostel';
+import { RiceRollShop } from '../world/riceRolls';
 import { MotionFx } from '../world/motionFx';
 import { BIKE_COLORS } from '../actors/bike';
 import { umbrellaGeometry, umbrellaMaterial } from '../actors/umbrella';
@@ -24,9 +25,11 @@ import { CityMap } from '../ui/map';
 import { Guide } from './guide';
 import type { Door, Sites } from './sites';
 import { ShopSigns } from './shopsigns';
-import { Jobs } from './jobs';
+import { Jobs, orderTarget } from './jobs';
+import { completed, currentQuest } from './progress';
+import { routeLength, type Destination } from './places';
 import { Screens } from './screens';
-import { HOMES, MENUS, PLACES, QUESTS, SIGHTS } from './data';
+import { HOMES, MENUS, PLACES, QUESTS, ROLLS, SIGHTS } from './data';
 import { WEEK, add, hhmm, isWork, points, store, tempOf, weatherOf, weekday, type Parked, type Save } from './state';
 import { clamp, makeRng } from '../util/math';
 
@@ -42,14 +45,17 @@ export class Game {
   private footPath: FootPath;
   private routeX = Infinity;
   private routeZ = Infinity;
+  private repairT = 0;
   private lastPoint: [number,number] = [0,0];
-  s!: Save; nav: Nav; traffic: Traffic; peds: Peds; player: Player; cam: FollowCam; map: CityMap; guide: Guide; jobs: Jobs; screens: Screens; running = false; busy = false; dest: { x: number; z: number; name: string } | null = null; route: [number, number][] = []; private routeT = 0; private stale = false; private lost = 0; private routeMode: Mode = 'foot'; private act: Act | null = null; private actT = 0; private pois = new Cells<Poi>(24); npcs: Npc[] = []; homeDoor: Map<string, Door>; officeDoor: Door; hallDoor: Door; private shops: ShopSigns; scooter: Ride | null = null; car: Ride | null = null; private bikes: Ride[] = []; private labelT = 0; private label = ''; private saveT = 0; private hudT = 0; private marks: MapMark[] = []; titleCam: { hour: number; a: number } | null = null; shotMode = false; private blocks: Block[] = []; private crashT = 0; private outT = 0; private shown = 0; private fadeV = 0; time = 0;
+  s!: Save; nav: Nav; traffic: Traffic; peds: Peds; player: Player; cam: FollowCam; map: CityMap; guide: Guide; jobs: Jobs; screens: Screens; running = false; busy = false; dest: Destination | null = null; route: [number, number][] = []; private routeT = 0; private stale = false; private lost = 0; private routeMode: Mode = 'foot'; private act: Act | null = null; private actT = 0; private pois = new Cells<Poi>(24); npcs: Npc[] = []; homeDoor: Map<string, Door>; officeDoor: Door; hallDoor: Door; private shops: ShopSigns; scooter: Ride | null = null; car: Ride | null = null; private bikes: Ride[] = []; private labelT = 0; private label = ''; private saveT = 0; private hudT = 0; private marks: MapMark[] = []; titleCam: { hour: number; a: number } | null = null; shotMode = false; private blocks: Block[] = []; private crashT = 0; private outT = 0; private shown = 0; private fadeV = 0; time = 0;
+  readonly rolls: RiceRollShop;
   constructor(readonly engine: Engine, readonly world: World, readonly input: Input, readonly audio: Audio, readonly ui: UI, look: Look, sites: Sites, people: PedModel[], public autoQuality = true) {
-    const C = world.city; this.nav = new Nav(C); this.traffic = new Traffic(C, this.nav); this.peds = new Peds(C, this.nav, people); this.player = new Player(world, this.traffic, look); this.cam = new FollowCam(engine.camera); this.map = new CityMap(world); this.guide = new Guide(C); this.jobs = new Jobs(this); this.screens = new Screens(this); ui.setMap(this.map); world.scene.add(this.player.human.group, this.traffic.pool.group, this.peds.group, this.guide.group);
+    const C = world.city; this.nav = new Nav(C); this.traffic = new Traffic(C,this.nav,160,world.solids); this.peds = new Peds(C, this.nav, people); this.player = new Player(world, this.traffic, look); this.cam = new FollowCam(engine.camera); this.map = new CityMap(world); this.guide = new Guide(C); this.jobs = new Jobs(this); this.screens = new Screens(this); ui.setMap(this.map); world.scene.add(this.player.human.group, this.traffic.pool.group, this.peds.group, this.guide.group);
     for (const p of C.pois) this.pois.add([p.dx, p.dz, p.dx, p.dz], p);
     for (const q of sites.signs) { const w = 0.62 * q.text.length + 0.8, m = textPlane(q.text, w, 0.86, q.bg, '#ffffff'), d = q.d; m.position.set(d.x - d.nx * 0.7, C.ground(d.x, d.z) + 3.25, d.z - d.nz * 0.7); m.rotation.y = Math.atan2(d.nx, d.nz); world.scene.add(m); if (d === sites.homes.get('hostel')) this.hostel = new Hostel(d,m); }
+    this.rolls = new RiceRollShop(sites.rolls);
     this.homeDoor = sites.homes; this.officeDoor = sites.office; this.hallDoor = sites.hall; this.shops = new ShopSigns(C, this.pois); world.scene.add(this.shops.group);
-    this.footPath = new FootPath(C, world.solids);
+    this.footPath = new FootPath(C, world.solids, this.traffic.cars);
     this.effects = new MotionFx(C);
     world.scene.add(this.effects.group);
     this.player.onStep = (run) => {
@@ -58,7 +64,7 @@ export class Game {
       this.effects.step(this.player, wet, false);
     };
     this.player.onLand = () => { audio.land(); this.effects.step(this.player, world.sky.wet.uWet.value, true); };
-    this.player.onWater = () => ui.toast('前面是水，过不去'); this.player.onCrash = (v, car) => this.crash(v, car); this.traffic.onHonk = (c) => { const d = Math.hypot(c.x - this.player.pos.x, c.z - this.player.pos.z); if (d < 40) audio.horn(1 - d / 45); }; input.onLockLost = () => { if (this.running && !ui.busy && !this.busy && !this.shotMode && performance.now() - this.shown > 900) this.screens.pause(); }; ui.onModal = (open) => { if (!open) this.shown = performance.now(); };
+    this.player.onWater = () => ui.toast('前面是水，过不去'); this.player.onCrash = (v, car) => this.crash(v, car); this.traffic.onHonk = (c) => { const d = Math.hypot(c.x - this.player.pos.x, c.z - this.player.pos.z); if (d < 40) audio.horn(1 - d / 45); }; input.onLockLost = () => { if (this.running && !ui.busy && !this.busy && !this.shotMode && performance.now() - this.shown > 900) this.screens.pause(); }; ui.onModal = open => { if (open) audio.motor(null); else this.shown = performance.now(); };
     const o = QUALITY[engine.quality];
     this.traffic.setMax(o.cars);
     this.peds.setMax(o.crowd, o.rigs);
@@ -87,7 +93,27 @@ export class Game {
   // ---------------------------------------------------------------- 开局与存档
   async begin(s: Save, fresh: boolean) {
     this.s = s; this.titleCam = null; this.setLook(s.look); const C = this.world.city; if (fresh) { const hd = this.homeDoor.get('hostel')!, far = (m: { x: number; z: number }) => Math.hypot(m.x - hd.x, m.z - hd.z), e = this.world.metroAt.filter((m) => m.name === '南头古城').sort((a, b) => far(a) - far(b))[0] ?? this.world.metroAt[0], n = C.nearestRoad(e.x, e.z, 80)!; const dx = n.x - e.x, dz = n.z - e.z, L = Math.hypot(dx, dz) || 1; s.x = e.x + (dx / L) * 5; s.z = e.z + (dz / L) * 5; s.yaw = Math.atan2(dx, dz); }
-    this.clearRides(); if (s.scooter?.at) this.scooter = this.park(new Ride('scooter', 'scooter', 0xf2c230), s.scooter.at); if (s.car?.at) this.car = this.park(new Ride('car', 'sedan', s.car.color), s.car.at); this.player.ride = null; this.player.human.action = 'move'; await this.goTo(s.x, s.z, s.yaw, s.y); this.running = true; this.ui.showHud(true); this.questTarget(); if (fresh) { const d = this.dest!, q = this.nav.route(this.player.pos.x, this.player.pos.z, d.x, d.z, 'foot').pts, t = q.find((p) => Math.hypot(p[0] - this.player.pos.x, p[1] - this.player.pos.z) > 14) ?? q[1]; this.player.yaw = Math.atan2(t[0] - this.player.pos.x, t[1] - this.player.pos.z); const o = { x: this.player.pos.x + Math.sin(this.player.yaw) * 6, z: this.player.pos.z + Math.cos(this.player.yaw) * 6 }; this.world.city.resolve(o, this.player.pos.y, 0.4); this.world.solids.push(o, this.player.pos.y, 0.4); this.player.place(o.x, o.z, this.player.yaw); this.cam.face(this.player.yaw, this.player); await this.intro(); }
+    this.clearRides();
+    if (s.scooter?.at) this.scooter = this.park(new Ride('scooter', 'scooter', 0xf2c230), s.scooter.at);
+    if (s.car?.at) this.car = this.park(new Ride('car', 'sedan', s.car.color), s.car.at);
+    this.player.ride = null;
+    this.player.human.action = 'move';
+    if (!await this.goTo(s.x,s.z,s.yaw,s.y)) {
+      throw Error('存档位置附近的地图未能加载，请检查网络再试。进度已保留');
+    }
+    const ride = s.riding === 'car' ? this.car : s.riding === 'scooter' ? this.scooter : null;
+    if (ride && Math.hypot(s.x-ride.pos.x, s.z-ride.pos.z) < 2) {
+      this.player.mount(ride);
+      this.cam.face(ride.yaw,this.player);
+    }
+    this.running = true;
+    this.ui.showHud(true);
+    if (s.order) this.jobs.restore(s.order);
+    else if (s.destination !== undefined) this.setDest(s.destination);
+    else this.questTarget();
+    // 部分旧档写在任务推进之前，读回后立即对齐已满足的条件。
+    if (!fresh) this.check();
+    if (fresh) { const d = this.dest!, q = this.nav.route(this.player.pos.x, this.player.pos.z, d.x, d.z, 'foot').pts, t = q.find((p) => Math.hypot(p[0] - this.player.pos.x, p[1] - this.player.pos.z) > 14) ?? q[1]; this.player.yaw = Math.atan2(t[0] - this.player.pos.x, t[1] - this.player.pos.z); const o = { x: this.player.pos.x + Math.sin(this.player.yaw) * 6, z: this.player.pos.z + Math.cos(this.player.yaw) * 6 }; this.world.city.resolve(o, this.player.pos.y, 0.4); this.world.solids.push(o, this.player.pos.y, 0.4); this.player.place(o.x, o.z, this.player.yaw); this.cam.face(this.player.yaw, this.player); await this.intro(); }
   }
   private clearRides() { for (const r of new Set([this.scooter, this.car, this.player.ride, ...this.bikes])) r?.dispose(); this.scooter = this.car = null; this.bikes = []; }
   park(r: Ride, at: Parked) {
@@ -101,7 +127,16 @@ export class Game {
   /** 传送：等目的地周围的街区装好再亮起来。 */
   async goTo(x: number, z: number, yaw = 0, level?: number) {
     const w = this.world;
+    try {
+      await w.prepareArrival(x,z);
+    } catch {
+      return false;
+    }
+    const old = this.player.pos.clone(), heading = this.player.yaw;
     this.effects.reset();
+    this.jobs.offers = []; // 跨区后旧列表里的商家不再是附近商家。
+    this.act = null;
+    this.ui.prompt(null);
     this.actT = this.hudT = this.labelT = this.dataT = this.roadT = 0;
     this.player.place(x,z,yaw,w.city.spawnHeight(x,z,level));
     this.traffic.clear();
@@ -112,9 +147,16 @@ export class Game {
       w.pumpTiles();
       await this.ui.wait(30);
     }
+    if (!w.ready(x,z)) {
+      this.player.place(old.x,old.z,heading,old.y);
+      this.cam.face(heading,this.player);
+      w.update(.016,this.s.hour,old);
+      return false;
+    }
     const p = w.solids.arrival(x,z,yaw,level);
     this.player.place(p.x,p.z,yaw,p.y);
     this.cam.face(yaw,this.player);
+    return true;
   }
   save(quiet = true) {
     const s = this.s, p = this.player;
@@ -125,6 +167,9 @@ export class Game {
     const at = (r: Ride | null): Parked | null => r ? { x:r.pos.x, y:r.pos.y, z:r.pos.z, yaw:r.yaw } : null;
     if (s.scooter) s.scooter.at = at(this.scooter);
     if (s.car) s.car.at = at(this.car);
+    s.riding = p.ride && p.ride === this.car ? 'car' : p.ride && p.ride === this.scooter ? 'scooter' : undefined;
+    s.order = this.jobs.snapshot();
+    s.destination = s.order ? undefined : this.dest;
     const ok = store(s);
     if (!quiet) this.ui.toast(ok ? '进度已保存' : '保存失败：浏览器存储空间不足', ok ? 'good' : 'bad');
   }
@@ -140,14 +185,67 @@ export class Game {
   }
   /** 任务推进：满足当前一步就跳到下一步 */
   check() {
-    const s = this.s; if (!this.running || !s) return; const ok = [() => !!s.home, () => s.meals > 0, () => !!s.flags.slept, () => !!s.flags.aqiang && s.rider.n - (s.flags.aqiangN ?? 0) >= 2, () => !!s.office, () => (s.office?.days ?? 0) >= 1, () => !!s.sights.spring, () => s.metro > 0, () => Object.keys(s.sights).length >= 5, () => !!s.home && s.home !== 'hostel', () => s.money >= 10000, () => points(s).reduce((a, p) => a + p[1], 0) >= 100, () => !!s.flags.hukou, () => !!s.flags.ending][s.quest]; if (!ok || !ok()) return;
+    const s = this.s;
+    if (!this.running || !s || !completed(s)) return;
     const old = QUESTS[s.quest]; s.quest++; add(s, 'mood', 8); this.audio.quest(); const q = QUESTS[s.quest]; this.ui.banner(q && q.ch !== old.ch ? q.ch : old.title, q && q.ch !== old.ch ? q.title : '完成'); this.questTarget(); setTimeout(() => this.check(), 3200);
   }
-  questTarget() {
-    if (this.jobs.active) return; const s = this.s, D = (d: Door, name: string) => ({ x: d.x, z: d.z, name }), n = (id: string) => { const q = this.npcs.find((p) => p.id === id)!; return { x: q.x, z: q.z, name: q.name }; }; const S = (id: string) => { const q = SIGHTS.find((p) => p.id === id)!; return { x: q.x, z: q.z, name: q.name }; };
-    const t = [() => D(this.homeDoor.get('hostel')!, '南头古城青旅'), null, () => (s.home ? D(this.homeDoor.get(s.home)!, '住处') : null), () => (s.flags.aqiang ? null : n('aqiang')), () => D(this.officeDoor, PLACES.office.name), () => D(this.officeDoor, PLACES.office.name), () => ({ x: 830, z: 1500, name: '人才公园湖边' }), () => { let b = this.world.metroAt[0], bd = 1e9; for (const m of this.world.metroAt) { const d = Math.hypot(m.x - this.player.pos.x, m.z - this.player.pos.z); if (d < bd) { bd = d; b = m; } } return { x: b.x, z: b.z, name: `${b.name}站` }; }, null, null, null, null, () => D(this.hallDoor, PLACES.hall.name), () => S('dananshan')][s.quest]; if (t) this.setDest(t()); else this.setDest(null);
+  private questDestination(): Destination | null {
+    const s = this.s;
+    const at = ({x,z}: {x:number;z:number},name: string) => ({x,z,name});
+    switch (s.quest) {
+      case 0: return at(this.homeDoor.get('hostel')!, '南头古城青旅');
+      case 1: return at(this.rolls.counter, ROLLS);
+      case 2: return s.home ? at(this.homeDoor.get(s.home)!, '住处') : null;
+      case 3: {
+        const n = this.npcs.find(p => p.id === 'aqiang');
+        return !s.flags.aqiang && n ? at(n,n.name) : null;
+      }
+      case 4: case 5: return at(this.officeDoor, PLACES.office.name);
+      case 6: return { x:830,z:1500,name:'人才公园湖边' };
+      case 7: {
+        const p = this.player.pos;
+        let closest, best = Infinity;
+        for (const m of this.world.metroAt) {
+          const distance = Math.hypot(m.x-p.x,m.z-p.z);
+          if (distance < best) { best = distance; closest = m; }
+        }
+        return closest ? at(closest,`${closest.name}站 ${closest.ref} 口`) : null;
+      }
+      case 12: return at(this.hallDoor, PLACES.hall.name);
+      case 13: {
+        const q = SIGHTS.find(p => p.id === 'dananshan')!;
+        return at(q,q.name);
+      }
+      default: return null;
+    }
   }
-  setDest(d: { x: number; z: number; name: string } | null) { this.dest = d; this.hudT = this.dataT = 0; this.route = []; this.routeT = 0; this.stale = true; this.lost = 0; }
+  questTarget(manual = false) {
+    if (this.jobs.active) {
+      if (manual) this.ui.toast('订单导航中，送达或取消后再更改路线');
+      return;
+    }
+    const target = this.questDestination();
+    if (manual && !target) {
+      this.ui.toast('这一步没有固定地点，自由安排');
+      return;
+    }
+    this.setDest(target);
+  }
+  setDest(d: Destination | null) {
+    if (this.jobs.active) {
+      const target = orderTarget(this.jobs.active);
+      if (!d || d.x !== target.x || d.z !== target.z || d.name !== target.name) {
+        this.ui.toast('订单导航中，送达或取消后再更改路线');
+        return;
+      }
+    }
+    this.dest = d;
+    this.hudT = this.dataT = 0;
+    this.route = [];
+    this.routeT = 0;
+    this.stale = true;
+    this.lost = 0;
+  }
   private mode(): Mode { return this.player.driving ? 'car' : this.player.ride ? 'bike' : 'foot'; }
 
   // ---------------------------------------------------------------- 人物
@@ -161,18 +259,62 @@ export class Game {
   }
   private async intro() { this.busy = true; await this.ui.wait(700); await this.ui.talk('', ['地铁到站，你拖着箱子走上来。三月的风是热的。', '手机里两千六百块，一份没人回的简历，和一个床位的预订：南头古城，找陈姨。'], []); this.ui.banner('来深第一天', '南山区 · 南头古城站'); this.busy = false; this.ui.toast('跟着地上的箭头走。M 打开地图，Tab 打开手机'); }
   private async talkChen() {
-    const s = this.s; if (!s.home) { const r = await this.ui.talk('陈姨', ['哎，是昨晚订床位那个吧？箱子放门口，不会有人拿的。', '六十一晚，按天算，每天夜里十二点从账上走。先住下，工作慢慢找。', '我 92 年来的，那时候这条巷子晚上连灯都没有。'], [{ text: '先住下', note: '¥60 / 晚' }, { text: '贵不贵啊？' }]); if (r === 1) await this.ui.talk('陈姨', ['你出去问一圈，六十能睡下铺的，只有我这儿。来，钥匙拿着。']); s.home = 'hostel'; s.flags.homeDay = s.day; await this.ui.talk('陈姨', ['肚子饿了吧？出门左右都是吃的。晚上回来在门口叫我就行。']); this.audio.good(); this.check(); return; }
-    const L = s.quest >= 13 ? ['听说你材料都递了？那以后就是“本地人”了，记得请我喝早茶。'] : s.home !== 'hostel' ? ['搬出去啦？房子再好，也要按时吃饭。'] : [['下雨天路滑，送外卖别抢那两分钟。'], ['隔壁床那个小伙子，上个月转正了，请全屋吃的椰子鸡。'], ['城墙那边晚上亮灯，好看，走两步就到。']][s.day % 3]; const r = await this.ui.talk('陈姨', L, s.home === 'hostel' ? [{ text: '回去睡觉', off: !this.canSleep() }, { text: '出去转转' }] : [{ text: '好嘞' }]); if (s.home === 'hostel' && r === 0) await this.sleep();
+    const s = this.s; if (!s.home) { const r = await this.ui.talk('陈姨', ['哎，是昨晚订床位那个吧？箱子放门口，不会有人拿的。', '六十一晚，按天算，每天夜里十二点从账上走。先住下，工作慢慢找。', '我 92 年来的，那时候这条巷子晚上连灯都没有。'], [{ text: '先住下', note: '¥60 / 晚' }, { text: '贵不贵啊？' }]); if (r === 1) await this.ui.talk('陈姨', ['你出去问一圈，六十能睡下铺的，只有我这儿。来，钥匙拿着。']); s.home = 'hostel'; s.flags.homeDay = s.day; await this.ui.talk('陈姨', ['饿了吧？隔壁榕记的肠粉是现磨的。晚上回来在门口叫我就行。']); this.audio.good(); this.check(); this.save(); return; }
+    const L = s.quest >= 13 ? ['听说你材料都递了？那以后就是“本地人”了，记得请我喝早茶。'] : s.home !== 'hostel' ? ['搬出去啦？房子再好，也要按时吃饭。'] : [['下雨天路滑，送外卖别抢那两分钟。'], ['隔壁床那个小伙子，上个月转正了，请全屋吃的椰子鸡。'], ['城墙那边晚上亮灯，好看，走两步就到。']][s.day % 3]; const r = await this.ui.talk('陈姨', L, s.home === 'hostel' ? [{ text: '回屋休息' }, { text: '出去转转' }] : [{ text: '好嘞' }]); if (s.home === 'hostel' && r === 0) await this.rest();
   }
   private async talkZhou() { const s = this.s, first = !s.flags.zhou; s.flags.zhou = s.day; await this.ui.talk('老周', first ? ['嘘，轻点。看见那边浅滩上一排白的没有？', '脸黑、嘴像饭勺的，那是黑脸琵鹭，从北方飞几千公里来过冬。全世界也没多少只。', '人也一样，飞过来，找口吃的，歇歇脚。有的就不走了。'] : [['退潮的时候鸟最多，涨潮它们就换地方。', '我在这儿拍了十一年，你说值不值？'], ['对面流浮山看得清，说明明天是好天。']][s.day % 2]); add(s, 'mood', first ? 14 : 4); if (first) this.ui.toast('心情好多了', 'good'); }
 
   // ---------------------------------------------------------------- 睡觉、吃饭、地铁
   canSleep() { return this.s.hour >= 20 || this.s.hour < 6 || this.s.energy < 30; }
-  async sleep() {
-    const s = this.s, h = HOMES.find((q) => q.id === s.home); if (!h) return; if (!this.canSleep()) { this.ui.toast('还不困。晚上八点以后，或者累了再睡'); return; } const night = s.hour >= 18 || s.hour < 6, wake = 7.4, len = night ? (wake - s.hour + 24) % 24 : 3; this.audio.motor(null);
-    await this.ui.fade(night ? '……' : '眯了一会儿', async () => { this.pass(len * 60, true); add(s, 'energy', (night ? 100 : 40) * h.q); add(s, 'sat', -14); add(s, 'mood', 6 + h.mood); s.flags.slept = 1; const d = this.homeDoor.get(h.id)!; if (this.player.ride) this.leaveRide(true); await this.goTo(d.x + d.nx * 1.2, d.z + d.nz * 1.2, Math.atan2(d.nx, d.nz)); this.save(); }, 700); this.ui.banner(`第 ${s.day} 天`, `${WEEK[weekday(s.day)]} · ${tempOf(s.day, s.hour)}℃`); this.check();
+  private async rest() {
+    const s = this.s, home = HOMES.find(h => h.id === s.home);
+    if (!home) return;
+    if (this.jobs.active) { this.ui.toast('手上还有订单，送完再休息吧'); return; }
+    const evening = s.hour >= 6 && s.hour < 20;
+    const night = s.hour >= 18 || s.hour < 6;
+    const duration = 20 - s.hour, cost = Math.ceil(3.6 * duration);
+    const choices = [
+      { name:night ? '睡到明早' : '补眠三小时',
+        note:this.canSleep() ? (night ? '过夜会按日扣房租' : '精力不足，先补个觉') : '晚八点后或精力低于 30 时可以睡觉',
+        right:night ? '07:24' : hhmm(s.hour+3), off:!this.canSleep() },
+      { name:'小憩一小时', note:'恢复精力和心情', right:hhmm(s.hour+1) },
+    ];
+    if (evening && duration > 1) choices.push({
+      name:'休息到晚上', note:s.sat > cost ? `饱食减少约 ${cost} 点，醒来后可以过夜` : '饱食不足，先去吃点东西',
+      right:'20:00', off:s.sat <= cost,
+    });
+    const selected = await this.ui.menu(home.name, `${hhmm(s.hour)} · 房租 ¥${home.day} / 晚`, choices);
+    if (selected < 0) return;
+    if (selected === 0) { await this.sleep(); return; }
+    const hours = selected === 2 ? duration : 1;
+    await this.ui.fade(selected === 2 ? '转眼就到晚上了' : '躺了一小时', () => {
+      this.pass(hours*60);
+      add(s, 'energy', 16*hours);
+      add(s, 'mood', 3*hours);
+    }, 400);
+    this.save();
   }
-  async eat(kind: string, name: string) { const m = MENUS[kind], s = this.s, i = await this.ui.menu(name, m.title, m.dishes.map((d) => ({ name: d.name, note: d.note, right: `¥${d.price}`, off: d.price > s.money }))); if (i < 0) return; const d = m.dishes[i]; if (!this.pay(d.price, d.name)) return; await this.ui.fade(d.name, () => { this.pass(m.min); add(s, 'sat', d.sat); add(s, 'mood', d.mood); if (d.energy) add(s, 'energy', d.energy); }, 500); if (d.sat >= 14) s.meals++; this.check(); }
+  async sleep() {
+    const s = this.s, h = HOMES.find(q => q.id === s.home);
+    if (!h || !this.canSleep() || this.jobs.active) return;
+    const night = s.hour >= 18 || s.hour < 6;
+    const len = night ? (7.4 - s.hour + 24) % 24 : 3;
+    this.audio.motor(null);
+    await this.ui.fade(night ? '一夜好眠' : '眯了一会儿', async () => {
+      this.pass(len*60,true);
+      add(s,'energy',(night ? 100 : 40)*h.q);
+      add(s,'sat',-14);
+      add(s,'mood',6+h.mood);
+      if (night) s.flags.slept = 1;
+      const d = this.homeDoor.get(s.home!)!;
+      if (this.player.ride) this.leaveRide(true);
+      await this.goTo(d.x+d.nx*1.2, d.z+d.nz*1.2, Math.atan2(d.nx,d.nz));
+    }, 700);
+    this.ui.banner(`第 ${s.day} 天`, `${WEEK[weekday(s.day)]} · ${tempOf(s.day, s.hour)}℃`);
+    this.check();
+    this.save();
+  }
+  async eat(kind: string, name: string) { const m = MENUS[kind], s = this.s, i = await this.ui.menu(name, m.title, m.dishes.map((d) => ({ name: d.name, note: d.note, right: `¥${d.price}`, off: d.price > s.money }))); if (i < 0) return; const d = m.dishes[i]; if (!this.pay(d.price, d.name)) return; await this.ui.fade(d.name, () => { this.pass(m.min); add(s, 'sat', d.sat); add(s, 'mood', d.mood); if (d.energy) add(s, 'energy', d.energy); }, 500); if (d.sat >= 14) s.meals++; this.check(); this.save(); }
   leaveRide(force = false) {
     const r = this.player.dismount(force);
     if (!r) { this.ui.toast('这里没有下车空间，往前挪一点试试'); return; }
@@ -206,12 +348,15 @@ export class Game {
     if (raised) return L.sort((a,b) => a.d-b.d)[0] ?? null;
     const bs = this.world.bikeNear(x, z, 2.6); if (bs) put(1.4, 2, '扫一辆共享单车  ¥1.5', () => { if (this.pay(1.5, '共享单车')) { const r = new Ride('bike', 'scooter', BIKE_COLORS[bs.kind], this.world.props.borrowBike(bs.id)); this.park(r, { x: bs.x, z: bs.z, yaw: bs.yaw }); p.mount(r); } }, 'F');
     for (const m of this.world.metroAt) if (Math.abs(m.x - x) < 6) put(D(m) - 2.6, 2, `进站  ${m.name} ${m.ref}口`, () => this.screens.metro(m.name));
-    if (s.home) { const h = HOMES.find((q) => q.id === s.home)!, d = this.homeDoor.get(h.id)!; put(D(d), 2.4, this.canSleep() ? '回屋睡觉' : '回屋歇会儿', async () => { if (this.canSleep()) await this.sleep(); else await this.ui.fade('躺了一小时', () => { this.pass(60); add(s, 'energy', 16); add(s, 'mood', 3); }, 400); }); }
+    if (s.home) { const h = HOMES.find((q) => q.id === s.home)!, d = this.homeDoor.get(h.id)!; put(D(d), 2.4, this.canSleep() ? '回屋睡觉' : '回屋休息', () => this.rest()); }
     put(D(this.officeDoor), 2.6, s.office ? '上班打卡' : `进${PLACES.office.name}`, () => this.jobs.office()); put(D(this.hallDoor), 2.6, `进${PLACES.hall.name}`, () => this.hall());
+    const counter = this.rolls.counter;
+    if ((x-counter.x)*counter.nx + (z-counter.z)*counter.nz > -1.25)
+      put(D(counter), 2.1, '点餐  ' + ROLLS, () => this.eat('rolls', ROLLS));
     for (const q of this.pois.near(x - 3, z - 3, x + 3, z + 3)) { const d = Math.hypot(q.dx + q.nx * 0.8 - x, q.dz + q.nz * 0.8 - z), k = q.kind; if (k === 'food') { const c = /椰子鸡|火锅|海鲜|牛肉|烤|料理|酒楼|酒家|大排档|蚝/.test(q.name) ? 'coco' : 'rice'; put(d, 2.6, `进店  ${q.name}`, () => this.eat(c, q.name)); } else if (k === 'fast' || k === 'cafe' || k === 'store') put(d, 2.6, `进店  ${q.name}`, () => this.eat(k, q.name)); else if (k === 'bar') put(d, 2.6, `进店  ${q.name}`, () => { if (s.hour > 5 && s.hour < 17) this.ui.toast('下午五点以后才开门'); else return this.eat('bar', q.name); }); else if (k === 'cinema') put(d, 2.6, `看电影  ¥45  ${q.name}`, async () => { if (this.pay(45, '电影票')) await this.ui.fade('灯暗下来了', () => { this.pass(125); add(s, 'mood', 22); }, 700); }); else if (k === 'library' || k === 'museum') put(d, 2.6, `进去看看  ${q.name}`, async () => { if (s.hour < 9 || s.hour > 20) { this.ui.toast('开放时间 9:00 到 20:00'); return; } await this.ui.fade(k === 'library' ? '翻了一小时书' : '在展厅里慢慢走了一圈', () => { this.pass(60); add(s, 'mood', 10); add(s, 'energy', 4); }, 600); }); }
     L.sort((a, b) => a.d - b.d); return L[0] ?? null;
   }
-  private async hall() { const s = this.s; if (!isWork(s.day) || s.hour < 9 || s.hour > 17.5) { this.ui.toast('办事时间：工作日 9:00 到 17:30'); return; } const t = points(s).reduce((a, p) => a + p[1], 0); if (s.flags.hukou) { await this.ui.talk('窗口', ['您的材料已经受理过了，后面留意短信就好。']); return; } if (t < 100 || s.quest < 12) { await this.ui.talk('窗口', [`您好，目前积分 ${t} 分，满 100 分可以递交入户材料。`, '明细在您手机的“状态”里能看到。']); return; } await this.ui.talk('窗口', ['身份证、居住登记、社保清单……齐了。', '好的，受理成功。', '欢迎您。来了，就是深圳人。']); s.flags.hukou = s.day; this.audio.quest(); this.check(); }
+  private async hall() { const s = this.s; if (!isWork(s.day) || s.hour < 9 || s.hour > 17.5) { this.ui.toast('办事时间：工作日 9:00 到 17:30'); return; } const t = points(s).reduce((a, p) => a + p[1], 0); if (s.flags.hukou) { await this.ui.talk('窗口', ['您的材料已经受理过了，后面留意短信就好。']); return; } if (t < 100 || s.quest < 12) { await this.ui.talk('窗口', [`您好，目前积分 ${t} 分，满 100 分可以递交入户材料。`, '明细在您手机的“状态”里能看到。']); return; } await this.ui.talk('窗口', ['身份证、居住登记、社保清单……齐了。', '好的，受理成功。', '欢迎您。来了，就是深圳人。']); s.flags.hukou = s.day; this.audio.quest(); this.check(); this.save(); }
   private async ending() { const s = this.s; s.flags.ending = s.day; this.busy = true; const dark = s.hour > 18.5 || s.hour < 5.8; this.ui.showHud(false); this.cine = 0.0001; await this.ui.wait(1600); await this.ui.talk('', [dark ? '整片后海亮着。每一格灯后面，大概都有一个人在想明天的事。' : '楼群一直铺到海边，海那边是另一座城市的山。', `第 ${s.day} 天。你跑过 ${s.rider.n} 单外卖，出过 ${s.driver.n} 趟车，上过 ${s.office?.days ?? 0} 天班，在这座城市拍过 ${Object.keys(s.sights).length} 张照片。`, '刚下地铁那天的箱子，还在床底下。', '手机震了一下，是陈姨：“周末过来喝早茶。”']); await this.ui.fade('', () => { this.cine = 0; this.ui.showHud(true); this.cam.snap(); }, 300); this.busy = false; this.check(); this.ui.banner('来了就是深圳人', '主线完成，日子还长'); this.save(); }
 
   // ---------------------------------------------------------------- 每帧
@@ -220,21 +365,23 @@ export class Game {
     this.effects.group.visible = !this.titleCam && (this.running || !!this.preview);
     if (this.titleCam) { aimLights(null); this.titleFrame(dt); return; } if (this.cine) { this.cine += dt; this.cineFrame(); }
     if (!this.running) {
-      if (this.preview) this.preview(dt);
-      else this.cam.update(dt,I,p);
+      // 读档黑场里由 goTo 装配目的地，避免用尚未就位的玩家坐标请求无关街区。
+      if (!this.preview) return;
+      this.preview(dt);
       w.update(dt, this.s?.hour ?? 10, p.pos);
-      if (this.preview) this.effects.update(0, p, this.traffic, this.peds, this.engine.camera.position, [],
+      this.effects.update(0, p, this.traffic, this.peds, this.engine.camera.position, [],
         0, w.sky.night, this.engine.renderer.domElement.height, true);
       w.render(this.fadeV);
       return;
     }
     const s = this.s, paused = ui.busy, live = !paused && !this.busy; if (live) { this.pass(dt * MIN_PER_SEC); if (live && Math.abs(p.speed) > 4.5 && !p.ride) add(s, 'energy', -dt * 0.035); if (s.sat <= 0 || s.energy <= 0) this.faint(); }
     p.frozen = !live || this.shotMode; p.energyFactor = clamp(Math.min(s.energy, s.sat) / 25, 0.45, 1); this.crashT -= dt; w.sky.weather = weatherOf(s.day, s.hour);
-    if (!paused) { p.update(dt, I, this.cam.yaw); if (this.shotMode) this.screens.shotFrame(dt); else if (this.cine) this.cineFrame(); else this.cam.update(dt, I, p); const me: Block = { x: p.pos.x, z: p.pos.z, y: p.pos.y, r: p.driving ? 1.6 : 0.45, vx: Math.sin(p.yaw) * p.speed, vz: Math.cos(p.yaw) * p.speed, me: true }; this.engine.camera.updateMatrixWorld(); const bl = [...this.blocks, me]; if (this.car && p.ride !== this.car) bl.push({ x: this.car.pos.x, z: this.car.pos.z, y: this.car.pos.y, r: 1.4, vx: 0, vz: 0 }); this.traffic.density = this.flow(); this.traffic.update(dt, w.time, p.pos.x, p.pos.z, this.engine.camera, bl); this.peds.density = this.crowd(); this.peds.rain = w.sky.rain > 0.35; this.blocks = this.peds.update(dt, p.pos.x, p.pos.y, p.pos.z, this.engine.camera, this.traffic, { r: p.driving ? 1.5 : 0.4, v: p.speed }); this.jobs.update(dt); this.npcFrame(dt); }
+    if (!paused) { p.update(dt, I, this.cam.yaw); if (this.shotMode) this.screens.shotFrame(dt); else if (this.cine) this.cineFrame(); else this.cam.update(dt, I, p); const me: Block = { x: p.pos.x, z: p.pos.z, y: p.pos.y, r: p.driving ? 1.6 : 0.45, vx: Math.sin(p.yaw) * p.speed, vz: Math.cos(p.yaw) * p.speed, me: true }; this.engine.camera.updateMatrixWorld(); const bl = [...this.blocks, me]; if (this.car && p.ride !== this.car) bl.push({ x: this.car.pos.x, z: this.car.pos.z, y: this.car.pos.y, r: 1.4, vx: 0, vz: 0 }); this.traffic.density = this.flow(); this.traffic.update(dt, w.time, p.pos.x, p.pos.z, this.engine.camera, bl); this.peds.density = this.crowd(); this.peds.rain = w.sky.rain > 0.35; this.blocks = this.peds.update(dt, p.pos.x, p.pos.y, p.pos.z, this.engine.camera, this.traffic, { r: p.driving ? 1.5 : 0.4, v: p.speed }); if (live) this.jobs.update(dt); this.npcFrame(dt); }
     this.shops.update(dt, p.pos.x, p.pos.z);
     // 第三人称镜头通常在车厢外。分别判断镜头、人物上方有没有桥面。
     const eye = this.engine.camera.position;
     this.hostel?.update(w.scene, w.city, eye);
+    this.rolls.update(w.scene,w.city,eye,paused ? 0 : dt,this.engine.renderer.domElement.height);
     const roof = w.city.ceilingAt(eye.x, eye.z, eye.y - 1.5) < Infinity;
     w.update(dt, s.hour, p.pos, roof);
     const covered = p.driving || w.city.ceilingAt(p.pos.x, p.pos.z, p.pos.y) < Infinity;
@@ -252,7 +399,7 @@ export class Game {
     if (p.ride?.kind === 'bike') rides.push(p.ride);
     this.effects.update(paused ? 0 : dt, p, this.traffic, this.peds, eye, rides,
       w.sky.wet.uWet.value, w.sky.night, this.engine.renderer.domElement.height, this.engine.quality === 'low');
-    this.navigate(dt, live); if (live && !this.shotMode) this.keys(dt); this.hud(dt); this.ambient(dt, covered); w.render(this.fadeV); this.saveT += dt; if (this.saveT > 40 && live && !this.jobs.active) { this.saveT = 0; this.save(); }
+    this.navigate(dt, live); if (live && !this.shotMode) this.keys(dt); this.hud(dt); this.ambient(dt, covered); w.render(this.fadeV); this.saveT += dt; if (this.saveT > 40 && live) { this.saveT = 0; this.save(); }
   }
   private umbrella: THREE.Mesh | null = null;
   private umb(on: boolean) {
@@ -283,7 +430,12 @@ export class Game {
       const driving = mode === 'car', bike = mode === 'bike', path = this.route;
       const gap = driving ? 9 : bike ? 2.7 : 1.22;
       const dist = (q: [number,number]) => Math.hypot(q[0]-p.x,q[1]-p.z);
-      while (path.length > 1 && dist(path[0]) < gap) this.lastPoint = path.shift()!;
+      const canSkip = (i: number) => driving || this.footPath.canSkip(p.x,p.y,p.z,path[i+1],bike);
+      while (path.length > 1) {
+        const step = dist(path[0]);
+        if (step >= gap || (step > .34 && !canSkip(0))) break;
+        this.lastPoint = path.shift()!;
+      }
       // 仅当投影确实越过路点且到投影的连线可通行时才裁掉路段。站着不动不能消耗路线。
       let closest = path.length ? dist(path[0]) : near;
       let skip = 0;
@@ -295,7 +447,7 @@ export class Game {
         if (delta >= closest-.15) continue;
         closest = delta;
         if (delta > (driving ? 12 : bike ? 3.5 : 1.85)) continue;
-        if (this.nav.clear(p.x,p.z,qx,qz)) skip = i+1;
+        if (this.nav.clear(p.x,p.z,qx,qz) && canSkip(i)) skip = i+1;
       }
       if (skip) {
         this.lastPoint = path[skip-1];
@@ -307,9 +459,15 @@ export class Game {
         const t = clamp(((p.x-x)*dx+(p.z-z)*dz)/(dx*dx+dz*dz || 1));
         closest = Math.min(closest, Math.hypot(p.x-x-dx*t,p.z-z-dz*t));
       }
-      if (!driving && Math.hypot(p.x-this.routeX,p.z-this.routeZ) >= 1.65) {
+      this.repairT -= dt;
+      if (!driving && (Math.hypot(p.x-this.routeX,p.z-this.routeZ) >= 1.45 ||
+          (this.repairT <= 0 && Math.abs(this.player.speed) > .1))) {
         this.routeX = p.x; this.routeZ = p.z;
-        this.footPath.repair(p.x,p.y,p.z,path,bike);
+        this.repairT = .65;
+        const parked = (r: Ride | null) => r && r !== this.player.ride &&
+          Math.abs(r.pos.x-d.x) < .01 && Math.abs(r.pos.z-d.z) < .01;
+        const reach = parked(this.car) ? 2.95 : parked(this.scooter) ? 1.6 : 0;
+        this.footPath.repair(p.x,p.y,p.z,path,bike,reach);
       }
       this.lost = closest > (driving ? 34 : 26) ? this.lost + dt : 0;
       if (near < 3.2 && !this.jobs.active && d.name === '自选目的地') {
@@ -331,26 +489,34 @@ export class Game {
     this.dataT -= dt;
     if (this.dataT <= 0) {
       this.dataT = .075;
-      const q = QUESTS[s.quest];
-      let len = 0;
-      if (d) {
-        if (!this.route.length) len = Math.hypot(d.x - p.pos.x, d.z - p.pos.z);
-        else {
-          let x = p.pos.x, z = p.pos.z;
-          for (const point of this.route) {
-            len += Math.hypot(point[0] - x, point[1] - z);
-            x = point[0]; z = point[1];
-          }
-        }
-      }
+      const q = currentQuest(s);
+      const len = d ? routeLength(p.pos, d, this.route) : 0;
+      if (this.jobs.active) this.jobs.hud(ui.dist(len));
       ui.hud({ time: hhmm(s.hour), date: `第 ${s.day} 天 ${WEEK[weekday(s.day)]} · ${{ sunny: '晴', cloudy: '多云', rain: '下雨' }[this.world.sky.weather]} ${tempOf(s.day, s.hour)}℃`, next: s.sat < 20 ? { text: '肚子咕咕叫，找点吃的', hot: true } : s.energy < 18 ? { text: '困得不行了，回去睡一觉', hot: true } : null, quest: q ? { title: q.ch + ' · ' + q.title, step: q.step, dist: d && !this.jobs.active ? `${d.name} · ${ui.dist(len)}` : q.tip } : { title: '自由生活', step: '主线已完成', dist: d ? `${d.name} · ${ui.dist(len)}` : '' }, sat: s.sat, energy: s.energy, mood: s.mood, money: s.money, stamina: p.ride && p.ride.kind !== 'bike' ? 1 : p.stamina, exhausted: p.exhausted, keys: p.driving ? '<kbd>W</kbd>油门<kbd>S</kbd>刹车<kbd>空格</kbd>手刹<kbd>H</kbd>喇叭<kbd>F</kbd>下车' : p.ride ? '<kbd>Shift</kbd>加速<kbd>空格</kbd>刹车<kbd>F</kbd>下车<kbd>M</kbd>地图' : '<kbd>Tab</kbd>手机<kbd>M</kbd>地图<kbd>P</kbd>拍照<kbd>Shift</kbd>跑' });
     }
     ui.speed(p.ride ? Math.round(Math.abs(p.speed) * 3.6) : null);
     if (this.hudT <= 0) { this.hudT = 0.5; this.marks = this.markers(); this.labelT -= 0.5; if (this.labelT <= 0) { this.labelT = 2; this.label = this.world.city.label(p.pos.x, p.pos.z); const inD = this.world.city.inDistrict(p.pos.x, p.pos.z); if (!inD && this.outT <= 0) { this.outT = 60; this.ui.toast('已经出了南山区，第一版的内容都在南山'); } this.outT -= 2; } } ui.minimap(p.pos.x, p.pos.z, this.cam.yaw, p.yaw, this.marks, this.route, this.label, p.driving);
   }
-  markers(all = false): MapMark[] {
-    const p = this.player.pos, s = this.s, o: MapMark[] = [], R = all ? 1e9 : 420, put = (x: number, z: number, icon: string, col: string, label?: string) => { if (label || Math.hypot(x - p.x, z - p.z) < R) o.push({ x, z, icon, col, label }); }; for (const q of this.world.city.stations) if (!all) for (const e of q.ent) put(e[0], e[1], '铁', '#1f4f7a'); if (!all) for (const q of this.pois.near(p.x - 200, p.z - 200, p.x + 200, p.z + 200)) if (q.kind === 'food' || q.kind === 'fast') put(q.dx, q.dz, '饭', '#c77b2a');
-    for (const q of SIGHTS) put(q.x, q.z, s.sights[q.id] ? '✓' : '景', s.sights[q.id] ? '#8a8f86' : '#b0471f'); if (s.home) { const h = this.homeDoor.get(s.home)!; put(h.x, h.z, '家', '#00756f', '家'); } if (s.office) put(this.officeDoor.x, this.officeDoor.z, '班', '#4a4f8c', all ? '公司' : undefined); for (const n of this.npcs) if (all || n.h.group.visible) put(n.x, n.z, '人', '#7a5aa0'); if (this.scooter && this.player.ride !== this.scooter) put(this.scooter.pos.x, this.scooter.pos.z, '电', '#b98a00'); if (this.car && this.player.ride !== this.car) put(this.car.pos.x, this.car.pos.z, '车', '#3f6f9a'); if (this.dest) o.push({ x: this.dest.x, z: this.dest.z, icon: '★', col: '#e4572e', label: this.dest.name }); return o;
+  private markers(): MapMark[] {
+    const p = this.player.pos, s = this.s, marks: MapMark[] = [];
+    const put = (x: number, z: number, icon: string, col: string, label?: string) => {
+      if (label || (x-p.x)**2+(z-p.z)**2 < 420**2) marks.push({x,z,icon,col,label});
+    };
+    for (const q of this.world.metroAt) put(q.x,q.z,'铁','#1f4f7a');
+    for (const q of this.pois.near(p.x-300,p.z-300,p.x+300,p.z+300))
+      if (q.kind === 'food' || q.kind === 'fast') put(q.dx,q.dz,'饭','#c77b2a');
+    put(this.rolls.counter.x,this.rolls.counter.z,'饭','#c77b2a');
+    for (const q of SIGHTS) put(q.x,q.z,s.sights[q.id] ? '✓' : '景',s.sights[q.id] ? '#8a8f86' : '#b0471f');
+    if (s.home) {
+      const h = this.homeDoor.get(s.home)!;
+      put(h.x,h.z,'家','#00756f','家');
+    }
+    if (s.office) put(this.officeDoor.x,this.officeDoor.z,'班','#4a4f8c');
+    for (const n of this.npcs) if (n.h.group.visible) put(n.x,n.z,'人','#7a5aa0');
+    if (this.scooter && this.player.ride !== this.scooter) put(this.scooter.pos.x,this.scooter.pos.z,'电','#b98a00');
+    if (this.car && this.player.ride !== this.car) put(this.car.pos.x,this.car.pos.z,'车','#3f6f9a');
+    if (this.dest) put(this.dest.x,this.dest.z,'★','#e4572e',this.dest.name);
+    return marks;
   }
   private roadT = 0;
   private roadDistance = 90;
@@ -366,6 +532,12 @@ export class Game {
   /** 结局的镜头：从山顶升起，慢慢摇过后海和深圳湾 */
   private cine = 0;
   private cineFrame() { const c = this.engine.camera, t = this.cine, k = 1 - Math.exp(-t * 0.35), a = Math.min(2, 1.5 + t * 0.02), p = this.player.pos, X = p.x + 14 * k, Y = p.y + 3 + 55 * k, Z = p.z - 6 * k; c.position.set(X, Y, Z); c.lookAt(X + Math.sin(a) * 100, Y - 7, Z + Math.cos(a) * 100); c.updateMatrixWorld(); }
-  private titleFrame(dt: number) { const t = this.titleCam!, c = this.engine.camera; t.a += dt * 0.012; const a = t.a; c.position.set(980 + Math.cos(a) * 520, 74, 1480 + Math.sin(a) * 420); c.lookAt(640, 118, 1330); c.updateMatrixWorld(); const f = new THREE.Vector3(980, 5, 1560); this.traffic.density = 0.9; this.traffic.update(dt, this.world.time, 900, 1500, c, []); this.world.update(dt, t.hour, f); this.world.render(0); }
+  async prepareTitle() {
+    this.titleCam = { hour:18.55, a:1.1 };
+    this.player.human.group.visible = false;
+    this.titleFrame(0, false);
+    await this.engine.prepare(this.world.scene);
+  }
+  private titleFrame(dt: number, draw = true) { const t = this.titleCam!, c = this.engine.camera; t.a += dt * 0.012; const a = t.a; c.position.set(980 + Math.cos(a) * 520, 74, 1480 + Math.sin(a) * 420); c.lookAt(640, 118, 1330); c.updateMatrixWorld(); const f = new THREE.Vector3(980, 5, 1560); this.traffic.density = 0.9; this.traffic.update(dt, this.world.time, 900, 1500, c, []); this.world.update(dt, t.hour, f); if (draw) this.world.render(0); }
   resumed() { this.shown = performance.now(); }
 }

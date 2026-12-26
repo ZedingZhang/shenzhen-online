@@ -148,7 +148,7 @@ export class Player {
   private walk(dt: number, ax: number, ay: number, input: Input, camYaw: number, sprintKey: boolean, brake: boolean, wet: number) {
     const moving = ax !== 0 || ay !== 0, slow = input.keys.has('KeyC') || input.keys.has('ControlLeft'), L = Math.hypot(ax, ay) || 1, dir = Math.atan2((-ax / L) * Math.cos(camYaw) + (ay / L) * Math.sin(camYaw), (ax / L) * Math.sin(camYaw) + (ay / L) * Math.cos(camYaw)), C = this.w.city; let vx = 0, vz = 0; const rd = this.ride;
     if (rd) {
-      const e = rd.kind === 'scooter', top = e ? (sprintKey ? 13 : 9.5) : (sprintKey && !this.exhausted ? 9.4 : 6.4) * (0.7 + 0.3 * this.energyFactor), d = moving ? wrapPi(dir - this.yaw) : 0, back = moving && Math.abs(d) > 2.5 && this.speed < 1;
+      const e = rd.kind === 'scooter', top = e ? (sprintKey ? 13 : 9.5) : (sprintKey && !this.exhausted ? 9.4 : 6.4) * (0.7 + 0.3 * this.energyFactor), d = moving ? wrapPi(dir - this.yaw) : 0, back = ay < 0 && ax === 0 && Math.abs(d) > 2.5 && this.speed < 1;
       if (brake) this.speed = bikeBrake(this.speed, dt, wet, e);
       else {
         this.speed = moving ? damp(this.speed, back ? -1.4 : top * clamp(1.15 - Math.abs(d) * 0.55, .25, 1), e ? 1.1 : .9, dt) : damp(this.speed, 0, e ? 1.6 : 1.1, dt);
@@ -156,7 +156,10 @@ export class Player {
         if (Math.abs(this.speed) > 0.12) this.speed += 6.4 * Math.sin(rd.pitch) * dt;
       }
       const gripTurn = (9 - wet * 2.6) / Math.max(3, Math.abs(this.speed));
-      const turn = back ? 0 : clamp(d * 2.6, -Math.min(2.1, gripTurn), Math.min(2.1, gripTurn)) * clamp(Math.abs(this.speed) / 2.5, .25, 1);
+      // 停车挪车时允许用脚撑地调转车头。高速转弯仍受轮胎抓地力限制。
+      const limit = Math.min(2.1,gripTurn);
+      const control = clamp(Math.abs(this.speed)/2.5, brake ? .25 : .72, 1);
+      const turn = back ? 0 : clamp(d*2.6,-limit,limit)*control;
       this.yaw += turn * dt;
       this.lean = damp(this.lean, clamp(-turn * this.speed * .036, -.34, .34), 6, dt);
       const steer = Math.atan2(turn * (e ? 1.175 : 1.07), Math.max(1, Math.abs(this.speed)));

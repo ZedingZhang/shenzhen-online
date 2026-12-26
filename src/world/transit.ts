@@ -158,6 +158,7 @@ function metroArt() {
 export class MetroEntrances {
   private template?: THREE.Group;
   private sign = facet(4.73,.733,0,3.09,3.702);
+  private labels = new WeakMap<THREE.Group,THREE.MeshStandardMaterial>();
   constructor(private frame: THREE.Material) {}
   build(name: string, ref: string, lines: Pick<Line,'name'|'color'>[]) {
     const group = (this.template ??= metroFrame(this.frame)).clone();
@@ -185,7 +186,17 @@ export class MetroEntrances {
       text(g,'出入口',727,95,17,'#112d35');
     });
     group.add(new THREE.Mesh(this.sign,map));
+    this.labels.set(group,map);
     return group;
+  }
+  release(group: THREE.Group) {
+    // 雨棚、背板、标牌几何由所有车站复用。只有站名和出口编号是这个入口独有的。
+    group.removeFromParent();
+    const label = this.labels.get(group);
+    if (!label) return;
+    label.map?.dispose();
+    label.dispose();
+    this.labels.delete(group);
   }
 }
 

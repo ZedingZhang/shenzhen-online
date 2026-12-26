@@ -75,6 +75,7 @@ export class Sky {
     // 天空放到不透明物体之后，深度测试会跳过被楼房、树木和地面挡住的像素。
     this.hemi.layers.enable(1);
     this.sun.layers.enable(1);
+    this.sunFar.layers.enable(1);
     scene.fog = this.fog; scene.add(this.sun, this.sun.target, this.sunFar, this.sunFar.target, this.hemi);
     const s = this.sun.shadow; this.sun.castShadow = true; s.mapSize.set(4096, 4096); s.bias = -0.00025; s.normalBias = 0.035; s.radius = 1.2; s.camera.near = 1; s.camera.far = 1800;
     const f = this.sunFar.shadow, fc = f.camera; this.sunFar.castShadow = true; f.autoUpdate = false; f.bias = -0.0005; f.normalBias = 0.3; f.radius = 1.2; fc.near = 1; fc.far = 3200; fc.left = fc.bottom = -FAR_RANGE; fc.right = fc.top = FAR_RANGE; fc.updateProjectionMatrix(); fc.layers.set(1); fc.layers.enable(2); // 第 1 层与水面镜像共用，第 2 层保留镜像范围外的建筑和桥梁

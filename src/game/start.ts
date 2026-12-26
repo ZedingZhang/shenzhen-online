@@ -10,7 +10,25 @@ export const DEFAULT_LOOK: Look = { skin: 0xf3cfb3, hair: 0x17130f, hairStyle: 0
 export async function title(g: Game): Promise<void> {
   for (;;) {
     g.titleCam = { hour: 18.55, a: 1.1 }; g.player.human.group.visible = false; const d = load(), info = d ? `${d.name} · 第 ${d.day} 天 ${WEEK[weekday(d.day)]} ${hhmm(d.hour)}` : null, r = await g.ui.title(info, CREDIT);
-    if (r === 'settings') { await new Promise<void>((res) => g.screens.settings(res)); continue; } if (r === 'load' && d) { await g.ui.fade('', () => g.begin(d, false)); return; } if (d && !(await g.ui.confirm('重新来过？', `现有进度（${info}）会在新游戏第一次保存时被覆盖。`, '重新来过', '取消'))) continue; const s = await register(g); if (s) { let p: Promise<void> = Promise.resolve(); await g.ui.fade('南头古城站', async () => { p = g.begin(s, true); await g.ui.wait(200); while (!g.running) await g.ui.wait(50); }, 500); await p; return; }
+    if (r === 'settings') {
+      await new Promise<void>(res => g.screens.settings(res));
+      continue;
+    }
+    if (r === 'load' && d) {
+      await g.ui.fade('回到深圳', () => g.begin(d,false));
+      return;
+    }
+    if (d && !(await g.ui.confirm('重新来过？', `现有进度（${info}）会在新游戏第一次保存时被覆盖。`, '重新来过', '取消'))) continue;
+    const s = await register(g);
+    if (!s) continue;
+    let intro: Promise<void> = Promise.resolve();
+    await g.ui.fade('南头古城站', async () => {
+      intro = g.begin(s,true);
+      // 开场对白需要在黑场结束后操作。加载失败时让错误交给启动页显示。
+      while (!g.running) await Promise.race([intro,g.ui.wait(50)]);
+    }, 500);
+    await intro;
+    return;
   }
 }
 /** 以面板之外的可用区域取景。缩放只影响预览，退出时恢复普通跟随镜头。 */
@@ -99,6 +117,13 @@ function register(g: Game) {
       small: true, footer: foot, onClose: () => { restore(); res(out); },
     });
     const restore = preview(g,b.closest('.veil') as HTMLElement,look);
+    name.setAttribute('aria-label', '名字');
+    name.onkeydown = e => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.repeat) return;
+      e.preventDefault();
+      go.click();
+    };
+    name.focus({ preventScroll: true });
     go.onclick = () => { out = newSave(name.value.trim() || '阿深', look); close(); };
   });
 }

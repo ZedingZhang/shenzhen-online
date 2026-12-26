@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Cells, Surf, WATER_DROP, type City, type CityFiles, type Line } from './city';
 import type { Mesh, TileOut } from './tilegen';
 import type { Req } from './worker';
+import { TileBlocks } from './tileBlocks';
 import { bitsMaterial, env, facadeMaterial, groundMaterial, marksMaterial, railMaterial, toGeometry } from './materials';
 import { staticBounds } from './geometry';
 import { Water, WATER_Y } from './water';
@@ -28,6 +29,7 @@ export class World {
   readonly facade = facadeMaterial(); private ground = groundMaterial(this.props.lamps); private groundDS: THREE.MeshStandardMaterial; private marks = marksMaterial(this.props.lamps); private bits = bitsMaterial(); private rail = railMaterial();
   private detail: Detail[] = [];
   private tiles = new Map<number, Tile>();
+  private blocks: TileBlocks;
   private pending = new Set<number>();
   private workers: Slot[] = [];
   private retry: Job[] = [];
@@ -42,7 +44,7 @@ export class World {
   regionsLeft = 0;
   time = 0;
   near = 700;
-  constructor(readonly city: City, private engine: Engine) { this.sky = new Sky(this.scene, engine.renderer); this.grass = new Grass(city); this.solids = new Solids(city); this.scene.add(this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
+  constructor(readonly city: City, private engine: Engine) { this.blocks = new TileBlocks(city); this.sky = new Sky(this.scene, engine.renderer); this.grass = new Grass(city); this.solids = new Solids(city); this.scene.add(this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
 
   async build(step: (label: string, p: number) => Promise<void>, at: { x: number; z: number }, files: CityFiles, cover: Cover) {
     await step('描出深圳湾的岸线', 0.3);
@@ -67,7 +69,7 @@ export class World {
       };
       w.onerror = err => lost(err.message);
       w.onmessageerror = () => lost('地图数据传输失败');
-      w.postMessage({ k: 'init', files });
+      w.postMessage({ k: 'init', files:[files[0], files[1]] });
       this.workers.push(e);
     }));
     try {
@@ -84,6 +86,8 @@ export class World {
     this.metro();
     for (let i = 0; i < 4; i++) {
       const l = new THREE.PointLight(0xffd2a0, 0, 24, 1.6);
+      // 镜像共用主镜头的灯光配置，避免相同材质按两种灯光数量重复编译。
+      l.layers.enable(1);
       this.lights.push(l);
       this.scene.add(l);
     }
@@ -173,9 +177,20 @@ export class World {
       });
     }
   }
+  private metroX = Infinity;
+  private metroZ = Infinity;
   private updateMetro(focus: THREE.Vector3) {
+    if ((focus.x-this.metroX)**2 + (focus.z-this.metroZ)**2 < 12**2) return;
+    this.metroX = focus.x;
+    this.metroZ = focus.z;
     for (const m of this.metroAt) {
-      const visible = Math.abs(m.x - focus.x) + Math.abs(m.z - focus.z) < 420;
+      const distance = Math.abs(m.x-focus.x) + Math.abs(m.z-focus.z);
+      // 在显示边界之外多保留一段，来回过街时无需反复创建站名贴图。
+      if (m.g && distance > 600) {
+        this.props.entrances.release(m.g);
+        m.g = undefined;
+      }
+      const visible = distance < 420;
       if (visible && !m.g) {
         const g = m.g = this.props.entrances.build(m.name, m.ref, m.lines);
         g.position.set(m.x, m.y, m.z);
@@ -194,19 +209,43 @@ export class World {
   private wanted(x: number, z: number): number[] { const C = this.city, R = this.near, o: number[] = [], i0 = Math.floor((x - R - C.bounds[0]) / C.tile), i1 = Math.floor((x + R - C.bounds[0]) / C.tile), j0 = Math.floor((z - R - C.bounds[1]) / C.tile), j1 = Math.floor((z + R - C.bounds[1]) / C.tile); for (let j = Math.max(0, j0); j <= Math.min(C.nz - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(C.nx - 1, i1); i++) { const t = j * C.nx + i; if (this.dist(t, x, z) < R) o.push(t); } return o.sort((a, b) => this.dist(a, x, z) - this.dist(b, x, z)); }
   /** 某点周围的瓦片是否就绪 */
   ready(x: number, z: number, r = 120) { return this.wanted(x, z).every((t) => this.dist(t, x, z) > r || this.tiles.has(t)); }
+  /** 传送先取到落脚点的地表，再卸载出发地。断网时仍能在原地继续玩。 */
+  prepareArrival(x: number, z: number) {
+    return this.blocks.ensure(this.wanted(x,z).filter(t => this.dist(t,x,z) <= 120));
+  }
+  private retryStreamAt = 0;
   private stream(x: number, z: number) {
     this.sx = x; this.sz = z;
-    const w = this.wanted(x, z); this.queue = w.filter((t) => !this.tiles.has(t) && !this.pending.has(t)); for (const [t] of this.tiles) if (this.dist(t, x, z) > this.near + 260) this.drop(t); this.pump();
+    const w = this.wanted(x, z);
+    this.queue = w.filter(t => !this.tiles.has(t) && !this.pending.has(t));
+    for (const [t] of this.tiles) if (this.dist(t,x,z) > this.near + 260) this.drop(t);
+    if (this.time >= this.retryStreamAt) {
+      this.retryStreamAt = 0;
+      this.blocks.ensure(this.queue)?.then(() => this.pump(), () => {
+        if (!this.retryStreamAt && this.queue.some(t => !this.blocks.get(t))) {
+          this.retryStreamAt = this.time + 10;
+          this.report(new Error('部分街区下载失败，联网后将自动重试'));
+        }
+        this.pump();
+      });
+    }
+    this.pump();
   }
   private next = 0;
   private pump() {
     for (const e of this.workers) while (e.active.length < 2) {
       let job = this.retry.shift();
       if (!job && this.queue.length && (this.next >= this.regions.length || this.pending.size < 4)) {
-        const t = this.queue.shift()!;
-        this.pending.add(t);
-        job = { k: 'tile', t };
-      } else if (!job && this.next < this.regions.length) {
+        const i = this.queue.findIndex(t => this.blocks.get(t));
+        const t = this.queue[i], block = i >= 0 ? this.blocks.get(t) : undefined;
+        if (block) {
+          this.queue.splice(i,1);
+          this.pending.add(t);
+          // 不把 subarray 的整块底层 ArrayBuffer 一起复制给工作线程。
+          job = { k:'tile', t, block:block.slice() };
+        }
+      }
+      if (!job && this.next < this.regions.length) {
         job = { k: 'region', ...this.regions[this.next++] };
       }
       if (!job) break;
@@ -313,7 +352,12 @@ export class World {
   // ---------------------------------------------------------------- 每帧
   private sx = 1e9; private sz = 1e9;
   update(dt: number, hour: number, focus: THREE.Vector3, sheltered = false) {
-    this.time += dt; const cam = this.engine.camera; if (Math.hypot(focus.x - this.sx, focus.z - this.sz) > 40) { this.stream(focus.x, focus.z); } this.flush(1);
+    this.time += dt;
+    const cam = this.engine.camera;
+    if (Math.hypot(focus.x - this.sx, focus.z - this.sz) > 40 || (this.retryStreamAt && this.time >= this.retryStreamAt)) {
+      this.stream(focus.x, focus.z);
+    }
+    this.flush(1);
     this.sky.update(hour, dt, this.time, focus, sheltered);
     const n = this.sky.night;
     // 雾已完全盖住的远景不再传给 GPU，保留主城天际线和山顶远眺。

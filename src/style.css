@@ -112,15 +112,44 @@ table{border-collapse:collapse;width:100%}
 .setrow:has(.seg){flex-wrap:wrap;gap:8px}
 .seg button.on{background:var(--pri);color:#fff}
 /* 大地图 */
-.bigmap{position:absolute;inset:0;pointer-events:auto;background:#e7ebdd;overflow:hidden;cursor:grab}
-.bigmap canvas{position:absolute;inset:0;width:100%;height:100%}
-.bigmap .side{position:absolute;left:24px;top:24px;width:264px;max-height:calc(100% - 48px);display:flex;flex-direction:column;background:var(--paper);border-radius:7px;box-shadow:0 6px 26px rgba(0,0,0,.22);cursor:default}
-.bigmap .side h2{margin:0;padding:15px 18px 5px;font-size:19px}
-.bigmap .side p{margin:0;padding:0 18px 11px;color:var(--sub);font-size:13px}
-.bigmap .side div{overflow:auto;padding:0 8px 10px}
-.bigmap .side button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 10px;border-radius:4px;font-size:14px}
-.bigmap .side button:hover{background:#f3ede1}
-.bigmap .close{position:absolute;right:24px;top:24px}
+.bigmap{position:absolute;inset:0;pointer-events:auto;background:#e7ebdd;overflow:hidden;--edge:clamp(12px,2vw,24px)}
+.bigmap canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none}
+.bigmap .side,.map-tools,.bigmap .close{position:absolute;background:var(--paper);border-radius:9px;box-shadow:0 4px 18px #28362f29,0 1px 4px #28362f12}
+.bigmap .side{left:var(--edge);top:var(--edge);bottom:var(--edge);width:clamp(296px,26vw,334px);display:flex;flex-direction:column;padding:17px 16px 10px;gap:12px}
+.bigmap button{border:0;background:none}
+.bigmap .side header,.bigmap .itinerary{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.bigmap .side h2{margin:0;font-size:20px;letter-spacing:.03em}
+.bigmap .back-quest,.bigmap .clear{padding:6px 4px;color:var(--pri);font-weight:600;font-size:13px;white-space:nowrap}
+.bigmap .clear{color:#a94124}
+.bigmap .back-quest:hover,.bigmap .clear:hover{text-decoration:underline}
+.bigmap .itinerary{padding:10px 8px 10px 12px;border-left:4px solid var(--acc);border-radius:4px;background:#f6e9dc}
+.bigmap .fit{min-width:0;text-align:left;padding:0}
+.bigmap .fit small{display:block;color:#914528;font-size:12px}
+.bigmap .fit b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:2px}
+.bigmap .fit:hover b{color:#943f22}
+.bigmap .side nav{display:flex;justify-content:space-between;gap:4px}
+.bigmap .side nav button{padding:6px 0;flex:1;border-radius:5px;font-size:14px;font-weight:500;background:#f0ece2}
+.bigmap .side nav button:hover{color:var(--pri)}
+.bigmap .side nav [aria-pressed=true],.bigmap .side nav [aria-pressed=true]:hover{color:white;background:var(--pri)}
+.bigmap .result-note{color:var(--sub);font-size:12px}
+.bigmap .results{overflow:auto;overscroll-behavior:contain;margin:-5px -8px 0;padding:0 4px;scrollbar-width:thin;scrollbar-color:#c9c5b7 transparent}
+.bigmap .results p{margin:0;padding:12px 8px;font-size:14px;color:var(--sub)}
+.bigmap .results button{display:flex;align-items:center;text-align:left;width:100%;gap:9px;padding:9px 5px;border-radius:5px;font-size:14px}
+.bigmap .results button:hover,.bigmap input:focus~.results .selected{background:#e8eee6;color:#045c57}
+.bigmap .results button:focus-visible{outline:2px solid var(--pri);outline-offset:-2px}
+.bigmap .results i{flex:none;width:24px;height:24px;border-radius:5px;background:#deede9;color:var(--pri);font-style:normal;font-size:12px;line-height:24px;text-align:center}
+.bigmap .results span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bigmap .results small{margin-left:auto;white-space:nowrap;color:var(--sub);font-size:12px}
+.bigmap .close{right:var(--edge);top:var(--edge);padding:10px 16px}
+.bigmap .map-tools{right:var(--edge);bottom:48px;display:flex;flex-direction:column}
+.bigmap .map-tools button{padding:8px;line-height:28px;width:48px;font-size:22px}
+.bigmap .map-tools .locate{font-size:14px;border-top:1px solid var(--line)}
+.bigmap .map-tools button:hover,.bigmap .close:hover{color:var(--pri)}
+.bigmap .map-hint{position:absolute;top:var(--edge);left:calc(50% + 100px);transform:translateX(-50%);background:#fffdf7ee;box-shadow:0 1px 6px #28362f1f;font-size:13px;padding:8px 14px;border-radius:6px;pointer-events:none;max-width:calc(100% - 505px)}
+.bigmap .credit{pointer-events:none;text-shadow:0 0 4px white,0 0 4px white}
+@media(max-width:850px){.bigmap .side{width:265px;padding:12px 12px 8px;gap:8px}.bigmap .map-hint{left:287px;transform:none;max-width:calc(100% - 425px)}}
+@media(max-width:660px){.bigmap .map-hint{display:none}.bigmap .credit{max-width:calc(100vw - min(248px,60vw) - 32px);text-align:right;line-height:1.3}.bigmap .side{width:min(248px,60vw)}}
+@media(max-height:560px){.bigmap .side{padding-top:10px;gap:7px}.bigmap .itinerary{padding:6px}.bigmap .side h2{font-size:17px}}
 .credit{position:absolute;right:10px;bottom:6px;font-size:11px;color:#6b6b62}
 /* 标题 */
 .title{position:absolute;inset:0;pointer-events:auto;color:#fff;background:linear-gradient(90deg,rgba(12,14,18,.72),rgba(12,14,18,.28) 46%,rgba(12,14,18,0) 70%)}
@@ -144,12 +173,22 @@ table{border-collapse:collapse;width:100%}
 .sw{display:flex;gap:8px;flex-wrap:wrap}
 .sw button{width:30px;height:30px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px var(--line);padding:0}
 .sw button.on{box-shadow:0 0 0 2px var(--pri)}
-.load{position:absolute;inset:0;background:#14171c;color:#f3ede1;display:grid;place-items:center;transition:opacity .6s;pointer-events:auto}
-.load.gone{opacity:0;pointer-events:none}
-.load h1{margin:0 0 26px;font:700 58px/1 "STKaiti","KaiTi",serif;letter-spacing:10px;text-align:center}
-.load .bar{width:320px;height:4px;margin:0 auto 14px}
-.load .bar i{background:var(--pri2)}
-.load p{text-align:center;margin:0;font-size:14px;opacity:.8}
+.load{position:absolute;inset:0;z-index:10;background:radial-gradient(ellipse 80% 70% at 50% 65%,#163c41,#101c25 74%,#101820);color:#f8f1db;display:grid;place-items:center;transition:opacity .5s,visibility .5s;pointer-events:auto}
+.load.gone{opacity:0;visibility:hidden;pointer-events:none}
+.arrival{width:min(460px,80vw);text-align:center}
+.load h1{margin:0 0 12px 10px;font:700 clamp(38px,9vh,66px)/1.1 "STKaiti","KaiTi",serif;letter-spacing:10px}
+.district{color:#acccca;font-size:14px;letter-spacing:4px}
+.load svg{display:block;width:100%;margin:clamp(6px,4vh,40px) 0 24px}
+.load .bar{height:4px;background:#ffffff24;margin-bottom:14px}
+.load .bar i{width:1%;background:#66d3c0;position:relative}
+.load .bar i:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,#e9ffebbb,transparent);animation:arriving 1.8s linear infinite}
+.load.gone .bar i:after{animation:none}
+@keyframes arriving{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@media(prefers-reduced-motion:reduce){.load .bar i:after{animation:none}}
+.load-status{display:flex;justify-content:space-between;color:#d8e5e0;font-size:14px}
+.load-status p{margin:0;text-align:left;overflow-wrap:anywhere}
+.load-status span{color:#a8d8cd;font-variant-numeric:tabular-nums}
+.load button{margin-top:24px}
 .fade{position:absolute;inset:0;background:#0b0c0e;opacity:0;transition:opacity .35s;display:grid;place-items:center;color:#f3ede1;font-size:19px;letter-spacing:2px;text-align:center;white-space:pre-line}
 .fade.on{opacity:1}
 /* 小游戏 */
@@ -203,10 +242,7 @@ table{border-collapse:collapse;width:100%}
 .msgs{display:flex;flex-direction:column;gap:9px}
 .msgs p{width:fit-content;max-width:80%;margin:0;padding:8px 13px;background:#fff;border:1px solid var(--line);border-radius:7px}
 .msgs small{color:var(--sub);font-size:12px}
-.bigmap .side input{margin:0 18px 10px;padding:8px 11px;border:1px solid var(--line);border-radius:5px;background:#fff}
-.bigmap .side button i{display:inline-block;width:22px;height:22px;margin-right:9px;border-radius:4px;background:#e2efec;color:var(--pri);font-style:normal;font-size:12px;line-height:22px;text-align:center}
-.bigmap .side button small{float:right;color:var(--sub);font-size:12px;line-height:22px}
-.bigmap .side div p{padding:8px 10px}
+
 .speed{position:absolute;right:28px;bottom:58px;color:#fff;text-align:right;text-shadow:0 1px 4px rgba(0,0,0,.6);font-size:14px;opacity:0;transition:opacity .25s}
 .speed.on{opacity:1}
 .speed b{font-size:52px;line-height:1;font-weight:600;font-variant-numeric:tabular-nums;margin-right:6px}
@@ -221,8 +257,14 @@ table{border-collapse:collapse;width:100%}
 .steps li.ok{color:var(--sub)}.steps li.ok::before{background:var(--gold)}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:0 0 18px}.kv dt{color:var(--sub)}.kv dd{margin:0}
 .code{margin:0 0 4px;padding:13px 16px;background:#20262b;color:#dce6e4;border-radius:5px;font:14px/1.6 Consolas,"Cascadia Mono",monospace;white-space:pre-wrap;user-select:none}
-.metro{display:grid;gap:6px}
-.metro button{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;text-align:left;padding:9px 13px;border:1px solid var(--line);background:#fff;border-radius:5px}
-.metro button:hover{border-color:var(--pri);background:#f1faf8}
-.metro i{display:inline-block;min-width:44px;padding:0 6px;border-radius:3px;color:#fff;font-style:normal;font-size:12px;text-align:center}
+.win .metro-panel{display:flex;flex-direction:column;gap:12px;overflow:hidden;padding:16px 20px 20px}
+.metro-panel input,.bigmap input{border:1px solid var(--line);border-radius:5px;padding:10px 12px;background:#fff;width:100%;color:var(--ink)}
+.metro-panel input:focus,.bigmap input:focus{outline:2px solid var(--pri);outline-offset:-1px}
+.metro{display:grid;gap:8px;overflow:auto;overscroll-behavior:contain}
+.metro button{display:grid;grid-template-columns:auto 1fr;gap:5px 10px;align-items:center;text-align:left;padding:11px 14px;border:1px solid var(--line);background:#fff;border-radius:6px}
+.metro button:hover,.metro button:focus-visible,.metro-panel input:focus + .metro .selected{border-color:var(--pri);background:#f1faf8}
+.metro .transfer-tip{grid-column:1/-1;color:var(--pri);font-size:13px;border-bottom:1px solid var(--line);padding-bottom:6px;margin-bottom:3px}
+.metro .trip-price,.metro small{text-align:right}
+.metro .line-tags{display:flex;flex-wrap:wrap;gap:4px;max-width:clamp(82px,34vw,230px)}
+.metro i{min-width:42px;padding:1px 6px;border-radius:3px;color:white;font:600 12px/1.6 sans-serif;text-align:center}
 .metro small{color:var(--sub)}

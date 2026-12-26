@@ -9,10 +9,9 @@ import { env } from './materials';
 import { ContactShadows } from './contact';
 import { GlassView, GLASS as GLASS_GLSL } from './glass';
 
-export type CarType = 'sedan' | 'suv' | 'taxi' | 'bus' | 'van' | 'scooter';
+import { CAR_SIZE, parkedType, type CarType } from './vehicleSize';
+export { CAR_SIZE, type CarType } from './vehicleSize';
 export const CAR_TYPES: CarType[] = ['sedan', 'suv', 'taxi', 'bus', 'van', 'scooter'];
-/** 半长、半宽、高 */
-export const CAR_SIZE: Record<CarType, [number, number, number]> = { sedan: [2.38, 0.93, 1.48], suv: [2.4, 0.97, 1.7], taxi: [2.32, 0.92, 1.66], bus: [5.3, 1.26, 3.15], van: [2.7, 0.98, 2.1], scooter: [0.9, 0.32, 1.2] };
 
 const wheels = (r: number, w: number, x: number, zs: number[]): G[] => zs.flatMap((z) => [-1, 1].flatMap((s) => [tag(new THREE.CylinderGeometry(r, r, w, 18).rotateZ(Math.PI / 2).translate(x * s, r, z), 0x17181a), tag(new THREE.CylinderGeometry(r * 0.62, r * 0.62, w + 0.02, 10).rotateZ(Math.PI / 2).translate(x * s, r, z), 0xa8adb2), tag(new THREE.CylinderGeometry(r * 0.2, r * 0.2, w + 0.04, 8).rotateZ(Math.PI / 2).translate(x * s, r, z), 0x44484c)]));
 const lamps = (w: number, y: number, zf: number, zb: number, h = 0.12): G[] => [-1, 1].flatMap((s) => [tag(boxG(0.34, h, 0.1, s * (w - 0.22), y, zf), 0xf4f6f8, 1), tag(boxG(0.36, h, 0.08, s * (w - 0.2), y + 0.14, zb), 0xa01418, 2)]);
@@ -314,7 +313,7 @@ export class ParkedCars {
         const x = data[i] + ox, z = data[i + 2] + oz;
         if ((x - cam.x) ** 2 + (z - cam.z) ** 2 > 350 ** 2) continue;
         const k = data[i + 4];
-        const type = k < 560 ? 'sedan' : k < 920 ? 'suv' : 'van';
+        const type = parkedType(k);
         const [hl, hw] = CAR_SIZE[type];
         this.contacts.add(x, data[i + 1], z, data[i + 3], 0, 0, hw + .47, hl + .41);
         this.pool.add(type, x, data[i + 1], z, data[i + 3], 0, PAINTS[Math.floor(k * 7.3) % PAINTS.length], false);

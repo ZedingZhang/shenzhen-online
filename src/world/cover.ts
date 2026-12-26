@@ -41,10 +41,8 @@ export function bakeCover(surface: Uint8Array, width: number, height: number): C
   return { width,height,surface,terrain,shore };
 }
 
-export async function readCover(url: string): Promise<Cover> {
-  const response = await fetch(url);
-  if (!response.ok) throw Error(`地表图读取失败（${response.status}）`);
-  const bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion:'none' });
+export async function readCover(source: Blob): Promise<Cover> {
+  const bitmap = await createImageBitmap(source, { colorSpaceConversion:'none' });
   const { width,height } = bitmap;
   const surface = new Uint8Array(width*height);
   // 一次只展开 256 行 RGBA。避免同时保留整幅原图、临时画布和两份 ImageData。

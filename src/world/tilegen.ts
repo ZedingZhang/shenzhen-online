@@ -1,4 +1,5 @@
 // 瓦片几何生成：在工作线程里把矢量地图变成顶点数组。坐标都相对瓦片（或区块）左上角。
+import { CAR_SIZE, parkedType } from './vehicleSize';
 import { ShapeUtils, Vector2 } from 'three';
 import { BRES, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Road } from './city';
 import { clamp, hash2, makeRng } from '../util/math';
@@ -232,10 +233,10 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
 function pillar(quad: (p: number[][], n: [number, number, number], uv: number[], s: number) => void, x: number, z: number, y0: number, y1: number, a: number, b: number, rot: number) { const c = Math.cos(rot), s = Math.sin(rot), N = 8; for (let i = 0; i < N; i++) { const q0 = (i / N) * Math.PI * 2, q1 = ((i + 1) / N) * Math.PI * 2, P = (q: number): [number, number] => { const u = (Math.cos(q) * b) / 1.6, v = (Math.sin(q) * a) / 1.6; return [x + u * c + v * s, z - u * s + v * c]; }, A = P(q0), B = P(q1), m = (q0 + q1) / 2, nx = Math.cos(m) * c + Math.sin(m) * s, nz = -Math.cos(m) * s + Math.sin(m) * c; quad([[A[0], y0, A[1]], [A[0], y1, A[1]], [B[0], y1, B[1]], [B[0], y0, B[1]]], [nx, 0, nz], [i * 0.5, y0, i * 0.5, y1, i * 0.5 + 0.5, y1, i * 0.5 + 0.5, y0], WALL.deck); } }
 
 // ================================================================ 瓦片
-export function buildTile(city: City, t: number): TileOut {
-  const T = city.tile, ti = t % city.nx, tj = Math.floor(t / city.nx), ox = city.bounds[0] + ti * T, oz = city.bounds[1] + tj * T, d = city.tiles, rnd = makeRng(t * 31 + 7);
+export function buildTile(city: City, t: number, d = city.tiles.subarray(city.tileIdx[t],city.tileIdx[t+1])): TileOut {
+  const T = city.tile, ti = t % city.nx, tj = Math.floor(t / city.nx), ox = city.bounds[0] + ti * T, oz = city.bounds[1] + tj * T, rnd = makeRng(t * 31 + 7);
   const n0 = (tj * T) / city.cell, m0 = (ti * T) / city.cell, cn = T / city.cell; let flat = true; const h00 = city.terrain[n0 * city.gw + m0]; for (let j = 0; j <= cn && flat; j++) for (let i = 0; i <= cn; i++) if (Math.abs(city.terrain[(n0 + j) * city.gw + m0 + i] - h00) > 1) { flat = false; break; }
-  const raster = new Uint8Array(BRES * BRES).fill(Surf.Base), g = new Out(['uv'], ['surf']), w = new Out([]), under = new Out(['uv'], ['surf']); let o = city.tileIdx[t]; const polyN = d[o], hl = d[o + 1]; let p = o + 2, q = p + hl; const nrm: [number, number, number] = [0, 1, 0];
+  const raster = new Uint8Array(BRES * BRES).fill(Surf.Base), g = new Out(['uv'], ['surf']), w = new Out([]), under = new Out(['uv'], ['surf']); const polyN = d[0], hl = d[1]; let p = 2, q = p + hl; const nrm: [number, number, number] = [0, 1, 0];
   const wall = (ax: number, az: number, bx: number, bz: number, lo: number, hi: number, surf: number, sea: boolean) => { // 从水面或路面一侧看过去的立面，沿地形网格加密
     const L = Math.hypot(bx - ax, bz - az); if (L < 0.02) return; const n = flat ? 1 : Math.max(1, Math.ceil(L / 6)), nx = -(bz - az) / L, nz = (bx - ax) / L; for (let i = 0; i < n; i++) { const t0 = i / n, t1 = (i + 1) / n, x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0, x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1, y0 = city.ground(x0 + ox, z0 + oz), y1 = city.ground(x1 + ox, z1 + oz), k = g.count; g.v(x0, sea ? -1.5 : y0 + lo, z0, nx, 0, nz); g.v(x1, sea ? -1.5 : y1 + lo, z1, nx, 0, nz); g.v(x1, y1 + hi, z1, nx, 0, nz); g.v(x0, y0 + hi, z0, nx, 0, nz); const a = (surf === WALL.bank ? L * t0 : L * t0), b = L * t1; g.ex.uv.push(a, sea ? -1.5 : y0 + lo, b, sea ? -1.5 : y1 + lo, b, y1 + hi, a, y0 + hi); g.ex.surf.push(surf, surf, surf, surf); g.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); }
   };
@@ -253,6 +254,15 @@ export function buildTile(city: City, t: number): TileOut {
   const m = new Marks(city, ox, oz, flat), x1 = ox + T, z1 = oz + T, S = (x: number, z: number): Surf => { const i = Math.floor(x - ox), j = Math.floor(z - oz); return i < 0 || j < 0 || i >= BRES || j >= BRES ? Surf.Base : raster[j * BRES + i]; }, roads = [...city.roadsIn(ox, oz, x1, z1)].map((i) => city.roads[i]), In = (x: number, z: number) => x >= ox && z >= oz && x < x1 && z < z1;
   const trees: number[] = [], P: Record<PropKind, number[]> = { lamp: [], bench: [], bin: [], parked: [], bikes: [], light: [], ac: [], planter: [], stop: [] };
   const free = (x: number, z: number, r = 1) => !city.insideBuilding(x, z, r), y = (x: number, z: number) => city.ground(x, z) + CURB, tree = (x: number, z: number, s: number, k: number) => trees.push(x - ox, y(x, z), z - oz, s, rnd() * 6.28, k);
+  // 路面栅格有时与楼角相交。检测车头和车尾，车身放不下的车位不生成模型和碰撞盒。
+  const park = (x:number,z:number,height:number,yaw:number,type:number) => {
+    const [hl,hw,tall] = CAR_SIZE[parkedType(type)], ux = Math.sin(yaw), uz = Math.cos(yaw);
+    for (let i = -1; i <= 1; i++) {
+      const q = {x:x+ux*i*(hl-hw), z:z+uz*i*(hl-hw)};
+      if (city.resolve(q,height,hw+.08,tall)) return;
+    }
+    P.parked.push(x-ox,height,z-oz,yaw,type);
+  };
   for (const r of roads) {
     if (r.crossing) { let s = 0; for (let i = 2; i < r.p.length; i += 2) { const ax = r.p[i - 2], az = r.p[i - 1], dx = r.p[i] - ax, dz = r.p[i + 1] - az, L = Math.hypot(dx, dz); for (let a = Math.ceil(s / 0.95) * 0.95 - s; a < L; a += 0.95) { const x = ax + (dx * a) / L, z = az + (dz * a) / L; if (In(x, z) && S(x, z) === Surf.Road) m.bar(x, z, dx / L, dz / L, 0.48, 3.8, WHT); } s += L; } continue; }
     if (r.kind >= CAR_KINDS) { // 步道边的长椅与庭院灯
@@ -267,7 +277,7 @@ export function buildTile(city: City, t: number): TileOut {
       const kind = [1, 0, 2, 3, 1, 0][Math.floor(hash2(r.name ? r.name.length * 7 + r.name.charCodeAt(0) : r.id, 5) * 6)], gap = kind === 2 ? 8 : 9.5;
       walk(r, gap, 4, (x, z, ux, uz, i, at) => { for (const s of [-1, 1]) { const e = side + 1.35 + (r.kind > 4 ? -0.2 : 0), px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 3) || !(q === Surf.Walk || q === Surf.Median) || !free(px, pz, 1.6)) continue; if (hash2(r.id, i * 2 + s) < 0.12) continue; tree(px, pz, (big ? 0.95 : 0.74) + rnd() * 0.25, q === Surf.Median ? (kind === 1 ? 0 : kind) : kind); } });
       walk(r, big ? 34 : 28, 13, (x, z, ux, uz, i, at) => { for (const s of r.oneway || !big ? [i % 2 && !r.oneway ? -1 : 1] : [-1, 1]) { const e = side + 0.6, px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 1) || q === Surf.Road || q === Surf.Sea || q === Surf.Water || !free(px, pz, 0.4)) continue; P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); if (i % 3 === 1) P.bin.push(px + ux * 1.4 - ox, y(px, pz), pz + uz * 1.4 - oz, Math.atan2(uz * s, -ux * s), 0); } });
-      if (r.kind >= 5) walk(r, 6.4, 5, (x, z, ux, uz, i, at) => { if (r.w < 6 || lone(at, 6) || hash2(r.id, i + 900) > 0.33 || r.raised) return; const s = hash2(r.id, i + 77) < 0.5 || r.oneway ? 1 : -1, e = side - 1.05, px = x - uz * s * e, pz = z + ux * s * e; if (In(px, pz) && S(px, pz) === Surf.Road) P.parked.push(px - ox, city.ground(px, pz), pz - oz, Math.atan2(ux * s, uz * s), Math.floor(hash2(i, r.id) * 1000)); });
+      if (r.kind >= 5) walk(r, 6.4, 5, (x, z, ux, uz, i, at) => { if (r.w < 6 || lone(at, 6) || hash2(r.id, i + 900) > 0.33 || r.raised) return; const s = hash2(r.id, i + 77) < 0.5 || r.oneway ? 1 : -1, e = side - 1.05, px = x - uz * s * e, pz = z + ux * s * e; if (In(px, pz) && S(px, pz) === Surf.Road) park(px,pz,city.ground(px,pz),Math.atan2(ux*s,uz*s),Math.floor(hash2(i,r.id)*1000)); });
       if (r.kind >= 2 && r.kind <= 4 && r.len > 160) { const at = r.len * 0.5; let s = 0; for (let i = 2; i < r.p.length; i += 2) { const dx = r.p[i] - r.p[i - 2], dz = r.p[i + 1] - r.p[i - 1], L = Math.hypot(dx, dz); if (at < s + L) { const t = (at - s) / L, ux = dx / L, uz = dz / L, e = side + 2.1, px = r.p[i - 2] + dx * t - uz * e, pz = r.p[i - 1] + dz * t + ux * e; if (In(px, pz) && S(px, pz) === Surf.Walk && free(px, pz, 2.5) && !r.raised) P.stop.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); break; } s += L; } }
       if (r.kind <= 4) lights();
     }
@@ -282,7 +292,7 @@ export function buildTile(city: City, t: number): TileOut {
   // 隔离带与草地边的簕杜鹃花丛
   for (let k = 0; k < 420; k++) { const x = ox + rnd() * T, z = oz + rnd() * T, s = S(x, z); if (s === Surf.Median ? rnd() < 0.95 : s === Surf.Grass && rnd() < 0.22) if (S(x + 0.9, z) !== Surf.Road && S(x - 0.9, z) !== Surf.Road && S(x, z + 0.9) !== Surf.Road && S(x, z - 0.9) !== Surf.Road && free(x, z, 1)) tree(x, z, 0.75 + rnd() * 0.5, rnd() < 0.6 ? 4 : 5); }
   // 停车场与地铁口的单车
-  for (let j = 4; j < BRES - 4; j += 3) for (let i = 4; i < BRES - 4; i += 6) if (raster[j * BRES + i] === Surf.Parking && raster[(j + 2) * BRES + i] === Surf.Parking && raster[j * BRES + i + 3] === Surf.Parking && raster[j * BRES + i - 3] === Surf.Parking && hash2(i + t, j) < 0.42 && j % 9 !== 1) { const x = ox + i, z = oz + j; if (free(x, z, 1.4)) P.parked.push(i, y(x, z), j, Math.PI / 2, Math.floor(hash2(j, i + t) * 1000)); }
+  for (let j = 4; j < BRES - 4; j += 3) for (let i = 4; i < BRES - 4; i += 6) if (raster[j * BRES + i] === Surf.Parking && raster[(j + 2) * BRES + i] === Surf.Parking && raster[j * BRES + i + 3] === Surf.Parking && raster[j * BRES + i - 3] === Surf.Parking && hash2(i + t, j) < 0.42 && j % 9 !== 1) { const x = ox + i, z = oz + j; park(x,z,y(x,z),Math.PI/2,Math.floor(hash2(j,i+t)*1000)); }
   for (const s of city.stations) for (const [ex, ez] of s.ent) { if (!In(ex, ez)) continue; for (let k = 0; k < 14; k++) { const a = (k / 14) * 6.28, x = ex + Math.cos(a) * 8, z = ez + Math.sin(a) * 8; if (S(x, z) !== Surf.Road && !city.wet(x, z) && free(x, z, 1) && rnd() < 0.6) P.bikes.push(x - ox, y(x, z), z - oz, a + 1.57, Math.floor(rnd() * 3)); } }
 
   // 先决定所有随机落点再清理，移走候车区的灯杆或垃圾桶不会改变后续街景的随机序列。
@@ -309,7 +319,7 @@ export function buildTile(city: City, t: number): TileOut {
   }
 
   const relief = facadeOut(), bits = new Out([], ['col']), signs: number[] = [], list = city.buildingsIn(ox, oz, x1 - 0.01, z1 - 0.01).filter((b) => In(b.cx, b.cz)); dressBuildings(city, list, ox, oz, raster, relief, bits, signs, P.ac);
-  o = 0; const F = (a: number[]) => Float32Array.from(a); return { t, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };
+  const F = (a: number[]) => Float32Array.from(a); return { t, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };
 }
 /** 沿路每隔 step 米回调一次 */
 function walk(r: Road, step: number, from: number, f: (x: number, z: number, ux: number, uz: number, i: number, at: number) => void) { let s = 0, i = 0, at = from; for (let k = 2; k < r.p.length; k += 2) { const ax = r.p[k - 2], az = r.p[k - 1], dx = r.p[k] - ax, dz = r.p[k + 1] - az, L = Math.hypot(dx, dz); while (at < s + L && at < r.len - from * 0.5) { const t = (at - s) / L; f(ax + dx * t, az + dz * t, dx / L, dz / L, i++, at); at += step; } s += L; } }

@@ -1,4 +1,5 @@
 // 路边障碍物与镜头避障。局部 +Z 为长轴，+X 为横轴，坐标单位是米。
+import { CAR_SIZE, parkedType } from './vehicleSize';
 import { Cells, type City } from './city';
 import type { TileOut } from './tilegen';
 import { clamp } from '../util/math';
@@ -36,6 +37,8 @@ export class Solids {
   private hits = new Set<Solid>();
   private parked = new Set<Solid>();
   private entrances = new Map<number, Entrance[]>();
+  private shops: (Entrance & { halfWidth:number; halfDepth:number })[] = [];
+  addShop(shop: Entrance & { halfWidth:number; halfDepth:number }) { this.shops.push(shop); }
   private supports: (Point & { y: number })[] = [];
   constructor(private city: City) {}
   addSupports(points: (Point & { y: number })[]) { this.supports.push(...points); }
@@ -62,6 +65,11 @@ export class Solids {
         put(p.x,p.y,p.z,3.6,2.5);
       }
     }
+    for (const s of this.shops) if (this.city.tileOf(s.x,s.z) === o.t) {
+      put(s.x,s.y,s.z,3.5,s.halfWidth,s.halfDepth,s.yaw);
+      // 低檐只挡镜头，柜台前保留通行空间。
+      put(s.x + 1.73*Math.sin(s.yaw),s.y+2.39,s.z + 1.73*Math.cos(s.yaw),.38,s.halfWidth,.58,s.yaw);
+    }
     // 和地铁入口共用位置与朝向，中央通道保持开放，扶手不挡住越过它的镜头。
     for (const { x,y,z,yaw } of this.entrances.get(o.t) ?? []) {
       const ux = Math.sin(yaw), uz = Math.cos(yaw);
@@ -85,8 +93,8 @@ export class Solids {
       for (let i = 0; i < a.length; i += 5) {
         const x = a[i] + ox, y = a[i + 1], z = a[i + 2] + oz, yaw = a[i + 3], type = a[i + 4];
         if (k === 'parked') {
-          const van = type >= 920, suv = type >= 560;
-          put(x, y, z, van ? 2.1 : suv ? 1.7 : 1.48, suv ? .95 : .91, van ? 2.64 : 2.33, yaw);
+          const [hl,hw,height] = CAR_SIZE[parkedType(type)];
+          put(x,y,z,height,hw,hl,yaw);
         } else if (k === 'bench' || k === 'bin') {
           put(x, y, z, .96, k === 'bench' ? .85 : .46, .23, yaw);
         } else if (k === 'stop') {

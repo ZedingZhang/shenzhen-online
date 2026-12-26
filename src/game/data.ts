@@ -24,7 +24,13 @@ export const SIGHTS: Sight[] = [
 ];
 export interface Dish { name: string; note: string; price: number; sat: number; mood: number; energy?: number }
 const D = (name: string, note: string, price: number, sat: number, mood: number, energy = 0): Dish => ({ name, note, price, sat, mood, energy });
+export const ROLLS = '榕记肠粉';
 export const MENUS: Record<string, { title: string; dishes: Dish[]; min: number }> = {
+  rolls: { title: '现磨米浆 · 即点即蒸', min: 12, dishes: [
+    D('鸡蛋肠粉', '一勺豉油，撒把葱花', 8, 24, 3),
+    D('鲜虾肠粉', '米皮薄透，虾仁弹牙', 14, 32, 5),
+    D('双拼肠粉配豆浆', '瘦肉加蛋，再来杯热豆浆', 18, 46, 5, 4),
+  ] },
   rice: { title: '今天吃点啥', min: 20, dishes: [D('隆江猪脚饭', '卤到脱骨，配酸菜，骑手们的硬通货', 22, 52, 5), D('烧鸭叉烧双拼饭', '淋一勺烧腊汁', 28, 55, 6), D('鲜虾肠粉', '现拉现蒸，酱油是灵魂', 14, 28, 5), D('原味汤粉王', '猪骨汤，加一勺蒜酥', 18, 36, 4), D('湘味小炒肉盖饭', '有点辣，米饭可以续', 26, 56, 5)] },
   coco: { title: '坐下来吃顿好的', min: 60, dishes: [D('椰子鸡火锅', '先喝汤，再涮鸡，蘸沙姜小青柠', 98, 70, 16), D('潮汕牛肉火锅', '吊龙、匙柄、牛筋丸，八秒就好', 118, 76, 16), D('蒜蓉烤生蚝一打', '沙井来的蚝，配冰啤酒', 68, 40, 13), D('清蒸海鲈配青菜', '蛇口码头当天的鱼', 88, 58, 12)] },
   fast: { title: '快餐', min: 15, dishes: [D('汉堡套餐', '薯条要趁热', 36, 48, 4), D('炸鸡桶', '一个人也能吃完', 58, 62, 8), D('蔬菜三明治', '边走边吃', 24, 30, 2)] },
@@ -60,8 +66,8 @@ export const CHAT = ['“师傅，去公司。别问，周六也去。”', '“
 export interface Quest { ch: string; title: string; step: string; tip: string }
 export const QUESTS: Quest[] = [
   { ch: '第一章 落脚', title: '先找个住处', step: '到南头古城的青旅找陈姨', tip: '箱子还在手上，先把它放下。' },
-  { ch: '第一章 落脚', title: '填饱肚子', step: '找一家店吃顿饭', tip: '地图上搜“饭”“粉”都行，走到店门口按 E。' },
-  { ch: '第一章 落脚', title: '第一晚', step: '回青旅睡一觉', tip: '晚上八点以后，回到住处门口按 E。' },
+  { ch: '第一章 落脚', title: '填饱肚子', step: '找一家店吃顿饭', tip: '楼下有肠粉店。按 M 选“吃饭”，到店门口按 E。' },
+  { ch: '第一章 落脚', title: '第一晚', step: '回青旅，晚上八点后睡觉', tip: '在住处门口按 E，可以先休息到晚上。' },
   { ch: '第二章 找活', title: '跑两单试试', step: '找骑手阿强，再送完两单外卖', tip: '阿强在南头古城南门外等单。' },
   { ch: '第二章 找活', title: '投出去的简历有回音了', step: '工作日白天到鹏汐科技面试', tip: '公司在科技园南区，工作日 9:00 到 18:00 面试。' },
   { ch: '第二章 找活', title: '第一天上班', step: '工作日 11:00 前到公司打卡，上满一天', tip: '在公司门口按 E 打卡。' },

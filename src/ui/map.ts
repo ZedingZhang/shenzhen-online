@@ -23,3 +23,5 @@ export class CityMap {
   local(x: number, z: number): { c: HTMLCanvasElement; x: number; z: number; s: number } { const S = 1024, s = 1.1; if (!this.tile) { this.tile = document.createElement('canvas'); this.tile.width = this.tile.height = S; } if (Math.hypot(x - this.tx, z - this.tz) > 170) { this.tx = Math.round(x); this.tz = Math.round(z); this.draw(this.tile.getContext('2d')!, this.tx, this.tz, s, S, S); } return { c: this.tile, x: this.tx, z: this.tz, s }; }
 }
 export { BG, K };
+
+export function drawArrow(g: CanvasRenderingContext2D, x: number, y: number, a: number, k: number) { g.save(); g.translate(x, y); g.rotate(a); g.scale(k, k); g.fillStyle = '#00756f'; g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.moveTo(0, -13); g.lineTo(9, 10); g.lineTo(0, 5); g.lineTo(-9, 10); g.closePath(); g.stroke(); g.fill(); g.restore(); }

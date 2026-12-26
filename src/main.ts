@@ -15,7 +15,10 @@ import { DEFAULT_LOOK, title } from './game/start';
 
 /** 与城市数据解码和贴图生成并行。部分浏览器不支持离屏画布时复用主线程解码路径。 */
 async function backgroundCover() {
-  const url = new URL('map/cover.png', document.baseURI).href;
+  // 只在页面里 fetch 一次，复用 HTML 预加载，Worker 和兼容路径共用同一份 Blob。
+  const response = await fetch('map/cover.png');
+  if (!response.ok) throw Error(`地表图读取失败（${response.status}）`);
+  const source = await response.blob();
   if (typeof OffscreenCanvas !== 'undefined') {
     let job: Worker | undefined;
     try {
@@ -27,7 +30,7 @@ async function backgroundCover() {
         worker.onmessage = e => done(e.data);
         worker.onerror = e => { e.preventDefault(); done(null); };
         worker.onmessageerror = () => done(null);
-        worker.postMessage(url);
+        worker.postMessage(source);
       });
       if (data) return data;
     } catch {
@@ -36,34 +39,48 @@ async function backgroundCover() {
       job?.terminate();
     }
   }
-  return readCover(url);
+  return readCover(source);
 }
 
 async function boot() {
-  const canvas = document.getElementById('gl') as HTMLCanvasElement, input = new Input(canvas), audio = new Audio(), ui = new UI(input, audio), step = async (label: string, p: number) => { ui.loading(label, p); await ui.wait(0); };
+  const canvas = document.getElementById('gl') as HTMLCanvasElement;
+  const input = new Input(canvas), audio = new Audio(), ui = new UI(input, audio);
+  const step = async (label: string, p: number) => { ui.loading(label, p); await ui.wait(0); };
   try {
+    await step('准备画面', .03);
     const pf = Screens.prefs(), engine = new Engine(canvas,pf.q);
     if (pf.v !== undefined) audio.setVolume(pf.v,pf.m ?? .5);
     if (pf.s) input.sensitivity = pf.s;
     await step('翻开南山区的地图',.05);
-    const [{ world, files, sites }, cover] = await Promise.all([
-      City.read('map/', p => ui.loading('翻开南山区的地图',.05+p*.22)).then(files => {
-        const city = City.from(...files), world = new World(city,engine);
-        return { world, files, sites:pickSites(city) };
+    // 店门查询、城市索引和人物建模可与地表解码同时进行。
+    const [data,cover,people] = await Promise.all([
+      City.read('map/', p => ui.loading('翻开南山区的地图',.05+p*.2)).then(async files => {
+        await step('找出街巷和店门',.26);
+        const city = City.from(...files), sites = pickSites(city);
+        await step('铺开远处的天际线',.28);
+        const world = new World(city,engine);
+        engine.onResize = (w,h) => world.water?.setSize(w,h);
+        return { files,city,world,sites };
       }),
       backgroundCover(),
+      preparePeople(),
     ]);
-    engine.onResize = (w,h) => world.water?.setSize(w,h);
+    const { files,city,world,sites } = data;
+    const stall = sites.rolls;
+    world.clearings.push({ x:stall.x, z:stall.z, r:2.9 });
+    world.solids.addShop({ ...stall, y:city.ground(stall.x,stall.z) });
     world.reserve = [
+      stall.counter,
       ...sites.signs.map(q => ({ x:q.d.x, z:q.d.z })),
       ...world.city.pois.filter(p => p.name).map(p => ({ x:p.dx, z:p.dz })),
     ];
-    const [,people] = await Promise.all([
-      world.build(step, { x:900, z:1500 }, files, cover),
-      preparePeople(),
-    ]);
+    await world.build(step, { x:900, z:1500 }, files, cover);
     world.onStreamError = err => ui.toast(err.message);
     await step('路上开始有车，街上开始有人', 0.9); const g = new Game(engine, world, input, audio, ui, DEFAULT_LOOK, sites, people, pf.q === undefined);
+    await step('准备城市光影', .93);
+    await g.prepareTitle();
+    await step('点亮深圳湾', .98);
+    g.frame(.001);
     await step('天亮了', 1);
     let last = performance.now(), manual = false, lost = false;
     const reset = () => { last = performance.now(); input.reset(); };
@@ -89,17 +106,26 @@ async function boot() {
       if (g.running && !g.busy && !g.shotMode && !ui.busy) g.screens.pause();
     });
     const loop = (t: number) => {
+      if (ui.failed) return;
       requestAnimationFrame(loop);
       if (manual || lost || document.hidden) return;
+      // 地图全屏不透明且自行按需绘制。其他菜单仍能看到街景，降低刷新率即可。
+      if (ui.mapOpen) { last = t; return; }
+      if (g.running && ui.busy && !g.busy && t - last < 1000 / 24) return;
       const interval = (t - last) / 1000;
       last = t;
       g.watchFps(interval);
       g.frame(Math.min(.05, Math.max(.001, interval)));
       input.endFrame();
     };
-    g.titleCam = { hour: 18.55, a: 1.1 };
     requestAnimationFrame(loop);
-    if (import.meta.env.DEV) { const { installDebug } = await import('./debug'); installDebug(world, g, input, (v) => { manual = v; last = performance.now(); }); } ui.loaded(); addEventListener('beforeunload', () => { if (g.running && !g.jobs.active) g.save(); }); await title(g);
+    if (import.meta.env.DEV) {
+      const { installDebug } = await import('./debug');
+      installDebug(world,g,input,v => { manual = v; last = performance.now(); });
+    }
+    ui.loaded();
+    addEventListener('beforeunload', () => { if (g.running && !g.busy) g.save(); });
+    await title(g);
   } catch (e) { console.error(e); ui.fail(`没能打开：${e instanceof Error ? e.message : String(e)}`); }
 }
 void boot();

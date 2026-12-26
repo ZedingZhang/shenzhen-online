@@ -711,3 +711,480 @@ test('带退化内环的道路按真实轮廓三角化，投影面积与原始�
   assert.ok(expected > 0);
   near(area, expected, .02);
 });
+
+test('差分地形逐格还原，包括负高度、溢出和边界', async () => {
+  const { encodeHeights, decodeHeights } = await load('world/mapPacking');
+  const [j, heights] = mapFiles(), city = JSON.parse(new TextDecoder().decode(j));
+  const width = (city.bounds[2] - city.bounds[0])/city.cell + 1;
+  const verify = (data, w) => {
+    const result = decodeHeights(encodeHeights(data,w).buffer);
+    assert.ok(Buffer.from(result).equals(Buffer.from(data.buffer)));
+  };
+  verify(new Int16Array(heights), width);
+  verify(Int16Array.of(-32768,32767,-1,1,0,-8200), 2);
+  assert.throws(() => decodeHeights(new ArrayBuffer(12)),/尺寸/);
+});
+
+test('首屏和后续分区无损覆盖南山所有瓦片，跨区并发请求只下载一次', async t => {
+  const { splitTiles } = await load('world/mapPacking');
+  const { TileBlocks } = await load('world/tileBlocks');
+  const [j, h, tiles] = mapFiles(), full = City.from(j,h,tiles,false);
+  const packs = splitTiles(full,tiles,[[900,1500],[980,1560],[-1750,-1485]],980);
+  const start = City.from(j,h,packs.get('start').buffer,false);
+  const blocks = new TileBlocks(start,'/map/','areas/');
+  assert.ok(packs.get('start').length < tiles.byteLength/5);
+  const ids = Array.from({length:full.nx*full.nz},(_,i) => i);
+  const calls = [];
+  t.mock.method(globalThis,'fetch',async url => {
+    calls.push(url);
+    const data = packs.get(url.split('/').at(-1).replace('.bin',''));
+    return data ? new Response(data) : new Response('',{status:404});
+  });
+  for (const [x,z] of [[980,1560],[-1749,-1485]]) {
+    const initial = ids.filter(t => {
+      const u = (t%full.nx)*full.tile+full.bounds[0], v = Math.floor(t/full.nx)*full.tile+full.bounds[1];
+      return Math.hypot(Math.max(u-x,0,x-u-full.tile),Math.max(v-z,0,z-v-full.tile)) < 900;
+    });
+    assert.equal(blocks.ensure(initial),undefined);
+  }
+  assert.equal(calls.length,0);
+  await Promise.all([blocks.ensure(ids), blocks.ensure(ids)]);
+  assert.equal(calls.length,packs.size-1);
+  assert.equal(new Set(calls).size,calls.length);
+  for (const id of ids) {
+    const expected = full.tiles.subarray(full.tileIdx[id],full.tileIdx[id+1]);
+    assert.deepEqual(blocks.get(id),expected,'瓦片 ' + id);
+  }
+  const worker = City.from(j,h,undefined,false), tile = full.tileOf(-2452,4430);
+  assert.deepEqual(buildTile(worker,tile,blocks.get(tile).slice()).raster,buildTile(full,tile).raster);
+});
+
+test('地铁导航量到最近的可进站口，支持完整站名和换乘提示', async () => {
+  const { metroTrips, metroOpen, nearestExit, stationQuery } = await load('game/metro');
+  const city = City.from(...mapFiles(),false);
+  const exit = nearestExit(city.station('南头古城'),{x:-1748.99,z:-1485.27});
+  assert.equal(exit.ref,'C');
+  assert.ok(exit.distance > 8 && exit.distance < 10);
+  assert.equal(stationQuery(' 地铁 海上世界 站 ').name,'海上世界');
+  assert.equal(stationQuery('海上世界地铁站').name,'海上世界');
+  assert.deepEqual(stationQuery('海上世界站Ａ１口'),{name:'海上世界',ref:'A1'});
+  assert.equal(metroOpen(6+29/60),false);
+  assert.equal(metroOpen(6.5),true);
+  assert.equal(metroOpen(23),true);
+  assert.equal(metroOpen(23.02),false);
+  const trips = metroTrips(city,'南头古城',{x:-2374,z:4836});
+  const sea = trips.find(t => t.station.name === '海上世界');
+  assert.deepEqual([sea.exit.ref,sea.fare,sea.stops,sea.min,sea.via],['A1',3,6,18,[]]);
+  assert.deepEqual(trips.find(t => t.station.name === '大新').via,['桃园']);
+  for (const origin of city.stations) {
+    const results = metroTrips(city,origin.name,null);
+    assert.equal(results.length,city.stations.length-1);
+    assert.equal(new Set(results.map(t => t.station.name)).size, results.length);
+    for (const {via,lines,station,min,stops} of results) {
+      const ends = [origin.name,...via,station.name];
+      let n = 0;
+      assert.equal(lines.length,via.length+1);
+      lines.forEach((line,i) => {
+        const {stops} = city.lines[line], a = stops.indexOf(ends[i]), b = stops.indexOf(ends[i+1]);
+        assert.ok(a >= 0 && b >= 0);
+        n += Math.abs(a-b);
+      });
+      assert.equal(stops,n);
+      assert.equal(min,Math.round(4+(23*n+45*via.length)/10));
+    }
+  }
+});
+
+test('输入完整地铁出口时按编号导航，未收录的出口不误选默认站口', async () => {
+  const { placeIndex } = await load('game/places');
+  const { findExit, stationQuery } = await load('game/metro');
+  const station = {name:'南头古城', ent:[[9,0,'C'],[300,400,'E2']]};
+  const origin = {x:0,z:0};
+  const search = placeIndex([{station, name:'南头古城站',tag:'站',detail:'C 口',x:9,z:0}],origin);
+  assert.equal(search('地铁南头古城站')[0].distance,9);
+  for (const text of ['南头古城站 E2 口','南头古城地铁站ｅ２口','南头古城e2口']) {
+    const {name,ref} = stationQuery(text);
+    assert.equal(name,station.name);
+    const exit = findExit(station,origin,ref);
+    assert.deepEqual(exit,{ x:300,z:400,ref:'E2',distance:500 });
+    const [{place,distance}] = search(text);
+    assert.deepEqual([place.x,place.z,place.detail,distance],[300,400,'E2 口',500]);
+  }
+  assert.equal(search('南头古城站Z口').length,0);
+  assert.equal(search('南头古城站')[0].place.detail,'C 口');
+  assert.deepEqual(search('constructor'),[]);
+});
+
+test('地图搜索支持类别、距离、大小写、空白和完全匹配，单段路线有里程', async () => {
+  const { placeIndex, routeLength, distanceText } = await load('game/places');
+  const here = {x:0,z:0}, dest = {x:3,z:4,name:'自选目的地'};
+  const search = placeIndex([
+    {x:2,z:0,tag:'饭',name:'食堂'}, {x:1,z:0,tag:'饭',name:'Lotus'},
+    {x:5,z:0,tag:'站',name:'海上世界站'}, {x:3,z:0,tag:'景',name:'海上世界 明华轮'},
+    {x:1,z:2,tag:'站',name:'南山书城站'}, {x:10,z:0,tag:'站',name:'南山站'},
+  ],here);
+  assert.deepEqual(search('附近吃饭').map(r=>r.place.name),['Lotus','食堂']);
+  assert.equal(search('lotUS')[0].place.name,'Lotus');
+  assert.equal(search('海 上 世界明 华 轮')[0].place.tag,'景');
+  assert.equal(search('海上世界地铁站')[0].place.tag,'站');
+  assert.equal(search('', '地铁').length,3);
+  assert.equal(search('南山站')[0].place.name,'南山站');
+  assert.equal(distanceText(9.1),'9 米');
+  assert.equal(routeLength(here,dest,[[3,4]]),5);
+  assert.equal(routeLength(here,dest,[[3,0],[3,4]]),7);
+});
+
+test('老存档打开后继续主线，新存档能恢复订单和导航，损坏的订单单独忽略', async () => {
+  const { load:read, store, newSave } = await load('game/state');
+  const { Jobs, orderTarget } = await load('game/jobs');
+  const saved = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  let value = null;
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:() => value, setItem:(_,v) => { value = v; },
+  }});
+  const o = {from:'餐厅',to:'小区',ax:1,az:2,bx:3,bz:4,fee:13.5,km:2,limit:500};
+  try {
+    const old = newSave('小南',{});
+    assert.ok(store(old));
+    assert.deepEqual(read(),old);
+    const a = {kind:'food',o,stage:1,left:311.5,total:500,bumps:0,chatT:14};
+    let dest;
+    const jobs = new Jobs({setDest:d=>{dest=d;}});
+    jobs.restore(a);
+    assert.deepEqual(dest,{x:3,z:4,name:'小区'});
+    const state = jobs.snapshot();
+    assert.ok(!('rider' in state));
+    assert.deepEqual(state,a);
+    assert.ok(store({...old,order:state,riding:'scooter'}));
+    assert.deepEqual(read().order,a);
+    assert.equal(read().riding,'scooter');
+    assert.deepEqual(orderTarget({...a,stage:0}),{x:1,z:2,name:'餐厅'});
+    assert.ok(store({...old,order:{...a,o:null},destination:'bad'}));
+    assert.deepEqual(read(),old);
+    for (const destination of [null,dest]) {
+      assert.ok(store({...old,destination}));
+      assert.deepEqual(read().destination,destination);
+    }
+  } finally {
+    if (saved) Object.defineProperty(globalThis,'localStorage',saved);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('工业二路树和灯杆之间的短拐点不能在下一帧被导航裁掉', async () => {
+  const { Game } = await load('game/game');
+  const C = City.from(...mapFiles(),false), solids = new Solids(C);
+  const x = -2396.3921, z = 5035.6411, y = C.ground(x,z);
+  const ids = new Set();
+  for (const dx of [-35,35]) for (const dz of [-35,35]) ids.add(C.tileOf(x+dx,z+dz));
+  for (const t of ids) {
+    const tile = buildTile(C,t);
+    C.raster.set(t,tile.raster);
+    solids.add(tile,C.bounds[0]+(t%C.nx)*C.tile,C.bounds[1]+Math.floor(t/C.nx)*C.tile);
+  }
+  const goal = [-2407.2,5028.8], finish = [-2862.05,4678.3];
+  for (const mode of ['foot','bike']) {
+    const footPath = new FootPath(C,solids);
+    const g = {
+      mode: () => mode, routeMode: mode, nav:{clear:()=>true}, routeX:Infinity,
+      route:[goal,finish], footPath, lastPoint:[x,z], guide:{update(){}},
+      routeT:0, repairT:0, lost:0, dest:{x:finish[0],z:finish[1]}, player:{pos:{x,y,z},speed:0},
+    };
+    Game.prototype.navigate.call(g,1/60,true);
+    const [step,next] = g.route;
+    assert.ok(Math.hypot(step[0]-x,step[1]-z) < 1.22);
+    assert.equal(footPath.clear(x,z,step,.30),true);
+    assert.equal(footPath.clear(x,z,next,.30),false);
+    for (let frame = 0; frame < 60; frame++) Game.prototype.navigate.call(g,1/60,true);
+    assert.deepEqual(g.route[0],step);
+    assert.deepEqual(g.route.at(-1),finish);
+    g.player.pos = {x:step[0],y,z:step[1]};
+    Game.prototype.navigate.call(g,1/60,true);
+    assert.deepEqual(g.route[0],next);
+  }
+});
+
+test('长直线遇到停在路口的车辆可绕行，行驶中的车和桥上车辆不改地面路线', () => {
+  const C = {...flatCity(),wet:()=>false};
+  const car = {type:'sedan',x:4,z:0,y:0,yaw:0,on:true,v:0};
+  const fp = new FootPath(C,new Solids(C),[car]), dest = [55,0];
+  for (const [speed,y,detour] of [[0,0,true],[8,0,false],[0,7,false]]) {
+    car.v = speed; car.y = y;
+    const route = [dest];
+    fp.repair(0,0,0,route,false);
+    assert.deepEqual(route.at(-1),dest);
+    assert.equal(route.length > 1,detour);
+    let p = [0,0];
+    for (const q of route) {
+      assert.equal(fp.clear(...p,q,.3),true);
+      p = q;
+    }
+  }
+});
+
+test('青旅楼下能从门口走到肠粉柜台，不能穿过摊位，柜台前不碰低檐', async () => {
+  const {pickSites} = await load('game/sites');
+  const C = City.from(...mapFiles()), solids = new Solids(C), {homes,rolls} = pickSites(C);
+  const home = homes.get('hostel'), dest = rolls.counter;
+  assert.ok(Math.hypot(home.x-dest.x,home.z-dest.z) < 9);
+  const t = C.tileOf(rolls.x,rolls.z), y = C.ground(rolls.x,rolls.z), tile = buildTile(C,t);
+  C.raster.set(t,tile.raster);
+  solids.addShop({...rolls,y});
+  solids.add(tile,C.bounds[0]+(t%C.nx)*C.tile,C.bounds[1]+Math.floor(t/C.nx)*C.tile);
+  assert.equal(solids.push({...rolls},y,.3),true);
+  assert.equal(solids.push({...dest},y,.3),false);
+  const fp = new FootPath(C,solids);
+  assert.equal(fp.clear(home.x,home.z,[dest.x,dest.z],.3),true);
+  const {Nav} = await load('world/nav');
+  const route = new Nav(C).route(home.x,home.z,dest.x,dest.z,'foot').pts.slice(1);
+  fp.repair(home.x,C.ground(home.x,home.z),home.z,route,false);
+  assert.deepEqual(route,[[dest.x,dest.z]]);
+});
+
+test('街区索引损坏时不留半份缓存，分区并发失败时只读一次备用地图，断网后仍可重试', async t => {
+  const {TileBlocks} = await load('world/tileBlocks');
+  const grid = {nx:8,nz:1,tileIdx:new Uint32Array(9),tiles:new Int16Array()};
+  const blocks = new TileBlocks(grid,'map/','areas/');
+  const pack = (index,values) => {
+    const b = new ArrayBuffer(index.length*4+values.length*2);
+    new Uint32Array(b,0,index.length).set(index);
+    new Int16Array(b,index.length*4).set(values);
+    return new Response(b);
+  };
+  let online = false;
+  const calls = [];
+  t.mock.method(globalThis,'fetch',async url => {
+    calls.push(url);
+    if (url.endsWith('tiles.bin')) {
+      if (!online) return new Response('',{status:503});
+      return pack([0,1,2,3,4,5,6,7,8],[71,72,73,74,75,76,77,78]);
+    }
+    return pack([0,1,1,1,2,1,1,1,1],[42]);
+  });
+  await assert.rejects(blocks.ensure([0,1,7]));
+  assert.equal(blocks.get(0),undefined);
+  assert.equal(blocks.get(7),undefined);
+  assert.equal(calls.filter(url => url.endsWith('tiles.bin')).length,1);
+  online = true;
+  await blocks.ensure([1,7]);
+  assert.equal(blocks.get(0)[0],71);
+  assert.equal(blocks.get(7)[0],78);
+  assert.equal(blocks.ensure([0,1,7]),undefined);
+  assert.equal(calls.filter(url => url.endsWith('tiles.bin')).length,2);
+});
+
+test('导航到自己停在路边的车，只需走到车旁，不必绕到车道另一侧', () => {
+  const C = {...flatCity(),wet:()=>false}, solids = new Solids(C);
+  solids.park({x:0,y:0,z:8},Math.PI/2,2.38,.93,1.48);
+  const fp = new FootPath(C,solids), car = [0,8], route = [[6,4],[6,11],car];
+  assert.equal(fp.clear(0,0,car,.3),false);
+  fp.repair(0,0,0,route,false,2.95);
+  assert.deepEqual(route,[car]);
+});
+
+test('地铁在目的地就绪后才扣费，未能到达时不改时间、次数或存档', async () => {
+  const {Screens} = await load('game/screens');
+  const to = {station:{name:'终点'},fare:3,min:18,exit:{x:1,z:2,ref:'C'}};
+  let ready = false, msg = '', saved = 0;
+  const g = {
+    s:{money:8,metro:0,hour:9}, busy:false,
+    ui:{fade:(_,mid)=>mid(),banner(){},toast:t=>{msg=t;}},
+    world:{metroAt:[{x:1,z:2,yaw:0,name:'终点'}]},
+    pay:fee=>{g.s.money-=fee;return true;},pass:min=>{g.s.hour+=min/60;},
+    audio:{metro(){}},save(){saved++;},check(){},
+    async goTo(x,z) {
+      assert.deepEqual([x,z],[1,7]);
+      assert.equal(g.busy,true);
+      assert.equal(g.s.money,8);
+      return ready;
+    },
+  };
+  const ui = new Screens(g);
+  await ui.travel('起点',to);
+  assert.match(msg,/未扣费/);
+  assert.deepEqual(g.s,{money:8,metro:0,hour:9});
+  assert.equal(g.busy,false);
+  assert.equal(saved,0);
+  ready = true;
+  await ui.travel('起点',to);
+  assert.deepEqual(g.s,{money:5,metro:1,hour:9.3});
+  assert.equal(g.busy,false);
+  assert.equal(saved,1);
+});
+
+test('地铁站离开可见范围后保留一段，跨区释放独立站名，回来仍可重建', async () => {
+  const {World} = await load('world/world');
+  const station = {x:0,y:0,z:0,yaw:0,name:'南头古城',ref:'C',lines:[]};
+  let built = 0, released = 0;
+  const group = new Group();
+  const world = {metroX:Infinity,metroZ:Infinity,scene:group,metroAt:[station],props:{entrances:{
+    build(){built++;return new Group();},release(g){released++;g.removeFromParent();},
+  }}};
+  const at = x => World.prototype.updateMetro.call(world,new Vector3(x,0,0));
+  at(10);
+  assert.equal(station.g.visible,true);
+  at(465);
+  assert.equal(station.g.visible,false);
+  at(330);
+  assert.equal(built,1);
+  at(912);
+  assert.equal(released,1);
+  assert.equal(station.g,undefined);
+  assert.equal(group.children.length,0);
+  at(0);
+  assert.equal(built,2);
+  assert.equal(group.children.length,1);
+});
+
+test('任务提示和结算共享进度，见阿强之前的单不计入新手两单', async () => {
+  const {currentQuest,completed} = await load('game/progress');
+  const {newSave} = await load('game/state');
+  const s = newSave('小南',{});
+  s.quest = 3;
+  s.rider.n = 3;
+  assert.match(currentQuest(s).step,/阿强/);
+  assert.equal(completed(s),false);
+  s.flags.aqiang = 2;
+  s.flags.aqiangN = s.rider.n;
+  for (let n = 0; n <= 2; n++) {
+    s.rider.n = n+3;
+    assert.match(currentQuest(s).step,new RegExp(n+' / 2'));
+    assert.doesNotMatch(currentQuest(s).tip,/找.*阿强/);
+    assert.equal(completed(s),n === 2);
+  }
+  s.quest = 8;
+  s.sights.spring = {day:2,hour:9,img:''};
+  assert.match(currentQuest(s).step,/1 \/ 5/);
+  s.quest = 10;
+  s.money = 9400.6;
+  assert.match(currentQuest(s).step,/599\.4/);
+  s.quest = 14;
+  assert.equal(currentQuest(s),undefined);
+  assert.equal(completed(s),false);
+});
+
+test('阿强附近能接到青旅肠粉单，按取餐或接乘客路程排序，跨区后不复用旧单', async t => {
+  const {Nav} = await load('world/nav'), {pickSites} = await load('game/sites');
+  const {Jobs} = await load('game/jobs'), {ROLLS} = await load('game/data');
+  const city = City.from(...mapFiles()), {rolls} = pickSites(city);
+  t.mock.method(Math,'random',makeRng(124));
+  const pos = {x:-2149,z:-1623};
+  const j = new Jobs({world:{city},nav:new Nav(city),player:{pos},s:{day:2,hour:9},rolls});
+  const nearby = j.list('food');
+  assert.equal(nearby.length,3);
+  assert.equal(nearby[0].from,ROLLS);
+  near(nearby[0].ax,rolls.counter.x,.01);
+  near(nearby[0].az,rolls.counter.z,.01);
+  assert.equal(j.list('food'),nearby);
+  pos.x = -2467; pos.z = 4844;
+  const south = j.list('food');
+  assert.notEqual(south,nearby);
+  assert.ok(!south.some(o => o.from === ROLLS));
+  for (const offers of [nearby,south,j.list('ride')]) {
+    assert.equal(offers.length,3);
+    assert.ok(offers.every((o,i) => o.pickup > 0 && (!i || o.pickup >= offers[i-1].pickup)));
+  }
+});
+
+test('南头文化街取餐后能贴着连续停车位驶出，绕行后仍导航至一甲村', async () => {
+  const C = City.from(...mapFiles(),false), solids = new Solids(C);
+  const x = -2190.223, z = -1721.4529, end = [-2249.85,-1353.09];
+  const ids = new Set();
+  for (const dx of [-35,35]) for (const dz of [-35,35]) ids.add(C.tileOf(x+dx,z+dz));
+  for (const t of ids) {
+    const tile = buildTile(C,t);
+    C.raster.set(t,tile.raster);
+    solids.add(tile,C.bounds[0]+t%C.nx*C.tile,C.bounds[1]+Math.floor(t/C.nx)*C.tile);
+  }
+  const {Nav} = await load('world/nav');
+  const route = new Nav(C).route(-2184.5,-1723.4,...end,'bike').pts.slice(1);
+  const fp = new FootPath(C,solids);
+  assert.equal(fp.clear(x,z,route[0],.42),false);
+  fp.repair(x,C.ground(x,z),z,route,true);
+  let u = x, v = z;
+  for (const point of route) {
+    assert.equal(fp.clear(u,v,point,.42),true);
+    [u,v] = point;
+    if (v-z > 13) break;
+  }
+  assert.ok(v-z > 13);
+  assert.deepEqual(route.at(-1),end);
+});
+
+test('电动车贴障碍时能撑地调头，单按后退仍能倒车，松开方向不原地旋转', () => {
+  function scooter() {
+    const p = actor(false);
+    p.mount(new Ride('scooter','scooter',0xffbb30));
+    return p;
+  }
+  const p = scooter(), yaw = p.yaw;
+  p.w.solids.park({x:0,y:0,z:1.38},Math.PI/2,2.38,.93,1.48);
+  for (let i=0; i<60; i++) p.update(1/60,controls(1,0),0);
+  assert.ok(p.yaw < yaw-1.1);
+  assert.ok(p.pos.x < -.65);
+  const q = scooter();
+  for (let i=0; i<90; i++) q.update(1/60,controls(0,-1),0);
+  assert.ok(q.pos.z < -.7 && q.speed < 0);
+  for (let i=0; i<60; i++) q.update(1/60,controls(0,0,'Space'),0);
+  near(q.yaw,0,1e-6);
+  near(q.speed,0,1e-6);
+});
+
+test('短拐点有近身箭头，坡道箭头朝上，拍照时全部隐藏', async () => {
+  const {Guide} = await load('game/guide');
+  const guide = new Guide({...flatCity(),heightAt:(_,z)=>z*.22,ground:(_,z)=>z*.22});
+  const route = [[0,1],[16,1]];
+  guide.update(.1,{x:16,z:1},route,new Vector3(),false);
+  assert.ok(guide.arrows.count >= 3);
+  const m = new Matrix4();
+  guide.arrows.getMatrixAt(0,m);
+  const pos = new Vector3().setFromMatrixPosition(m), direction = new Vector3(0,0,1).transformDirection(m);
+  assert.ok(pos.z > .6 && pos.z < 1);
+  near(direction.y/direction.z,.22,1e-5);
+  guide.update(.2,null,route,new Vector3(),false);
+  assert.equal(guide.arrows.count,0);
+  assert.equal(guide.ring.visible,false);
+});
+
+test('南头文化街临停车辆与建筑留有间距，路过车流绕开车列和楼角', async t => {
+  const {PerspectiveCamera} = await import('three');
+  const {Traffic} = await load('world/traffic'), {Nav} = await load('world/nav');
+  const {CAR_SIZE,parkedType} = await load('world/vehicleSize');
+  const city = City.from(...mapFiles(),false), solids = new Solids(city);
+  const x = -2190, z = -1691, y = city.ground(x,z), camera = new PerspectiveCamera(60,16/9,.1,3000);
+  camera.position.set(x,y+2,z+7);
+  camera.updateMatrixWorld();
+  const ids = new Set();
+  for (const dx of [-146,0,146]) for (const dz of [-146,0,146]) ids.add(city.tileOf(x+dx,z+dz));
+  for (const id of ids) {
+    const tile = buildTile(city,id);
+    const ox = city.bounds[0]+(id%city.nx)*city.tile, oz = city.bounds[1]+Math.floor(id/city.nx)*city.tile;
+    const cars = tile.props.parked;
+    city.raster.set(id,tile.raster);
+    solids.add(tile,ox,oz);
+    for (let i = 0; i < cars.length; i += 5) {
+      const [u,h,v,yaw,code] = cars.subarray(i,i+5);
+      const [hl,hw,height] = CAR_SIZE[parkedType(code)];
+      for (const k of [-1,0,1]) {
+        const q = {x:ox+u+Math.sin(yaw)*(hl-hw)*k,z:oz+v+Math.cos(yaw)*(hl-hw)*k};
+        assert.equal(city.resolve(q,h,hw,height),false);
+      }
+    }
+  }
+  t.mock.method(Math,'random',makeRng(230));
+  const traffic = new Traffic(city,new Nav(city),80,solids);
+  traffic.setMax(80);
+  let seen = 0, shifting = 0;
+  for (let i=0; i<1440; i++) {
+    traffic.update(1/30,i/30,x,z,camera,[]);
+    if (i%15) continue;
+    for (const c of traffic.cars) if (c.on && Math.hypot(c.x-x,c.z-z) < 85) {
+      seen++;
+      if (Math.abs(c.shift) > .5) shifting++;
+      const q = {x:c.x,z:c.z}, r = c.type === 'scooter' ? .27 : .88;
+      assert.equal(city.resolve(q,c.y,r),false);
+      assert.equal(solids.push(q,c.y,r),false);
+    }
+  }
+  assert.ok(seen > 60 && shifting > 0,JSON.stringify({seen,shifting}));
+});

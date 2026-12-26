@@ -4,12 +4,56 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>来深 · 南山区第三人称模拟</title>
+<script>
+  // 页面已打开但入口脚本没下载成功时，游戏自己的重试按钮还没有机会创建。
+  addEventListener('error', function (event) {
+    if (!(event.target instanceof HTMLScriptElement) || event.target.type !== 'module') return;
+    const retry = () => {
+      const panel = document.querySelector('#boot .arrival');
+      if (!panel || panel.querySelector('button')) return;
+      panel.querySelector('p').textContent = '游戏文件加载失败，请联网后重试';
+      const button = document.createElement('button');
+      button.className = 'btn p';
+      button.textContent = '重新加载';
+      button.onclick = () => location.reload();
+      panel.append(button);
+    };
+    if (document.readyState === 'loading') addEventListener('DOMContentLoaded',retry,{ once:true });
+    else retry();
+  },true);
+</script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M16 1C22 9 23 18 22 31H10C9 18 10 9 16 1z' fill='%2300a29a'/></svg>">
 <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
 <canvas id="gl"></canvas>
-<div id="ui"></div>
+<div id="ui">
+  <div id="boot" class="load">
+    <div class="arrival">
+      <h1>来深</h1>
+      <div class="district">深圳 · 南山区</div>
+      <svg viewBox="0 0 460 145" aria-hidden="true" fill="none">
+        <defs>
+          <linearGradient id="dusk" x2="0%" y2="100%">
+            <stop stop-color="#ffdf94"/><stop offset="1" stop-color="#ed8154"/>
+          </linearGradient>
+        </defs>
+        <circle fill="url(#dusk)" cx="234" cy="80" r="38"/>
+        <path fill="#285257" d="M0 97L25 90 41 91 66 77 95 84 112 79 123 82 155 70 175 73 201 87 235 96 256 88 268 91 310 79 352 82 389 67 426 84 460 91V115H0Z"/>
+        <path fill="#102e35" d="M0 104H30V92H45V98H62V84H70V100H98V90H111V61H119V57H126V89H132V46L143 40V94H156L161 72H171L175 99H193V92H207V104H256V87H266V92H274V58H286V100H298Q297 45 315 5Q330 43 330 100H340V72H345V64H352V93H362V47L373 53V97H382V83H390V76H398V90H408V68H418V98H433V90H445V104H460V116H0Z"/>
+        <g stroke="#72b2ae" stroke-width="1.3">
+          <path d="M0 116H460M24 122H121M111 128H163M282 124H373M354 130H418M146 121H165M305 107Q306 44 315 8M323 107Q324 41 315 8M12 110H448"/>
+          <circle cx="69" cy="78" r="28"/><circle cx="69" cy="78" r="24" stroke-dasharray="2 5"/>
+          <path d="M59 110L69 78 79 110M69 50V78M42 78H96M49 58L88 97M49 97L88 58"/>
+        </g>
+        <path stroke="#ffc676" stroke-width="2" d="M184 121H269M210 127H250M199 132H234M227 139H246M120 79V66M138 58V48M367 85V70"/>
+      </svg>
+      <div class="bar"><i></i></div>
+      <div class="load-status"><p role="status">正在前往南山</p><span></span></div>
+      <noscript>请开启 JavaScript 后重新加载。</noscript>
+    </div>
+  </div>
+</div>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

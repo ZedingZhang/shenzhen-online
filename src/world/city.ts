@@ -1,5 +1,7 @@
 // 城市数据：加载编译好的地图，提供高度、碰撞、道路、地点查询。主线程和瓦片线程共用。
 import { clamp } from '../util/math';
+import { readMapFile } from './tileBlocks';
+import { decodeHeights } from './mapPacking';
 
 /** 地表类别，与 tools/build-map.mjs 的 C 一致 */
 export const enum Surf { Base, Road, Walk, Path, Median, Water, Pitch, Court, Track, Plaza, Parking, Sand, Pool, Grass, Wood, Dirt, Industrial, Residential, Wetland, Farm, Sea }
@@ -64,10 +66,20 @@ export class City {
     if (withPois) j.pois.forEach(([kind, n, x, z]) => { const q = this.doorOf(x, z); if (q || kind === 'sight' || kind === 'museum') this.pois.push({ id: this.pois.length, kind, name: S(n), x, z, ...(q ?? { dx: x, dz: z, nx: 0, nz: 1, b: -1 }) }); });
   }
   static async read(base: string, onProgress: (p: number) => void = () => {}): Promise<CityFiles> {
-    let done = 0; const get = async (f: string) => { const r = await fetch(base + f); if (!r.ok) throw new Error(`地图文件 ${f} 读取失败（${r.status}）`); const b = await r.arrayBuffer(); onProgress(++done / 3); return b; };
-    return Promise.all([get('city.json'), get('terrain.bin'), get('tiles.bin')]);
+    let done = 0;
+    const folder: string | undefined = import.meta.env.MAP_FOLDER;
+    const report = (b: ArrayBuffer) => { onProgress(++done / 3); return b; };
+    const get = (file: string) => readMapFile(base + file);
+    const terrain = folder ? get(folder + 'height.bin').then(decodeHeights).catch(() => get('terrain.bin')) : get('terrain.bin');
+    const blocks = folder ? get(folder + 'start.bin').catch(() => get('tiles.bin')) : get('tiles.bin');
+    return Promise.all([get('city.json').then(report), terrain.then(report), blocks.then(report)]);
   }
-  static from(j: ArrayBuffer, t: ArrayBuffer, g: ArrayBuffer, withPois = true) { const json = JSON.parse(new TextDecoder().decode(j)) as Json, n = json.nx * json.nz + 1; return new City(json, new Int16Array(t), new Int16Array(g, n * 4), new Uint32Array(g, 0, n), withPois); }
+  static from(j: ArrayBuffer, t: ArrayBuffer, g?: ArrayBuffer, withPois = true) {
+    const json = JSON.parse(new TextDecoder().decode(j)) as Json, n = json.nx * json.nz + 1;
+    const tiles = g ? new Int16Array(g,n*4) : new Int16Array();
+    const index = g ? new Uint32Array(g,0,n) : new Uint32Array();
+    return new City(json,new Int16Array(t),tiles,index,withPois);
+  }
 
   // ---------------------------------------------------------------- 高度
   /** 地形高度（不含路缘），按运行时网格的对角线三角化插值 */
@@ -95,6 +107,10 @@ export class City {
   private onDeck(d: DeckSeg, x: number, z: number): number | null { const ux = (d.bx - d.ax) / d.L, uz = (d.bz - d.az) / d.L, px = x - d.ax, pz = z - d.az, t = px * ux + pz * uz, s = px * uz - pz * ux; if (t < -d.hw * 0.5 || t > d.L + d.hw * 0.5 || Math.abs(s) > d.hw) return null; return d.ay + (d.by - d.ay) * clamp(t / d.L) + 0.02; }
   /** 头顶最低的桥底 */
   ceilingAt(x: number, z: number, y: number): number { let c = Infinity; for (const d of this.dGrid.at(x, z)) { const q = this.onDeck(d, x, z); if (q !== null && q > y + 1.6) c = Math.min(c, q - 0.9); } return c; }
+  hasDeck(x: number, z: number) {
+    for (const deck of this.dGrid.at(x,z)) if (this.onDeck(deck,x,z) !== null) return true;
+    return false;
+  }
   deckAt(x: number, z: number, y: number): DeckSeg | null { let best: DeckSeg | null = null, bd = 1.2; for (const d of this.dGrid.at(x, z)) { const q = this.onDeck(d, x, z); if (q !== null && Math.abs(q - y) < bd) { bd = Math.abs(q - y); best = d; } } return best; }
   /** 高度 y 处的这一点是不是落在另一条车行道上（桥面或地面） */
   merges(x: number, z: number, y: number, own: number): boolean { for (const d of this.dGrid.at(x, z)) { if (d.road === own || this.roads[d.road].kind >= 15) continue; const q = this.onDeck(d, x, z); if (q !== null && Math.abs(q - y) < 1.3) return true; } if (y - this.ground(x, z) > 1.3) return false; const n = this.nearestRoad(x, z, 14, (r) => r.id !== own && !r.raised && r.kind < 15); return !!n && n.d < n.r.w / 2 + 0.3; }
