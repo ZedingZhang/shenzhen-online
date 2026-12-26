@@ -48,6 +48,24 @@ export class Solids {
   constructor(private city: City, readonly parking = new StreetParking()) {}
   addSupports(points: (Point & { y: number })[]) { this.supports.push(...points); }
 
+  // 高架模型按区域常驻，墙体也只建立一次。拆短长墙，限制索引范围和坡道上的高度误差。
+  private barriers = new Cells<Solid>(12);
+  addBarriers(lines: Float32Array) {
+    for (let i=0; i<lines.length; i+=8) {
+      const ax=lines[i], ay=lines[i+1], az=lines[i+2];
+      const dx=lines[i+3]-ax, dy=lines[i+4]-ay, dz=lines[i+5]-az;
+      const hw=lines[i+6], height=lines[i+7], length=Math.hypot(dx,dz);
+      if (length<.01) continue;
+      const n=Math.ceil(Math.max(length/24,Math.abs(dy)/.4));
+      const ux=dx/length, uz=dz/length, hl=length/(2*n);
+      const rx=Math.abs(ux)*hl+Math.abs(uz)*hw, rz=Math.abs(uz)*hl+Math.abs(ux)*hw;
+      for (let j=0;j<n;j++) {
+        const t=(j+.5)/n, x=ax+dx*t, y=ay+dy*t, z=az+dz*t;
+        this.barriers.add([x-rx,z-rz,x+rx,z+rz],{x,y,z,height,hw,hl,ux,uz});
+      }
+    }
+  }
+
   addEntrance(m: Entrance) {
     const t = this.city.tileOf(m.x,m.z);
     if (t < 0) return;
@@ -140,6 +158,7 @@ export class Solids {
     const i0 = Math.max(0, Math.floor((x0 - 5 - ox) / tile)), j0 = Math.max(0, Math.floor((z0 - 5 - oz) / tile));
     const i1 = Math.min(c.nx - 1, Math.floor((x1 + 5 - ox) / tile)), j1 = Math.min(c.nz - 1, Math.floor((z1 + 5 - oz) / tile));
     this.hits.clear();
+    this.barriers.near(x0,z0,x1,z1,this.hits);
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.m.get(j * c.nx + i)?.near(x0, z0, x1, z1, this.hits);
     // 只在车位变化时重建挪过的车位，车流与路人每帧仍只查询相邻网格。
     if (this.parking.changed) {

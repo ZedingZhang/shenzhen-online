@@ -177,6 +177,73 @@ test('高速过草地保留惯性，高速掠过窄障碍和行人时不漏检',
   }
 });
 
+test('兴海大道高架两侧护栏挡住高速车辆，匝道、桥下和行车道保持通畅', async () => {
+  const { Nav } = await load('world/nav');
+  const { deckMesh } = await load('world/tilegen');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), solids = new Solids(city);
+  const r = city.roads[1546], at = (s,offset=0) => nav.pose(r,s,1,offset,{});
+  const ids = city.decks.flatMap((d,i)=>d.road===r.id ? [i] : []);
+  const { barriers } = deckMesh(city,ids,-6144,1536);
+  assert.ok(barriers.length && barriers.every(Number.isFinite));
+  solids.addBarriers(barriers);
+  for (const offset of [-6.04,6.04]) {
+    const q = at(1500,offset);
+    assert.equal(solids.push({...q},q.y,.2),true);
+    assert.equal(solids.push({...q},city.ground(q.x,q.z),.2),false);
+  }
+  const ramp = at(315,6.04), origin = at(1500);
+  assert.equal(solids.push(ramp,ramp.y,.32),false);
+  assert.equal(solids.push({...origin},origin.y,1),false);
+  const yaw = Math.atan2(origin.ux,origin.uz);
+  for (const hz of [20,60,144]) for (const angle of [-Math.PI/2,-.215,.215,Math.PI/2]) {
+    const p = actor();
+    Object.assign(p.w,{city,solids});
+    p.pos.set(origin.x,origin.y,origin.z);
+    p.yaw = yaw+angle;
+    p.speed = 210/3.6;
+    let impact = 0;
+    p.onCrash = speed => { impact = Math.max(impact,speed); };
+    for (let i=0;i<hz;i++) {
+      p.update(1/hz,controls(),0);
+      const offset = (p.pos.x-origin.x)*origin.uz-(p.pos.z-origin.z)*origin.ux;
+      const extent = 2.38*Math.abs(Math.sin(yaw-p.yaw))+.93*Math.abs(Math.cos(yaw-p.yaw));
+      assert.ok(Math.abs(offset)+extent < r.w/2+.14 && p.pos.y>9);
+    }
+    assert.ok(impact>2);
+    if (Math.abs(angle)<.3) assert.ok(p.speed>45);
+    else assert.ok(p.speed<0);
+  }
+});
+
+test('宝石路只在有桥面的区段抬高车流，兴海大道高架不再长出树冠', async () => {
+  const { Nav } = await load('world/nav');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  const road = city.roads[19267];
+  for (const s of [430,1080,1200,1600]) {
+    const q = nav.pose(road,s,1,0,{});
+    assert.ok(Number.isNaN(q.y));
+    const point = city.nearestRoad(q.x,q.z,4,r=>r===road);
+    near(point.y,city.ground(q.x,q.z),1e-4);
+  }
+  const deck = nav.pose(road,5600,1,0,{});
+  assert.equal(city.deckAt(deck.x,deck.z,deck.y).road,road.id);
+  const q = nav.pose(city.roads[1546],1230,1,0,{});
+  assert.ok(city.treeHitsDeck(q.x,city.ground(q.x,q.z),q.z,3,10));
+  assert.ok(!city.treeHitsDeck(q.x,city.ground(q.x,q.z),q.z,3,2));
+  const t = city.tileOf(q.x,q.z), {trees} = buildTile(city,t);
+  const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+  let count = 0;
+  for (let i=0;i<trees.length;i+=6) {
+    const kind = trees[i+5];
+    if (kind>=4) continue;
+    const x = ox+trees[i], z = oz+trees[i+2];
+    const top = trees[i+1]+trees[i+3]*[9.5,10,9.8,7.3][kind];
+    if (city.hasDeck(x,z)) assert.ok(top<=city.ceilingAt(x,z,trees[i+1]));
+    count++;
+  }
+  assert.ok(count>100);
+});
+
 test('高速撞墙不穿透，沿墙擦过不会按全部车速结算', () => {
   for (const speed of [30,210/3.6]) for (const headOn of [true,false]) {
     const p = actor(), hits = [];

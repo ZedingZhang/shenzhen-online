@@ -13,7 +13,7 @@ export const WATER_DROP = 1.0;
 export const BRES = 384; // 每块瓦片的地表类别栅格边长，1 米一格
 
 export interface Building { canopy?: Canopy; id: number; style: Style; h: number; min: number; base: number; seed: number; name: string; rings: Float32Array[]; box: [number, number, number, number]; cx: number; cz: number; area: number }
-export interface Road { id: number; kind: number; name: string; lanes: number; w: number; oneway: boolean; crossing: boolean; raised: boolean; sidewalk: boolean; /** 折线 x,z */ p: Float32Array; /** 桥面高度，贴地为 null */ y: Float32Array | null; /** [顶点序号, 节点号] 交替 */ n: number[]; len: number }
+export interface Road { id: number; kind: number; name: string; lanes: number; w: number; oneway: boolean; crossing: boolean; raised: boolean; sidewalk: boolean; /** 折线 x,z */ p: Float32Array; /** 含高架的道路在每个顶点都有标高，只有 deck 标记的线段才有桥面。 */ y: Float32Array | null; deck?: Uint8Array; /** [顶点序号, 节点号] 交替 */ n: number[]; len: number }
 export interface Station { name: string; x: number; z: number; ent: [number, number, string][]; lines: number[] }
 export interface Line { name: string; color: string; stops: string[] }
 export interface Poi { id: number; kind: string; name: string; x: number; z: number; /** 门口位置与朝外的法线 */ dx: number; dz: number; nx: number; nz: number; b: number }
@@ -116,7 +116,18 @@ export class City {
       this.roads.push({ id, kind: r[0], name: S(r[1]), lanes: r[2], w: r[3] / 10, oneway: !!(r[4] & 1), crossing: !!(r[4] & 2), raised: !!(r[4] & 4), sidewalk: !!(r[4] & 8), n: r[5], p, y: r[7] ? Float32Array.from(r[7], (v) => v / 10) : null, len });
     });
     this.decks = j.decks.map(([road, a, b]) => ({ road, a, b }));
-    for (const d of this.decks) { const r = this.roads[d.road]; for (let i = d.a; i < d.b; i++) { const ax = r.p[i * 2], az = r.p[i * 2 + 1], bx = r.p[i * 2 + 2], bz = r.p[i * 2 + 3], hw = r.w / 2 + (r.kind < CAR_KINDS ? 0.5 : 0.1), L = Math.hypot(bx - ax, bz - az); if (L < 0.01) continue; this.dGrid.add([Math.min(ax, bx) - hw, Math.min(az, bz) - hw, Math.max(ax, bx) + hw, Math.max(az, bz) + hw], { ax, az, ay: r.y![i], bx, bz, by: r.y![i + 1], hw, L, road: d.road }); } }
+    for (const d of this.decks) {
+      const r = this.roads[d.road], hw = r.w/2+(r.kind < CAR_KINDS ? .5 : .1);
+      r.deck ??= new Uint8Array(r.p.length/2-1);
+      r.deck.fill(1,d.a,d.b);
+      for (let i=d.a;i<d.b;i++) {
+        const ax = r.p[i*2], az = r.p[i*2+1], bx = r.p[i*2+2], bz = r.p[i*2+3];
+        const L = Math.hypot(bx-ax,bz-az);
+        if (L<.01) continue;
+        this.dGrid.add([Math.min(ax,bx)-hw,Math.min(az,bz)-hw,Math.max(ax,bx)+hw,Math.max(az,bz)+hw],
+          { ax, az, ay:r.y![i], bx, bz, by:r.y![i+1], hw, L, road:d.road });
+      }
+    }
     this.lines = j.lines.map(([name, color, stops]) => ({ name, color, stops })); this.stations = j.stations.map((s) => ({ ...s, lines: this.lines.map((l, i) => (l.stops.includes(s.name) ? i : -1)).filter((i) => i >= 0) }));
     this.places = j.places.map((p) => ({ name: S(p[0]), x: p[1], z: p[2], kind: p[3], r: p[4] ?? 0 }));
     if (withPois) j.pois.forEach(([kind, n, x, z]) => { const q = this.doorOf(x, z); if (q || kind === 'sight' || kind === 'museum') this.pois.push({ id: this.pois.length, kind, name: S(n), x, z, ...(q ?? { dx: x, dz: z, nx: 0, nz: 1, b: -1 }) }); });
@@ -185,6 +196,19 @@ export class City {
         Math.max(d.ax,d.bx)+pad, Math.max(d.az,d.bz)+pad], (x,z) => this.onDeck(d,x,z));
     }
   }
+  private treeDecks = new Set<DeckSeg>();
+  /** 树干在桥外时，树冠仍可能伸进桥面。只在生成瓦片时检查。 */
+  treeHitsDeck(x: number, y: number, z: number, radius: number, height: number) {
+    this.treeDecks.clear();
+    for (const d of this.dGrid.near(x-radius,z-radius,x+radius,z+radius,this.treeDecks)) {
+      const dx = d.bx-d.ax, dz = d.bz-d.az;
+      const t = clamp(((x-d.ax)*dx+(z-d.az)*dz)/(d.L*d.L));
+      const deckY = d.ay+t*(d.by-d.ay);
+      if (y+height<deckY-.9 || y>deckY+1) continue;
+      if ((x-d.ax-t*dx)**2+(z-d.az-t*dz)**2 < (d.hw+radius)**2) return true;
+    }
+    return false;
+  }
   hasDeck(x: number, z: number) {
     for (const deck of this.dGrid.at(x,z)) if (this.onDeck(deck,x,z) !== null) return true;
     return false;
@@ -243,7 +267,7 @@ export class City {
   /** 最近的路上一点。filter 用来限定种类 */
   nearestRoad(x: number, z: number, max = 120, filter: (r: Road) => boolean = (r) => r.kind < CAR_KINDS) {
     let best: { r: Road; i: number; t: number; x: number; z: number; y: number; d: number; ux: number; uz: number } | null = null, bd = max;
-    for (const id of this.rGrid.near(x - max, z - max, x + max, z + max)) { const r = this.roads[id]; if (!filter(r)) continue; const p = r.p; for (let i = 0; i + 3 < p.length; i += 2) { const ax = p[i], az = p[i + 1], ex = p[i + 2] - ax, ez = p[i + 3] - az, L2 = ex * ex + ez * ez; if (L2 < 1e-6) continue; const t = clamp(((x - ax) * ex + (z - az) * ez) / L2), cx = ax + ex * t, cz = az + ez * t, d = Math.hypot(x - cx, z - cz); if (d < bd) { bd = d; const L = Math.sqrt(L2), k = i / 2; best = { r, i: k, t, x: cx, z: cz, y: r.y ? r.y[k] + (r.y[k + 1] - r.y[k]) * t : this.ground(cx, cz), d, ux: ex / L, uz: ez / L }; } } }
+    for (const id of this.rGrid.near(x - max, z - max, x + max, z + max)) { const r = this.roads[id]; if (!filter(r)) continue; const p = r.p; for (let i = 0; i + 3 < p.length; i += 2) { const ax = p[i], az = p[i + 1], ex = p[i + 2] - ax, ez = p[i + 3] - az, L2 = ex * ex + ez * ez; if (L2 < 1e-6) continue; const t = clamp(((x - ax) * ex + (z - az) * ez) / L2), cx = ax + ex * t, cz = az + ez * t, d = Math.hypot(x - cx, z - cz); if (d < bd) { bd = d; const L = Math.sqrt(L2), k = i / 2; best = { r, i: k, t, x: cx, z: cz, y: r.y && r.deck?.[k] ? r.y[k] + (r.y[k + 1] - r.y[k]) * t : this.ground(cx, cz), d, ux: ex / L, uz: ez / L }; } } }
     return best;
   }
   /** 离 (x,z) 最近的临街门口：取所在（或最近）建筑朝向道路的一面 */

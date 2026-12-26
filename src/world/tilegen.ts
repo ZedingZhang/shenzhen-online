@@ -138,11 +138,12 @@ function box(o: Out, x: number, z: number, y0: number, y1: number, sx: number, s
 const GREY: [number, number, number] = [150, 148, 142], WHITE: [number, number, number] = [214, 214, 210];
 
 /** 用树冠半径留出檐口。树干在棚外也可能穿过屋面，按高矮区分乔木和花灌木。 */
-function trimCanopyTrees(trees: number[], roofs: Building[], ox: number, oz: number) {
+function trimTrees(city: City, trees: number[], roofs: Building[], ox: number, oz: number) {
   const widths = [3.6,5.2,4.1,3.1], heights = [9.5,10,9.8,7.3];
   let n = 0;
   nextTree: for (let i=0; i<trees.length; i+=6) {
     const x=ox+trees[i], y=trees[i+1], z=oz+trees[i+2], scale=trees[i+3], kind=trees[i+5];
+    if (kind<4 && city.treeHitsDeck(x,y,z,scale*widths[kind],scale*heights[kind])) continue;
     if (kind < 4) for (const b of roofs) {
       const r = scale*widths[kind], [x0,z0,x1,z1] = b.box;
       if (x<x0-r || x>x1+r || z<z0-r || z>z1+r || y+scale*heights[kind] < b.canopy!.top(x,z)-.6) continue;
@@ -284,7 +285,7 @@ function roadMarks(city: City, m: Marks, r: Road, x0: number, z0: number, x1: nu
   const lines = laneLines(r); if (!lines.length) return; const cuts = junctionCuts(city, r); let s = 0;
   for (let i = 2; i < r.p.length; i += 2) {
     const ax = r.p[i - 2], az = r.p[i - 1], dx = r.p[i] - ax, dz = r.p[i + 1] - az, L = Math.hypot(dx, dz); if (L < 0.05) continue; const ux = dx / L, uz = dz / L, k = i / 2 - 1;
-    if (raised !== !!(r.y && (r.y[k] - city.ground(ax, az) > 0.3 || r.y[k + 1] - city.ground(r.p[i], r.p[i + 1]) > 0.3))) { s += L; continue; }
+    if (raised !== !!(r.deck?.[k] && r.y && (r.y[k] - city.ground(ax, az) > 0.3 || r.y[k + 1] - city.ground(r.p[i], r.p[i + 1]) > 0.3))) { s += L; continue; }
     const step = 6; for (let q = Math.floor(s / step); q * step < s + L; q++) {
       const a = Math.max(s, q * step), b = Math.min(s + L, q * step + step), c = (a + b) / 2; if (b - a < 0.05 || cuts.some(([p, e]) => c > p && c < e)) continue;
       for (const [off, dash, col] of lines) { const b2 = dash ? Math.min(b, q * step + 2.4) : b, len = b2 - a; if (len < 0.1) continue; const mid = (a + b2) / 2 - s, x = ax + ux * mid - uz * off, z = az + uz * mid + ux * off; if (x < x0 || x >= x1 || z < z0 || z >= z1) continue; const y = raised && r.y ? r.y[k] + ((r.y[k + 1] - r.y[k]) * mid) / L + 0.03 : undefined; if (y !== undefined) sloped(m, x, z, ux, uz, len, 0.13, col, y, ((r.y![k + 1] - r.y![k]) / L) * len * 0.5); else m.bar(x, z, ux, uz, len + 0.02, 0.13, col); }
@@ -297,9 +298,14 @@ function roadMarks(city: City, m: Marks, r: Road, x0: number, z0: number, x1: nu
 function sloped(m: Marks, x: number, z: number, ux: number, uz: number, len: number, w: number, col: [number, number, number], y: number, dy: number) { const o = m.o, lx = x - m.ox, lz = z - m.oz, a = (ux * len) / 2, b = (uz * len) / 2, c = (-uz * w) / 2, d = (ux * w) / 2, k = o.count; o.v(lx - a - c, y - dy, lz - b - d, 0, 1, 0); o.v(lx - a + c, y - dy, lz - b + d, 0, 1, 0); o.v(lx + a + c, y + dy, lz + b + d, 0, 1, 0); o.v(lx + a - c, y + dy, lz + b - d, 0, 1, 0); for (let i = 0; i < 4; i++) o.ex.col.push(...col); o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); }
 
 // ================================================================ 桥面
-export interface DeckOut { deck: Mesh | null; rail: Mesh | null; marks: Mesh | null }
+export interface DeckOut {
+  deck: Mesh | null; rail: Mesh | null; marks: Mesh | null;
+  /** 每段混凝土防撞墙的中心线两端（世界坐标 xyz）、半厚和高度。 */
+  barriers: Float32Array;
+}
 /** 一片区域里的所有桥、匝道和天桥，常驻显示 */
 export function deckMesh(city: City, ids: number[], ox: number, oz: number): DeckOut {
+  const barriers: number[] = [];
   const o = new Out(['uv'], ['surf']), rail = new Out(['uv']), m = new Marks(city, ox, oz, true), done = new Set<number>();
   const quad = (p: number[][], n: [number, number, number], uv: number[], surf: number) => { const k = o.count; p.forEach((q, i) => { o.v(q[0] - ox, q[1], q[2] - oz, ...n); o.ex.uv.push(uv[i * 2], uv[i * 2 + 1]); o.ex.surf.push(surf); }); const e = p[1].map((v, i) => v - p[0][i]), f = p[2].map((v, i) => v - p[0][i]), cr = (e[1] * f[2] - e[2] * f[1]) * n[0] + (e[2] * f[0] - e[0] * f[2]) * n[1] + (e[0] * f[1] - e[1] * f[0]) * n[2]; if (cr >= 0) o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); else o.idx.push(k, k + 2, k + 1, k, k + 3, k + 2); }; // 按法线校正正反面
   for (const id of ids) {
@@ -318,9 +324,28 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
       if (!low) quad([dn(A0, th), dn(A1, th), dn(B1, th), dn(B0, th)].reverse(), [0, -1, 0], [0, 0, 0, r.w, L, r.w, L, 0], WALL.deck);
       // 护栏：车行桥是混凝土防撞墙，天桥是栏杆
       for (const [p, q, s] of [[A0, B0, -1], [A1, B1, 1]] as const) {
-        if (car) { const h = 0.85, ix = -nx[i] * s * 0.32, iz = -nz[i] * s * 0.32, p1 = [p[0], p[1] + h, p[2]], q1 = [q[0], q[1] + h, q[2]], pi = [p[0] + ix, p[1], p[2] + iz], qi = [q[0] + ix, q[1], q[2] + iz], pj = [pi[0], p1[1], pi[2]], qj = [qi[0], q1[1], qi[2]]; if (Math.max(ya - gA, yb - gB) < 0.9) continue; const f = (a: number[][], n: [number, number, number], uv: number[]) => quad(s > 0 ? a : a.slice().reverse(), n, uv, WALL.deck), mix = (a: number[], b: number[], t: number) => a.map((v, e) => v + (b[e] - v) * t), N = Math.max(1, Math.round(L / 2.5));
+        if (car) { const h = 0.85, width = .32, ix = -nx[i] * s * width, iz = -nz[i] * s * width, p1 = [p[0], p[1] + h, p[2]], q1 = [q[0], q[1] + h, q[2]], pi = [p[0] + ix, p[1], p[2] + iz], qi = [q[0] + ix, q[1], q[2] + iz], pj = [pi[0], p1[1], pi[2]], qj = [qi[0], q1[1], qi[2]]; if (Math.max(ya - gA, yb - gB) < 0.9) continue; const f = (a: number[][], n: [number, number, number], uv: number[]) => quad(s > 0 ? a : a.slice().reverse(), n, uv, WALL.deck), mix = (a: number[], b: number[], t: number) => a.map((v, e) => v + (b[e] - v) * t), N = Math.max(1, Math.round(L / 2.5));
           // 匝道汇入处不能砌墙：逐小段看外侧是不是别的路面，连续的段合成一块
-          const open = (t: number) => { const c = mix(p, q, t); return city.merges(c[0] + nx[i] * s * 0.7, c[2] + nz[i] * s * 0.7, c[1], r.id); }; let a = -1; for (let e = 0; e <= N; e++) { const wall = e < N && !open((e + 0.5) / N); if (wall && a < 0) a = e; if (wall || a < 0) continue; const t0 = a / N, t1 = e / N, u0 = run + L * t0, u1 = run + L * t1, [P0, Q0, P1, Q1, I0, J0, I1, J1] = [mix(p, q, t0), mix(p, q, t1), mix(p1, q1, t0), mix(p1, q1, t1), mix(pi, qi, t0), mix(pi, qi, t1), mix(pj, qj, t0), mix(pj, qj, t1)]; a = -1; f([I0, I1, J1, J0], [-nx[i] * s, 0, -nz[i] * s], [u0, 0, u0, h, u1, h, u1, 0]); f([P0, Q0, Q1, P1], [nx[i] * s, 0, nz[i] * s], [u0, 0, u1, 0, u1, h, u0, h]); f([I1, P1, Q1, J1], [0, 1, 0], [u0, 0, u0, 0.32, u1, 0.32, u1, 0]); } }
+          const open = (t: number) => {
+            const c = mix(p,q,t);
+            return city.merges(c[0]+nx[i]*s*.7,c[2]+nz[i]*s*.7,c[1],r.id);
+          };
+          let a = -1;
+          for (let e=0; e<=N; e++) {
+            const wall = e<N && !open((e+.5)/N);
+            if (wall && a<0) a = e;
+            if (wall || a<0) continue;
+            const t0=a/N, t1=e/N, u0=run+L*t0, u1=run+L*t1;
+            const P0=mix(p,q,t0), Q0=mix(p,q,t1), P1=mix(p1,q1,t0), Q1=mix(p1,q1,t1);
+            const I0=mix(pi,qi,t0), J0=mix(pi,qi,t1), I1=mix(pj,qj,t0), J1=mix(pj,qj,t1);
+            a = -1;
+            // 模型和碰撞共用同一段墙，匝道开口处两者都留空。
+            barriers.push(P0[0]+ix/2,P0[1],P0[2]+iz/2,Q0[0]+ix/2,Q0[1],Q0[2]+iz/2,width/2,h);
+            f([I0,I1,J1,J0], [-nx[i]*s,0,-nz[i]*s], [u0,0,u0,h,u1,h,u1,0]);
+            f([P0,Q0,Q1,P1], [nx[i]*s,0,nz[i]*s], [u0,0,u1,0,u1,h,u0,h]);
+            f([I1,P1,Q1,J1], [0,1,0], [u0,0,u0,width,u1,width,u1,0]);
+          }
+        }
         else if (Math.max(ya - gA, yb - gB) > 0.5) { const v = rail.count, h = 1.1; for (const [t, y, u, w] of [[p, 0, run, 0], [q, 0, run + L, 0], [q, h, run + L, 1], [p, h, run, 1]] as [number[], number, number, number][]) { rail.v(t[0] - ox, t[1] + y, t[2] - oz, nx[i] * s, 0, nz[i] * s); rail.ex.uv.push(u, w); } rail.idx.push(v, v + 1, v + 2, v, v + 2, v + 3); }
       }
       // 桥墩
@@ -329,7 +354,7 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
     }
     if (car && !done.has(d.road)) { done.add(d.road); roadMarks(city, m, r, -1e9, -1e9, 1e9, 1e9, true); }
   }
-  return { deck: o.build(), rail: rail.build(), marks: m.o.build() };
+  return { deck: o.build(), rail: rail.build(), marks: m.o.build(), barriers: Float32Array.from(barriers) };
 }
 function pillar(quad: (p: number[][], n: [number, number, number], uv: number[], s: number) => void, x: number, z: number, y0: number, y1: number, a: number, b: number, rot: number) { const c = Math.cos(rot), s = Math.sin(rot), N = 8; for (let i = 0; i < N; i++) { const q0 = (i / N) * Math.PI * 2, q1 = ((i + 1) / N) * Math.PI * 2, P = (q: number): [number, number] => { const u = (Math.cos(q) * b) / 1.6, v = (Math.sin(q) * a) / 1.6; return [x + u * c + v * s, z - u * s + v * c]; }, A = P(q0), B = P(q1), m = (q0 + q1) / 2, nx = Math.cos(m) * c + Math.sin(m) * s, nz = -Math.cos(m) * s + Math.sin(m) * c; quad([[A[0], y0, A[1]], [A[0], y1, A[1]], [B[0], y1, B[1]], [B[0], y0, B[1]]], [nx, 0, nz], [i * 0.5, y0, i * 0.5, y1, i * 0.5 + 0.5, y1, i * 0.5 + 0.5, y0], WALL.deck); } }
 
@@ -428,8 +453,8 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   const nearby = city.buildingsIn(ox-9,oz-9,x1+9,z1+9), roofs = nearby.filter(b => b.canopy);
   dressBuildings(city,nearby.filter(b => In(b.cx,b.cz)),ox,oz,raster,relief,bits,signs,P.ac);
   // 长廊可能跨越多个地块，立柱的模型和碰撞随脚下地块一起出现。
+  trimTrees(city,trees,roofs,ox,oz);
   if (roofs.length) {
-    trimCanopyTrees(trees,roofs,ox,oz);
     const available = (x:number,z:number) => In(x,z) &&
       !platforms.some(p => (x-ox-p.x)**2 + (z-oz-p.z)**2 < p.r**2);
     for (const b of roofs) canopyPosts(city,b,ox,oz,available,S,bits,posts);

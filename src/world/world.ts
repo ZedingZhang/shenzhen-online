@@ -1,7 +1,7 @@
 // 世界装配与流式加载：近处瓦片按距离装卸，远处用低精度地面 + 常驻的建筑主体。
 import * as THREE from 'three';
 import { Cells, Surf, WATER_DROP, type City, type CityFiles, type Line } from './city';
-import type { Mesh, TileOut } from './tilegen';
+import type { DeckOut, Mesh, TileOut } from './tilegen';
 import type { Req } from './worker';
 import { TileBlocks } from './tileBlocks';
 import { bitsMaterial, env, facadeMaterial, groundMaterial, marksMaterial, railMaterial, toGeometry } from './materials';
@@ -23,7 +23,7 @@ interface Detail { mesh: THREE.Mesh; box: THREE.Box3; range: number }
 interface Tile { group: THREE.Group; t: number }
 type Job = Exclude<Req, { k: 'init' }>;
 interface Slot { w: Worker; active: Job[] }
-type Msg = { k: 'ready' } | { k: 'tile'; o: TileOut } | { k: 'region'; id: number; mass: Mesh | null; decks: { deck: Mesh | null; rail: Mesh | null; marks: Mesh | null } | null } | { k: 'error'; m: string };
+type Msg = { k: 'ready' } | { k: 'tile'; o: TileOut } | { k: 'region'; id: number; mass: Mesh | null; decks: DeckOut | null } | { k: 'error'; m: string };
 
 export class World {
   scene = new THREE.Scene(); sky: Sky; water: Water; trees = new Trees(); grass: Grass; props = new Props(); solids: Solids; landmarks: Landmarks; /** 地表类别图（4 米一格），地图界面也用 */ cover!: Uint8Array; coverW = 0; coverH = 0;
@@ -303,6 +303,7 @@ export class World {
       this.detail.push({ mesh, box: staticBounds(mesh, mesh.position), range });
     };
     add(m.mass, this.facade);
+    if (m.decks) this.solids.addBarriers(m.decks.barriers);
     add(m.decks?.deck, this.groundDS, 5200);
     add(m.decks?.rail, this.rail, 1400);
     add(m.decks?.marks, this.marks, 900, false);

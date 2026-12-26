@@ -34,7 +34,9 @@ export class Nav {
   /** 沿路里程 s、向右偏 off 处的位置；dir=-1 时按逆向取左右 */
   pose(r: Road, s: number, dir: number, off: number, out: At): At {
     const c = this.cumOf(r), n = c.length; let i = 0; if (n > 8) { let lo = 0, hi = n - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (c[m] <= s) lo = m; else hi = m - 1; } i = lo; } else while (i < n - 2 && c[i + 1] < s) i++;
-    const L = c[i + 1] - c[i] || 1, t = Math.min(1, Math.max(0, (s - c[i]) / L)), ax = r.p[i * 2], az = r.p[i * 2 + 1], ux = ((r.p[i * 2 + 2] - ax) / L) * dir, uz = ((r.p[i * 2 + 3] - az) / L) * dir; out.x = ax + (r.p[i * 2 + 2] - ax) * t - uz * off; out.z = az + (r.p[i * 2 + 3] - az) * t + ux * off; out.ux = ux; out.uz = uz; out.y = r.y ? r.y[i] + (r.y[i + 1] - r.y[i]) * t + 0.02 : NaN; return out;
+    const L = c[i + 1] - c[i] || 1, t = Math.min(1, Math.max(0, (s - c[i]) / L)), ax = r.p[i * 2], az = r.p[i * 2 + 1], ux = ((r.p[i * 2 + 2] - ax) / L) * dir, uz = ((r.p[i * 2 + 3] - az) / L) * dir; out.x = ax + (r.p[i * 2 + 2] - ax) * t - uz * off; out.z = az + (r.p[i * 2 + 3] - az) * t + ux * off; out.ux = ux; out.uz = uz;
+    out.y = r.y && r.deck?.[i] ? r.y[i] + (r.y[i + 1] - r.y[i]) * t + 0.02 : NaN;
+    return out;
   }
   /** 有红绿灯的停车位置：[里程, 适用方向]，和路边灯杆的位置一致 */
   stops(r: Road): [number, number][] {
