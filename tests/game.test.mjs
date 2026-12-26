@@ -123,10 +123,14 @@ test('跳跃高度与帧率无关，落地只触发一次，传送清除滞空�
   }
 });
 
-test('三种汽车行驶中按下或松开左右 Shift 均不改变车速和轨迹', () => {
-  for (const type of ['sedan','suv','van']) {
-    const base = actor(), shifted = actor();
-    base.ride.type = shifted.ride.type = type;
+test('三种汽车和电动车行驶中按下或松开左右 Shift 均不改变车速和轨迹', () => {
+  for (const type of ['sedan','suv','van','scooter']) {
+    const base = actor(false), shifted = actor(false);
+    const kind = type==='scooter' ? 'scooter' : 'car';
+    for (const p of [base,shifted]) {
+      Object.assign(p.w.city,{raster:new Map(),tileOf:()=>0});
+      p.mount(new Ride(kind,type,0xffcc22));
+    }
     const gas = controls(0,1), input = controls(0,1);
     for (const key of ['ShiftLeft',null,'ShiftRight',null]) {
       input.keys.clear();
@@ -134,15 +138,18 @@ test('三种汽车行驶中按下或松开左右 Shift 均不改变车速和轨�
       for (let i=0;i<240;i++) {
         base.update(1/60,gas,0);
         shifted.update(1/60,input,0);
-        assert.equal(shifted.speed,base.speed);
-        assert.ok(shifted.pos.equals(base.pos));
+        assert.equal(shifted.speed,base.speed,type);
+        assert.ok(shifted.pos.equals(base.pos),type);
+        assert.equal(shifted.stamina,base.stamina,type);
       }
     }
+    if (kind==='scooter') near(base.speed,9.5,.001);
+    for (const p of [base,shifted]) p.ride.dispose();
   }
 });
 
-test('步行、骑单车和电动车时 Shift 仍能提速', () => {
-  for (const kind of [null,'bike','scooter']) {
+test('步行和骑自行车时左右 Shift 仍能提速', () => {
+  for (const kind of [null,'bike']) {
     const speed = (...keys) => {
       const p = actor(false), input = controls(0,1,...keys);
       if (kind) p.mount(new Ride(kind,'scooter',0xffcc22));

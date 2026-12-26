@@ -113,6 +113,7 @@ export class Player {
     this.human.group.scale.setScalar(l.height);
   }
   get driving() { return this.ride?.kind === 'car'; }
+  get supportsSprint() { return !this.ride || this.ride.kind === 'bike'; }
   get groundSpeed() {
     if (this.reaction) return Math.hypot(this.walker.vx,this.walker.vz);
     return this.driving ? Math.hypot(this.speed,this.chassis.lateral) : Math.abs(this.speed);
@@ -236,7 +237,7 @@ export class Player {
   update(dt: number, input: Input, camYaw: number) {
     if (dt <= 0) return;
     const [ax, ay] = this.frozen ? [0, 0] : input.axis(), k = input.keys;
-    const sprint = !this.driving && !this.frozen && (k.has('ShiftLeft') || k.has('ShiftRight'));
+    const sprint = this.supportsSprint && !this.frozen && (k.has('ShiftLeft') || k.has('ShiftRight'));
     const brake = !this.frozen && k.has('Space');
     const x = this.pos.x, z = this.pos.z, wasGrounded = this.grounded;
     const roadWet = this.w.sky?.wet.uWet.value>.001 ? this.groundWet() : 0;
@@ -352,7 +353,9 @@ export class Player {
   private walk(dt: number, ax: number, ay: number, input: Input, camYaw: number, sprintKey: boolean, brake: boolean, wet: number) {
     const moving = ax !== 0 || ay !== 0, slow = input.keys.has('KeyC') || input.keys.has('ControlLeft'), L = Math.hypot(ax, ay) || 1, dir = Math.atan2((-ax / L) * Math.cos(camYaw) + (ay / L) * Math.sin(camYaw), (ax / L) * Math.sin(camYaw) + (ay / L) * Math.cos(camYaw)), C = this.w.city; let vx = 0, vz = 0; const rd = this.ride;
     if (rd) {
-      const e = rd.kind === 'scooter', top = e ? (sprintKey ? 13 : 9.5) : (sprintKey && !this.exhausted ? 9.4 : 6.4) * (0.7 + 0.3 * this.energyFactor), d = moving ? wrapPi(dir - this.yaw) : 0, back = ay < 0 && ax === 0 && Math.abs(d) > 2.5 && this.speed < 1;
+      const e = rd.kind === 'scooter';
+      const top = e ? 9.5 : (sprintKey && !this.exhausted ? 9.4 : 6.4) * (0.7 + 0.3 * this.energyFactor);
+      const d = moving ? wrapPi(dir - this.yaw) : 0, back = ay < 0 && ax === 0 && Math.abs(d) > 2.5 && this.speed < 1;
       if (brake) this.speed = bikeBrake(this.speed, dt, wet, e);
       else {
         this.speed = moving ? damp(this.speed, back ? -1.4 : top * clamp(1.15 - Math.abs(d) * 0.55, .25, 1), e ? 1.1 : .9, dt) : damp(this.speed, 0, e ? 1.6 : 1.1, dt);
@@ -373,7 +376,7 @@ export class Player {
       this.lean = damp(this.lean, 0, 10, dt); const run = sprintKey && !this.exhausted && moving, tgt = moving ? (slow ? 1.45 : run ? 6.6 : 3.7) * (0.72 + 0.28 * this.energyFactor) : 0; this.speed = damp(this.speed, tgt, tgt > this.speed ? 7 : 11, dt); if (moving) this.yaw = dampAngle(this.yaw, dir, 12, dt); if (!this.frozen && this.jumpBuffer > 0 && this.grounded) { this.vy = 4.7; this.grounded = false; this.jumpBuffer = 0; }
       this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
     }
-    vx = Math.sin(this.yaw) * this.speed; vz = Math.cos(this.yaw) * this.speed; const sp = sprintKey && !this.exhausted && !brake && moving && Math.abs(this.speed) > 4 && rd?.kind !== 'scooter'; this.stamina = clamp(this.stamina + (sp ? -dt / (rd ? 30 : 18) : dt / 8)); if (this.stamina <= 0) this.exhausted = true; else if (this.stamina > 0.3) this.exhausted = false;
+    vx = Math.sin(this.yaw) * this.speed; vz = Math.cos(this.yaw) * this.speed; const sp = sprintKey && !this.exhausted && !brake && moving && Math.abs(this.speed) > 4; this.stamina = clamp(this.stamina + (sp ? -dt / (rd ? 30 : 18) : dt / 8)); if (this.stamina <= 0) this.exhausted = true; else if (this.stamina > 0.3) this.exhausted = false;
     this.move(vx * dt, vz * dt); const g = C.heightAt(this.pos.x, this.pos.z, this.pos.y);
     if (this.grounded) { if (g < this.pos.y - 0.7) this.grounded = false; else this.pos.y = damp(this.pos.y, g, 18, dt); } if (!this.grounded) { this.pos.y += this.vy * dt - 6.75 * dt * dt; this.vy -= 13.5 * dt; this.airT += dt; if (this.pos.y <= g && this.vy <= 0) { this.pos.y = g; this.grounded = true; if (this.airT > 0.25) this.onLand(); this.airT = 0; this.vy = 0; } } this.human.air = this.grounded || rd ? 0 : this.airT;
     if (rd) { const e = 0.6, f = C.heightAt(this.pos.x + Math.sin(this.yaw) * e, this.pos.z + Math.cos(this.yaw) * e, this.pos.y + 0.2), b = C.heightAt(this.pos.x - Math.sin(this.yaw) * e, this.pos.z - Math.cos(this.yaw) * e, this.pos.y + 0.2); rd.pitch = damp(rd.pitch, clamp(-Math.atan2(f - b, 2 * e), -0.35, 0.35), 9, dt); }
