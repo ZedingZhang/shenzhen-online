@@ -1,5 +1,7 @@
 /** 地图生成、碰撞和模型共用，以米为单位。此文件也供地图工作线程使用。 */
 export type CarType = 'sedan' | 'suv' | 'taxi' | 'bus' | 'van' | 'scooter';
+// 动力和碰撞使用同一份整车质量，单位为千克。
+export const CAR_MASS: Record<CarType,number> = { sedan:1490, suv:1900, van:2120, taxi:1550, bus:11600, scooter:185 };
 export const CAR_SIZE: Record<CarType,[halfLength:number,halfWidth:number,height:number]> = {
   sedan: [2.38,.93,1.48],
   suv: [2.4,.97,1.7],

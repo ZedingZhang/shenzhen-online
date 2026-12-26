@@ -1,11 +1,17 @@
 // 米、秒、弧度。车辆坐标 +Z 向前，+X 向左。渲染层只读取这些状态。
 import { clamp, damp, smooth } from '../util/math';
-import { VAN_AXLES, type CarType } from '../world/vehicleSize';
+import { CAR_MASS, VAN_AXLES, type CarType } from '../world/vehicleSize';
 
 export const WHEELBASE = 2.84;
 export const PLAYER_AXLES = { front: WHEELBASE / 2, rear: -WHEELBASE / 2, halfTrack: .798 };
 export const playerAxles = (type: CarType) => type === 'van' ? VAN_AXLES : PLAYER_AXLES;
 export const TYRE_RADIUS = 0.34;
+// 三种可驾驶车型。平路极速 km/h、轮上功率 kW、起步牵引力 N、风阻系数与迎风面积的乘积 m²。
+const DRIVES = {
+  sedan: { top:210, power:151, force:8350, drag:.61 },
+  suv:   { top:195, power:160, force:8850, drag:.86 },
+  van:   { top:160, power:115, force:6680, drag:1.39 },
+};
 const MAX_BRAKE = 11.8, GRAVITY = 9.81;
 const traction = (soft:boolean,wet:number) => (soft ? .66 : 1)*(1-.3*clamp(wet));
 const towardZero = (v: number, change: number) => Math.abs(v) <= change ? 0 : v - Math.sign(v) * change;
@@ -29,9 +35,13 @@ export class Chassis {
   }
 
   /** 单轨模型，先算纵向附着力，再给转向分配剩余抓地力。步长不超过 1/120 秒。 */
-  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number, wheelbase = WHEELBASE) {
+  step(dt: number, v: number, ax: number, ay: number, hand: boolean, boost: boolean, wet: number, soft: boolean, slope: number, type: CarType = 'sedan') {
     const grip = traction(soft,wet);
-    const speed = Math.abs(v), top = soft ? 7 : boost ? 33 : 25;
+    const spec = DRIVES[type==='van' || type==='suv' ? type : 'sedan'];
+    const mass = CAR_MASS[type], speed = Math.abs(v), top = spec.top/3.6;
+    const axles = playerAxles(type), wheelbase = axles.front-axles.rear;
+    // 滚阻与车重成正比，空气阻力随车速平方增加。
+    const resistance = .014*GRAVITY+.5*1.225*spec.drag*speed*speed/mass;
     const braking = ay * v < 0;
     const brakeForce = (hand ? MAX_BRAKE : 9.5) * grip;
     let next = v;
@@ -42,22 +52,31 @@ export class Chassis {
       next = towardZero(v, brakeForce * dt);
       // 按住 S 刹停后稍作停顿再倒车，轻点刹车不会立刻后溜。
       if (v > 0 && !next && ay < 0) this.shiftDelay = 0.32;
-    } else if (ay) {
-      const limit = ay > 0 ? top : 6;
-      const motor = (ay > 0 ? 5.5 : 3.2) * Math.max(0, 1 - (speed / limit) ** 1.65);
-      next += ay * Math.min(motor, 6.8 * grip) * dt;
+    } else if (ay<0) {
+      next -= Math.min(3.2*Math.max(0,1-(speed/6)**1.65),6.8*grip)*dt;
+    } else if (soft) {
+      // 驶入松软地面时逐步消耗动能，避免高速压过一小块草地就瞬间减速。
+      const drag = Math.min(4.8,2.6+.04*speed);
+      next = ay ? Math.max(0,v+clamp((7-speed)*1.3,-drag,4.2*grip)*dt) : towardZero(v,drag*dt);
+    } else if (ay>0) {
+      // 低速受轮上扭矩和轮胎抓地力限制，高速受功率限制。Shift 加大扭矩请求，不切换限速。
+      const force = Math.min(spec.force,spec.power*1000/Math.max(1,speed));
+      const drive = Math.min(force*(boost ? 1 : .82)/mass,6.8*grip);
+      const accel = Math.min(drive-resistance,Math.max(-resistance,(top-speed)*.9));
+      next = Math.max(0,v+accel*dt);
     } else {
-      next = towardZero(v, (soft ? 2.6 : 0.68 + 0.0019 * v * v) * dt);
+      next = towardZero(v,(resistance+.42+.005*speed)*dt);
     }
     // 正坡度表示车头朝上。停车时自动驻车，在坡上也能稳定上下客。
     if (next !== 0) {
       const gravity = GRAVITY * Math.sin(slope) * dt;
       next = towardZero(next, Math.sign(next) * gravity);
     }
-    if (next > top) next = damp(next, top, soft ? 2.3 : 1.25, dt);
+    if (next > top) next = damp(next,top,1.25,dt);
     if (next < -6) next = damp(next, -6, 2.3, dt);
 
-    const limit = 0.60 / (1 + 1.3 * (speed / 10.5) ** 2);
+    // 高速减小最大前轮转角，轻点方向键也能微调车道。
+    const limit = .60*(1-.34*smooth(25,56,speed))/(1+1.3*(speed/10.5)**2);
     this.steer = damp(this.steer, -ax * limit, ax ? 6.8 : 10.5, dt);
     const request = next * Math.tan(this.steer) / wheelbase;
     const accel = (next - v) / dt;

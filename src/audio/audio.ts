@@ -23,7 +23,18 @@ export class Audio {
 
   step(s: Surf, run: boolean, wet: boolean) { const v = (run ? 0.3 : 0.17) * (0.85 + Math.random() * 0.3); if (s === Surf.Grass || s === Surf.Wood) this.burst(0.13, v * 0.9, 'bandpass', 1500 + Math.random() * 500, 0.7); else if (s === Surf.Track) this.burst(0.09, v, 'lowpass', 520, 0.8); else { this.burst(0.07, v, 'lowpass', 900 + Math.random() * 300, 1); this.tone(130 + Math.random() * 30, 0.06, v * 0.5, 'sine', 0, this.sfx, -50); } if (wet) this.burst(0.12, v * 0.7, 'highpass', 3200, 0.6, 0.02); }
   /** 电车的电机声和胎噪；speed 米/秒，关掉传 null */
-  motor(speed: number | null, load = 0) { const c = this.ctx; if (!c) return; if (!this.eng) { const o = c.createOscillator(), o2 = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain(), w = c.createGain(), s = c.createBufferSource(), wf = c.createBiquadFilter(); o.type = 'sawtooth'; o2.type = 'sine'; f.type = 'lowpass'; f.frequency.value = 500; g.gain.value = w.gain.value = 0; o.connect(f); o2.connect(f); f.connect(g).connect(this.master); s.buffer = this.noise; s.loop = true; wf.type = 'lowpass'; wf.frequency.value = 520; s.connect(wf).connect(w).connect(this.master); o.start(); o2.start(); s.start(); this.eng = { o, o2, g, f, w }; } const e = this.eng, t = c.currentTime, S = (p: AudioParam, v: number) => p.setTargetAtTime(v, t, 0.09), v = Math.abs(speed ?? 0); S(e.g.gain, speed === null ? 0 : 0.012 + load * 0.02 + Math.min(0.014, v * 0.0007)); S(e.w.gain, speed === null ? 0 : Math.min(0.2, v * 0.0085)); S(e.o.frequency, 58 + v * 9); S(e.o2.frequency, 150 + v * 27); S(e.f.frequency, 380 + v * 34); }
+  motor(speed: number | null, load = 0) { const c = this.ctx; if (!c) return; if (!this.eng) { const o = c.createOscillator(), o2 = c.createOscillator(), f = c.createBiquadFilter(), g = c.createGain(), w = c.createGain(), s = c.createBufferSource(), wf = c.createBiquadFilter(); o.type = 'sawtooth'; o2.type = 'sine'; f.type = 'lowpass'; f.frequency.value = 500; g.gain.value = w.gain.value = 0; o.connect(f); o2.connect(f); f.connect(g).connect(this.master); s.buffer = this.noise; s.loop = true; wf.type = 'lowpass'; wf.frequency.value = 520; s.connect(wf).connect(w).connect(this.master); o.start(); o2.start(); s.start(); this.eng = { o, o2, g, f, w }; }
+
+    const e = this.eng, t = c.currentTime, S = (p: AudioParam, value: number) => p.setTargetAtTime(value, t, .09);
+    const v = Math.abs(speed ?? 0);
+    // 高速挡的转速增长放缓，继续用风噪表现提速，避免极速时持续尖啸。
+    const pitch = v<=16 ? v : 16+15*(1-Math.exp(-(v-16)/15));
+    S(e.g.gain, speed === null ? 0 : .012 + load*.02 + Math.min(.014,v*.0007));
+    S(e.w.gain, speed === null ? 0 : Math.min(.13,v*.0073)+Math.min(.07,v*.0012));
+    S(e.o.frequency, 58+pitch*9);
+    S(e.o2.frequency, 150+pitch*27);
+    S(e.f.frequency, 380+pitch*34);
+  }
   crash(v: number) { const k = clamp(v / 14, 0.25, 1); this.burst(0.32, 0.7 * k, 'lowpass', 700); this.burst(0.18, 0.35 * k, 'bandpass', 2400, 1.2, 0.02); this.tone(74, 0.26, 0.5 * k, 'sine', 0, this.sfx, -30); }
   horn(v = 1) { this.tone(415, 0.4, 0.09 * v, 'sawtooth'); this.tone(523, 0.4, 0.07 * v, 'sawtooth'); }
   metro() { [784, 988, 1175].forEach((f, i) => this.tone(f, 0.7, 0.09, 'sine', i * 0.2)); this.burst(2.6, 0.24, 'lowpass', 420, 0.7, 0.8); }

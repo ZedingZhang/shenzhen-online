@@ -2,13 +2,12 @@
 import { clamp } from '../util/math';
 import { boxContact, Contact, type Box } from './collision';
 import { advanceWalker, hitWalker, type Walker } from './pedestrianPhysics';
-import { CAR_AXLES, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
+import { CAR_AXLES, CAR_MASS, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
 import type { StreetCar } from './parking';
 import { outsideMap, type City } from './city';
 import type { Solids } from './solids';
 
 interface Position { x:number; y:number; z:number }
-const MASS: Record<CarType,number> = { sedan:1490, suv:1900, van:2120, taxi:1550, bus:11600, scooter:185 };
 
 export class VehicleBody implements Box {
   x = 0; y = 0; z = 0; yaw = 0; ux = 0; uz = 1;
@@ -28,7 +27,7 @@ export class VehicleBody implements Box {
     this.x = p.x; this.y = p.y; this.z = p.z;
     this.face(yaw);
     [this.hl,this.hw,this.height] = CAR_SIZE[type];
-    this.invMass = 1/MASS[type];
+    this.invMass = 1/CAR_MASS[type];
     this.invInertia = 3*this.invMass/(this.hl*this.hl+this.hw*this.hw);
     this.vx = this.ux*speed+this.uz*lateral;
     this.vz = this.uz*speed-this.ux*lateral;

@@ -1,6 +1,7 @@
 // 玩家用的四门溜背轿车。截面从车尾向车头排列，轮轴位置与物理模型共用。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { plateParts } from './plates';
 import { TYRE_RADIUS, WHEELBASE } from '../actors/dynamics';
 import { boxG, loft, tag, type G } from './geometry';
 
@@ -179,7 +180,6 @@ export function sedan(suv = false): Shell {
     metal(surface([face(.163, w - .064, -.075), face(edge(.09), w - .038, 0), face(edge(.22), w - .028, .014),
       face(edge(.58), w - .014, -.016), face(edge(.8), w - .002, 0), face(edge(.884), w, .006),
       face(edge(.955), w - .012, .003), cap(z)], s < 0));
-    box(.515, .168, .028, 0, s > 0 ? .412 : .516, 2.366 * s, TRIM);
   }
 
   // 贯穿尾灯、双层灯带、倒车灯、扩散器。
@@ -205,6 +205,7 @@ export function sedan(suv = false): Shell {
   box(1.014, .122, .045, 0, .286, 2.362);
   for (let i = 0; i < 3; i++) box(.953, .008, .016, 0, .247 + i * .034, 2.384, RIM);
   box(1.51, .047, .17, 0, .172, 2.297);
+  trim.push(...plateParts(suv ? 'suv' : 'sedan',true));
   const shell: Shell = [mergeGeometries(paint)!, mergeGeometries(trim)!, mergeGeometries(windows)!];
   shells.set(suv,shell);
   return shell;
@@ -242,33 +243,4 @@ export function alloyWheel() {
   disk(.12, .034, .013, TRIM);
   wheel = mergeGeometries(p)!;
   return wheel;
-}
-
-let plate: THREE.Mesh | undefined;
-/** 游戏内的虚构新能源车牌，前后共用一张小贴图。 */
-export function licencePlate() {
-  if (plate) return plate.clone();
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 160;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-  grad.addColorStop(0, '#fafbe8');
-  grad.addColorStop(1, '#64d777');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 160);
-  ctx.strokeStyle = ctx.fillStyle = '#13291f';
-  ctx.lineWidth = 5;
-  ctx.strokeRect(5, 5, 502, 150);
-  ctx.font = 'bold 92px "Microsoft YaHei", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  [...'粤B·D02601'].forEach((ch, i) => ctx.fillText(ch, 40 + 54 * i, 86, 50));
-  const map = new THREE.CanvasTexture(canvas);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
-  plate = new THREE.Mesh(new THREE.PlaneGeometry(.48, .14), new THREE.MeshStandardMaterial({
-    map, roughness: .47, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: .18,
-  }));
-  return plate.clone();
 }

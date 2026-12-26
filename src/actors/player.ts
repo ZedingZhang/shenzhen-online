@@ -40,7 +40,7 @@ function carPose(city: City, type: CarType, { x, y, z }: THREE.Vector3, ux: numb
 /** 一辆能骑能开的车；没人骑时停在原地 */
 export class Ride {
   pos = new THREE.Vector3(); yaw = 0; pitch = 0; bank = 0; group: THREE.Group; bike: RideBike | null = null; mesh: CarMesh | null = null;
-  constructor(readonly kind: RideKind, readonly type: CarType, color: number, private release?: () => void) { if (kind === 'bike') { this.bike = new RideBike(color); this.group = this.bike.group; } else { this.mesh = new CarMesh(type, color); this.group = this.mesh.group; } this.group.rotation.order = 'YXZ'; }
+  constructor(readonly kind: RideKind, readonly type: CarType, color: number, private release?: () => void, plateKey?: number) { if (kind === 'bike') { this.bike = new RideBike(color); this.group = this.bike.group; } else { this.mesh = new CarMesh(type,color,plateKey); this.group = this.mesh.group; } this.group.rotation.order = 'YXZ'; }
   tip = 0;
   private unpark?: () => void;
   park(world: World) {
@@ -242,8 +242,9 @@ export class Player {
     const roadWet = this.w.sky?.wet.uWet.value>.001 ? this.groundWet() : 0;
     if (!this.ride && !this.frozen && input.enabled && input.hit('Space') && !this.reaction) this.jumpBuffer = 0.12;
     this.wetHint -= dt;
-    // 33 m/s 车速下每一步不超过 28 cm。动画、镜头和音效仍按渲染帧更新。
-    const steps = Math.ceil(dt * 120), h = dt / steps;
+    // 常速保持 120 Hz，高速按车速加密到每步约 28 cm，避免漏过行人和窄障碍。
+    const rate = this.driving ? Math.max(120,this.groundSpeed/.28) : 120;
+    const steps = Math.ceil(dt*rate), h = dt/steps;
     let impact = 0, pedestrianHit = 0;
     for (let i = 0; i < steps; i++) {
       // 轮胎驶入积水很快沾湿，离开时带出的水膜逐渐消退，进出桥洞不会瞬间切换抓地力。
@@ -399,9 +400,9 @@ export class Player {
     const C = this.w.city, rd = this.ride!, [hl] = CAR_SIZE[rd.type];
     const { x, z, y } = this.pos, s = C.surface(x, z);
     const soft = (s === Surf.Grass || s === Surf.Wood || s === Surf.Median || s === Surf.Sand || s === Surf.Wetland || s === Surf.Dirt || s === Surf.Farm) && !C.deckAt(x, z, y);
-    const ch = this.chassis, axles = playerAxles(rd.type);
+    const ch = this.chassis;
     const a = this.body;
-    let v = ch.step(dt,this.speed,ax,ay,hand,boost,wet,soft,-rd.pitch,axles.front-axles.rear);
+    let v = ch.step(dt,this.speed,ax,ay,hand,boost,wet,soft,-rd.pitch,rd.type);
     const mid = this.yaw + ch.yawRate * dt * .5, fx = Math.sin(mid), fz = Math.cos(mid);
     const forward = (v + this.speed) * .5;
     const lateral = ch.lateral;

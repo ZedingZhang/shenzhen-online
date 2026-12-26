@@ -119,9 +119,10 @@ export class Instruments {
     if (this.last === key) return;
     this.last = key;
     this.mesh.count = 0;
-    // 车速表与加减速指针。
+    // 车速指针和中控进度条使用同一段 0–240 km/h 量程。
+    const fraction = Math.min(km/240,1);
     for (const s of [-1,1]) {
-      const a = s>0 ? -1.97+3.94*km/140 : load*.09;
+      const a = s>0 ? -1.97+3.94*fraction : load*.09;
       this.bar(DRIVER_X+.09*s-.017*Math.sin(a),.409+.017*Math.cos(a),.562,.004,.041,a,0xffb562);
     }
     const text = km.toString().padStart(3);
@@ -138,7 +139,7 @@ export class Instruments {
       }
       if (i===3 && gear==='R') this.bar(x,.408,.52,.006,.041,.77,color);
     }
-    const length = Math.min(140,km)*.0013;
+    const length = .182*fraction;
     this.bar(.042-length/2,.367,.52,.003+length,.005);
     this.mesh.instanceMatrix.needsUpdate = this.mesh.instanceColor!.needsUpdate = true;
   }

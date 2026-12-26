@@ -135,7 +135,7 @@ export class Game {
     this.bikes = [];
   }
   private makeStreetCar(car: StreetCar) {
-    const r = new Ride('car',parkedType(car.code),streetColor(car.code));
+    const r = new Ride('car',parkedType(car.code),streetColor(car.code),undefined,car.slot);
     r.pos.set(car.x,car.y,car.z);
     r.yaw = car.yaw; r.pitch = car.pitch; r.bank = car.bank;
     r.sync();

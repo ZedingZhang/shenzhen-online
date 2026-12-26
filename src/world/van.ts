@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { boxG, loft, tag, type G } from './geometry';
 import { surface, type Shell } from './sedan';
+import { plateParts } from './plates';
 import { VAN_AXLES } from './vehicleSize';
 
 let shell: Shell | undefined;
@@ -78,6 +79,7 @@ export function van(): Shell {
   part(boxG(1.462,.152,.141,0,.388,2.673));
   part(boxG(.941,.238,.053,0,.653,2.692));
   for (let i=0;i<3;i++) part(boxG(.902,.015,.04,0,.584+i*.061,2.712),0x6f818c);
+  trim.push(...plateParts('van',true));
   shell = [mergeGeometries(paint)!,mergeGeometries(trim)!,mergeGeometries(windows)!];
   return shell;
 }

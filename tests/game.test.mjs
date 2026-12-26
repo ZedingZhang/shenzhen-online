@@ -123,10 +123,64 @@ test('跳跃高度与帧率无关，落地只触发一次，传送清除滞空�
   }
 });
 
+test('三种汽车的普通油门均可达到车型极速，Shift 缩短加速时间，松开后不突然减速', () => {
+  for (const [type,top,minTime,maxTime] of [['sedan',210,6,8],['suv',195,8,10],['van',160,12,16]]) {
+    const accelerate = (boost, hz) => {
+      const p = actor(), gas = controls(0,1,...boost ? ['ShiftLeft'] : []);
+      p.ride.type = type;
+      p.w.city.bounds = [-6000,-6000,6000,6000];
+      let hundred = 0;
+      for (let i=1;i<=70*hz;i++) {
+        p.update(1/hz,gas,0);
+        assert.ok(p.speed*3.6<=top+.01 && !p.chassis.braking);
+        if (!hundred && p.speed*3.6>=100) hundred = i/hz;
+        if (top-p.speed*3.6<.02) break;
+      }
+      near(p.speed*3.6,top,.02);
+      p.update(.05,controls(0,1),0);
+      near(p.speed*3.6,top,.02);
+      const from = p.pos.z;
+      const initial = p.speed;
+      for (let i=0;i<8*hz && p.speed>0;i++) p.update(1/hz,controls(0,-1),0);
+      assert.equal(p.speed,0);
+      near(p.pos.z-from,initial**2/(2*9.5),.004);
+      return hundred;
+    };
+    const regular = accelerate(false,30), sport = accelerate(true,60);
+    assert.ok(regular>minTime && regular<maxTime && sport>0 && sport<regular);
+  }
+});
+
+test('高速过草地保留惯性，高速掠过窄障碍和行人时不漏检', async () => {
+  const { walkerAt } = await load('world/pedestrianPhysics');
+  const p = actor();
+  p.speed = 210/3.6;
+  p.w.city.surface = () => Surf.Grass;
+  p.update(.05,controls(0,1),0);
+  assert.ok(p.speed>57.9 && p.speed<210/3.6);
+  for (const hz of [20,60,144]) {
+    const car = actor();
+    car.speed = 210/3.6;
+    const person = walkerAt({x:.74,y:0,z:6.13},0,1);
+    car.contacts.people.push(person);
+    let hits = 0;
+    car.onPedestrianHit = () => hits++;
+    for (let i=0;i<Math.ceil(hz*.15);i++) car.update(1/hz,controls(0,1),0);
+    assert.equal(hits,1);
+    assert.equal(person.reaction.kind,'launch');
+    assert.ok(person.vz>40 && person.vx>0);
+    const obstacle = actor();
+    obstacle.speed = 210/3.6;
+    obstacle.w.solids.park(new Vector3(0,0,6.13),0,.05,.14,1.2);
+    for (let i=0;i<Math.ceil(hz*.15);i++) obstacle.update(1/hz,controls(0,1),0);
+    assert.ok(obstacle.pos.z<3.71 && obstacle.speed<0);
+  }
+});
+
 test('高速撞墙不穿透，沿墙擦过不会按全部车速结算', () => {
-  for (const headOn of [true, false]) {
+  for (const speed of [30,210/3.6]) for (const headOn of [true,false]) {
     const p = actor(), hits = [];
-    p.speed = 30;
+    p.speed = speed;
     p.onCrash = v => hits.push(v);
     const axis = headOn ? 'z' : 'x';
     p.w.city.resolve = (q, y, r) => {
@@ -134,9 +188,16 @@ test('高速撞墙不穿透，沿墙擦过不会按全部车速结算', () => {
       if (q[axis] + r <= wall) return false;
       q[axis] = wall - r; return true;
     };
-    for (let i = 0; i < 10; i++) p.update(.05, controls(0, 1), 0);
+    // 回弹后仍踩着油门，直到车再次抵墙。整个过程都要在墙前。
+    let bounced = false;
+    for (let i=0;i<24;i++) {
+      p.update(.05,controls(0,1),0);
+      if (headOn) assert.ok(p.pos.z<=5-2.38+1e-4);
+      bounced ||= p.speed<0;
+    }
     if (headOn) {
-      assert.ok(p.pos.z <= 5 - 2.38 + 1e-4 && p.speed < .2);
+      assert.ok(bounced && Math.abs(p.speed)<.2);
+      near(p.pos.z,5-2.38,.001);
       assert.equal(hits.length, 1);
     } else {
       assert.ok(p.pos.z > 10);
@@ -201,6 +262,63 @@ test('草地增量更新和重建结果相同，水泥地不提交空实例', ()
     grass.update(eye, 1);
     const fresh = new Grass(c); fresh.setDensity(.45); fresh.update(eye, 0);
     assert.deepEqual(points(grass), points(fresh));
+  }
+});
+
+test('粤 B 号牌分车型编排，车流和车位的号码稳定，前后不镜像', async () => {
+  const { registration, GLYPHS, plateParts } = await load('world/plates');
+  const { slotAt } = await load('world/parking');
+  const key = slotAt(-2191.20,-1694.23);
+  assert.ok(!registration('sedan',key).equals(registration('sedan',key|0)));
+  for (const type of CAR_TYPES) {
+    if (type==='scooter') {
+      assert.equal(plateParts(type).length,0);
+      continue;
+    }
+    const seen = new Set(), styles = new Set();
+    for (let i=1;i<=180;i++) {
+      const id = registration(type,i);
+      assert.ok(id.equals(registration(type,i)));
+      const [style,a,b] = id.toArray();
+      styles.add(style);
+      const text = Array.from({length:style===0 ? 5 : 6},(_,j) =>
+        GLYPHS[((j<3 ? a : b)>>(j%3*5))&31]).join('');
+      if (style===0) {
+        assert.match(text,/^[0-9A-HJ-NP-Z]{5}$/);
+        assert.ok(text.replace(/\d/g,'').length<=2);
+      } else assert.match(text,style===1 ? /^[DF]\d{5}$/ : /^\d{5}D$/);
+      seen.add(text);
+    }
+    assert.equal(seen.size,180);
+    assert.deepEqual([...styles].sort(),type==='bus' ? [2] : type==='taxi' ? [1] : [0,1]);
+    for (const detailed of [false,true]) {
+      const faces = plateParts(type,detailed).filter(g=>[10,11].includes(g.attributes.glow.getX(0)));
+      assert.equal(faces.length,2);
+      for (const [i,face] of faces.entries()) {
+        const {position,color,normal,glow} = face.attributes;
+        const sign = i===0 ? 1 : -1;
+        for (let j=0;j<position.count;j++) {
+          assert.equal(glow.getX(j),10+i);
+          near(normal.getZ(j),sign,1e-6);
+          near(position.getX(j)*sign,(color.getX(j)-.5)*.48,1e-6);
+          assert.ok(position.getZ(j)*sign>2);
+        }
+      }
+    }
+  }
+});
+
+test('车速超过 140 后，驾驶舱指针和进度条继续同步到 240 公里/时', async () => {
+  const { Instruments } = await load('world/cabin');
+  const dash = new Instruments(), m = new Matrix4();
+  for (const km of [0,90,140,160,195,210,240,250]) {
+    dash.update(km/3.6,0);
+    const scale = Math.min(km/240,1);
+    dash.mesh.getMatrixAt(1,m);
+    near(Math.atan2(m.elements[1],m.elements[0]),-1.97+3.94*scale,1e-6);
+    dash.mesh.getMatrixAt(dash.mesh.count-1,m);
+    near(m.elements[0],.003+.182*scale,1e-6);
+    assert.ok(dash.mesh.count<=dash.mesh.instanceMatrix.count);
   }
 });
 
@@ -284,7 +402,7 @@ test('租车读档和下车后立即按坡向停稳，街区未加载也保留�
   const { Game } = await load('game/game');
   const city = City.from(...mapFiles(),false), p = actor(false);
   const world = Object.assign(p.w,{city,solids:new Solids(city),scene:new Group()});
-  // 只需车辆根节点，省去依赖浏览器画布的车牌。
+  // 这里只检查车辆根节点在坡面上的变换。
   const car = Object.assign(Object.create(Ride.prototype),{
     kind:'car',type:'sedan',pos:new Vector3(),group:new Group(),
   });
@@ -1825,21 +1943,6 @@ test('周五面试未通过，面试官、任务页和再次按 E 都提示周�
   assert.equal(saved,1);
 });
 
-// 游戏里车牌是 CanvasTexture。这里只需空画布，车身、座位、骨骼与物理仍使用正式实现。
-function carCanvas(t) {
-  const previous = Object.getOwnPropertyDescriptor(globalThis,'document');
-  const ctx = {
-    createLinearGradient:()=>({ addColorStop() {} }),fillRect() {},strokeRect() {},fillText() {},
-  };
-  Object.defineProperty(globalThis,'document',{configurable:true,value:{
-    createElement:() => ({ getContext:()=>ctx }),
-  }});
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis,'document',previous);
-    else delete globalThis.document;
-  });
-}
-
 function testParking(p = actor(false)) {
   const parked = new ParkedCars(), city = p.w.city;
   Object.assign(city,{ tileOf:()=>10,raster:new Map([[10,1]]),spawnHeight:()=>0,wet:()=>false });
@@ -1973,7 +2076,6 @@ test('坐在路边车里叫租车和电动车，交付位置避开当前车头�
 });
 
 test('开路边车保留租车和导航，行驶中不能跳车，读档时坐在原车内且车速归零', async t => {
-  carCanvas(t);
   const {Game} = await load('game/game'), {Jobs} = await load('game/jobs');
   const {newSave,load:restore} = await load('game/state');
   const {FollowCam} = await load('actors/player');
@@ -1986,7 +2088,11 @@ test('开路边车保留租车和导航，行驶中不能跳车，读档时坐�
     if (desc) Object.defineProperty(globalThis,'localStorage',desc);
     else delete globalThis.localStorage;
   });
-  const {p,solids} = testParking();
+  const {p,solids,parked,counts} = testParking();
+  counts();
+  const parkedVan = parked.group.children.find(m=>m.count && m.geometry.attributes.registration &&
+    m.instanceMatrix.array[12]===10);
+  const original = new Vector3().fromBufferAttribute(parkedVan.geometry.attributes.registration,0);
   const ui = {showHud(){},toast(){},prompt(){}};
   const g = Object.assign(Object.create(Game.prototype),{
     player:p,world:p.w,bikes:[],npcs:[],ui,cam:new FollowCam(new PerspectiveCamera()),
@@ -2006,8 +2112,9 @@ test('开路边车保留租车和导航，行驶中不能跳车，读档时坐�
   assert.equal(p.ride.type,'van');
   assert.equal(g.car,rental);
   assert.equal(solids.push({x:10,z:0},0,.3),false);
+  assert.ok(p.ride.mesh.registration.equals(original));
   const drive = controls(0,1);
-  for (let i=0;i<100;i++) p.update(1/60,drive,0);
+  for (let i=0;i<240 && (p.pos.z<=6 || p.speed<=6);i++) p.update(1/60,drive,0);
   assert.ok(p.pos.z>6 && p.speed>6);
   g.input = controls(0,0,'KeyF');
   g.keys(1/60);
@@ -2026,6 +2133,7 @@ test('开路边车保留租车和导航，行驶中不能跳车，读档时坐�
   assert.equal(p.speed,0);
   assert.equal(p.ride.type,'van');
   assert.equal(p.pos.z,saved.street[0].z);
+  assert.ok(p.ride.mesh.registration.equals(original));
   assert.equal(solids.push({x:10,z:0},0,.3),false);
   // 网约车乘客只上租用的车，不能通过换车绕过租约。
   g.jobs.active = {kind:'ride',stage:0,o:{ax:p.pos.x,az:p.pos.z}};
@@ -2051,8 +2159,7 @@ test('开路边车保留租车和导航，行驶中不能跳车，读档时坐�
   g.clearRides();
 });
 
-test('驾驶位随坡度和悬架运动，主角握住方向盘，切换内外视角和下车不丢失外观', async t => {
-  carCanvas(t);
+test('驾驶位随坡度和悬架运动，主角握住方向盘，切换内外视角和下车不丢失外观', async () => {
   const { FollowCam } = await load('actors/player');
   const { B } = await load('actors/figure');
   const { WHEEL } = await load('actors/driving');
@@ -2108,8 +2215,7 @@ test('驾驶位随坡度和悬架运动，主角握住方向盘，切换内外�
   }
 });
 
-test('路边车高速上坡和下坡时车身沿坡面前进，不随车速下陷或悬空', t => {
-  carCanvas(t);
+test('路边车高速上坡和下坡时车身沿坡面前进，不随车速下陷或悬空', () => {
   const { p } = testParking(), C = p.w.city;
   for (const slope of [.13,-.13]) {
     C.heightAt = C.ground = (_x,z) => z*slope;
@@ -2130,8 +2236,7 @@ test('路边车高速上坡和下坡时车身沿坡面前进，不随车速下�
   }
 });
 
-test('南头文化街驾驶位车辆压到路沿时，四轮独立贴地，停稳后没有车轮悬空', async t => {
-  carCanvas(t);
+test('南头文化街驾驶位车辆压到路沿时，四轮独立贴地，停稳后没有车轮悬空', async () => {
   const { TYRE_RADIUS } = await load('actors/dynamics');
   const city = City.from(...mapFiles(),false), p = actor(false);
   p.w.city=city; p.w.solids=new Solids(city);
