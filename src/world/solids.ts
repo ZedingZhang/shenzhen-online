@@ -52,6 +52,12 @@ export class Solids {
 
   // 高架模型按区域常驻，墙体也只建立一次。拆短长墙，限制索引范围和坡道上的高度误差。
   private barriers = new Cells<Solid>(12);
+  /** 车流在同一组近邻护栏上试算不同转弯半径。返回的集合仅供本次转向计算复用。 */
+  barriersNear(x: number, z: number, radius: number) {
+    this.hits.clear();
+    return this.barriers.near(x-radius,z-radius,x+radius,z+radius,this.hits);
+  }
+
   addBarriers(lines: Float32Array) {
     for (let i=0; i<lines.length; i+=8) {
       const ax=lines[i], ay=lines[i+1], az=lines[i+2];

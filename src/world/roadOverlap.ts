@@ -1,6 +1,7 @@
 // 同层路面相交的区间。只在瓦片线程生成标线、桥墩和防撞墙时使用。
 import { CAR_KINDS, Cells, K, type City, type Road } from './city';
 import { deckHeight, lineOffset, type Point } from './roadShape';
+import { CAR_SIZE } from './vehicleSize';
 
 type Strip = { r: Road; i: number };
 export type Interval = [number,number];
@@ -83,15 +84,19 @@ export function overlaps(city: City, near: Strip[], own: Road | undefined, a: Po
     if (mode==='lane' && own && (own.w>r.w || (own.w===r.w && own.kind<=r.kind))) continue;
     const p = r.p, k = i*2, s = r.side!, span = r.spans?.[i];
     const x = p[k], z = p[k+1], u = p[k+2], v = p[k+3], w = mode==='edge' ? r.w/2-.32 : span?.hw ?? r.w/2;
-    const wa = mode==='edge' ? lineOffset(r,i,w) : w, wb = mode==='edge' ? lineOffset(r,i+1,w) : w;
-    const ax = s[k]*wa, az = s[k+1]*wa, bx = s[k+2]*wb, bz = s[k+3]*wb;
+    const widened = (mode==='edge' || span) && (r.inset || r.shoulder);
+    const al = widened ? lineOffset(r,i,-w) : -w, ar = widened ? lineOffset(r,i,w) : w;
+    const bl = widened ? lineOffset(r,i+1,-w) : -w, br = widened ? lineOffset(r,i+1,w) : w;
+    const ax = x+s[k]*al, az = z+s[k+1]*al, bx = u+s[k+2]*bl, bz = v+s[k+3]*bl;
+    const cx = x+s[k]*ar, cz = z+s[k+1]*ar, ex = u+s[k+2]*br, ez = v+s[k+3]*br;
     if (x===u && z===v) continue;
     lo = 0; hi = 1;
     const turning = mode==='wall' && own && (r.w>own.w || Math.abs((u-x)*dz-(v-z)*dx)>.08*length*Math.hypot(u-x,v-z));
-    const head = turning && k===0 && !meets(x-ax,z-az) && !meets(x+ax,z+az) ? 2.7 : 0;
-    const tail = turning && k+4===p.length && !meets(u-bx,v-bz) && !meets(u+bx,v+bz) ? 2.7 : 0;
-    if (!edge(x-ax,z-az,x+ax,z+az,head) || !edge(x+ax,z+az,u+bx,v+bz) ||
-        !edge(u+bx,v+bz,u-bx,v-bz,tail) || !edge(u-bx,v-bz,x-ax,z-az)) continue;
+    const nose = (r.kind<=K.tertiary ? CAR_SIZE.bus[0] : CAR_SIZE.van[0])+.4;
+    const head = turning && k===0 && !meets(ax,az) && !meets(cx,cz) ? nose : 0;
+    const tail = turning && k+4===p.length && !meets(bx,bz) && !meets(ex,ez) ? nose : 0;
+    if (!edge(ax,az,cx,cz,head) || !edge(cx,cz,ex,ez) ||
+        !edge(ex,ez,bx,bz,tail) || !edge(bx,bz,ax,az)) continue;
     if (mode!=='ground' && (hi-lo)*length<.01) continue;
     if (span || Number.isFinite(a[1])) {
       const difference = (t: number) => {

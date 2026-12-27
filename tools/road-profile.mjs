@@ -356,9 +356,15 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
   for (const r of roads) {
     const up = r.n.map(id=>Math.max(0,(height.get(id) ?? 0)-ground.get(id)));
     const p = [], n = [], y = [], lift = [];
-    // 仅保留原始点、坡脚和真正的变坡点。原来笔直的桥跨不会因地形采样而生成数倍几何。
+    // 保留原始点、坡脚和真正的变坡点。长直桥跨只在两端留下渐变断面。
     const keep = new Uint8Array(up.length);
     const at = i => ground.get(r.n[i])+(up[i]>.2 ? up[i] : 0);
+    const turn = i => {
+      if (!i || i===r.n.length-1 || adj.get(r.n[i]).length>2) return true;
+      const [x,z]=r.p[i], a=r.p[i-1], b=r.p[i+1];
+      return Math.abs((a[0]-x)*(b[1]-z)-(a[1]-z)*(b[0]-x)) >
+        .1*distance(a,r.p[i])*distance(b,r.p[i]);
+    };
     const profile = (a,b) => {
       if (b-a<2 || (!r.bridge && up[a]<=.2 && up[b]<=.2)) return;
       let error = .045, mid = 0;
@@ -373,6 +379,11 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
       if (r.n[i]<=firstSample && !moves.has(r.n[i]) && (up[i]>.2)===(up[i-1]>.2) && (up[i]>.2)===(up[i+1]>.2)) continue;
       keep[i] = 1;
       profile(last,i);
+      // 弯道加宽需在约 20 米内收回。若只保留两端，路肩会沿几百米的直桥一直延伸。
+      if (r.car && i-last>=4 && (r.bridge || up[last]>.2 || up[i]>.2)) {
+        if (turn(last)) keep[last+2] = 1;
+        if (turn(i)) keep[i-2] = 1;
+      }
       last = i;
     }
     for (let i=0; i<r.n.length; i++) if (keep[i]) {

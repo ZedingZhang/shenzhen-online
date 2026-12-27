@@ -35,7 +35,7 @@ export class Nav {
   edgesOf(road: number) { return this.edges.slice(this.first[road], this.first[road + 1]); }
   at(node: number) { return this.adj[node]; }
   /** 沿路里程 s、向右偏 off 处的位置；dir=-1 时按逆向取左右 */
-  pose(r: Road, s: number, dir: number, off: number, out: At): At {
+  pose(r: Road, s: number, dir: number, off: number, out: At, wideTurn = false): At {
     const c = this.cumOf(r), n = c.length; let i = 0; if (n > 8) { let lo = 0, hi = n - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (c[m] <= s) lo = m; else hi = m - 1; } i = lo; } else while (i < n - 2 && c[i + 1] < s) i++;
     const L = c[i + 1] - c[i] || 1, t = Math.min(1, Math.max(0, (s - c[i]) / L)), ax = r.p[i * 2], az = r.p[i * 2 + 1], ux = ((r.p[i * 2 + 2] - ax) / L) * dir, uz = ((r.p[i * 2 + 3] - az) / L) * dir;
     const side = r.side, k = i*2;
@@ -44,6 +44,18 @@ export class Nav {
     out.x = ax+(r.p[k+2]-ax)*t+nx*off;
     out.z = az+(r.p[k+3]-az)*t+nz*off;
     out.ux = ux; out.uz = uz;
+    // 量化后很短的一截折线也可能给车头带来十几度的突变。沿共享断面的法向行驶。
+    if (side && L<1.5 && r.deck?.[i]) {
+      const length = Math.hypot(nx,nz);
+      if (length>.1) { out.ux = nz/length; out.uz = -nx/length; }
+    }
+    // 窄回弯两段之间可能放不下一整辆公交。沿加宽后的单车道中部连贯转弯。
+    if (wideTurn && r.oneway && r.lanes===1 && r.shoulder) {
+      const w = r.shoulder;
+      const shift = ((w[k+1]-w[k])*(1-t)+(w[k+3]-w[k+2])*t)/2;
+      out.x -= out.uz*shift;
+      out.z += out.ux*shift;
+    }
     const span = r.spans?.[i];
     out.y = span ? deckHeight(span,out.x,out.z) ?? span.a[1]+(span.b[1]-span.a[1])*t : NaN;
     return out;

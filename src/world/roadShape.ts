@@ -1,5 +1,9 @@
 // 路面的横断面。偏移量以右侧为正，弯道、路段接缝和碰撞查询都使用同一条断面线。
 import type { City, Road } from './city';
+import { CAR_SIZE } from './vehicleSize.ts';
+
+// 同时供离线地图生成和运行时路网使用，顺序与地图中的道路种类一致。
+export const K = { motorway: 0, trunk: 1, primary: 2, secondary: 3, tertiary: 4, residential: 5, unclassified: 6, living: 7, service: 8, motorwayLink: 9, trunkLink: 10, primaryLink: 11, secondaryLink: 12, tertiaryLink: 13, busway: 14, pedestrian: 15, footway: 16, path: 17, cycleway: 18, steps: 19, track: 20 } as const;
 
 export type Point = [number, number, number];
 export interface DeckSeg {
@@ -47,6 +51,48 @@ function join(a: Arm, b: Arm, width: number) {
   b.r.side![b.i*2+1] = b.sign*z;
 }
 
+/** 左右各自收口，内弯不能和外弯同步外移，否则短回弯的两条内护栏会交叉。 */
+function shoulder(a: Arm, side: number, extra: number, keep: number) {
+  const {r,i,sign} = a;
+  if (extra<=0 || !r.deck?.[sign>0 ? i : i-1]) return;
+  const w = r.shoulder ??= new Float32Array(r.p.length);
+  let s = 0;
+  for (let k=i; k>=0 && k*2<w.length; k+=sign) {
+    // 折线中间的桥脚接回地面原宽。道路端点仍要和下一座桥共用断面。
+    const deck = r.deck[sign>0 ? k : k-1], end = !k || k*2+2===w.length;
+    if (!deck && !end) break;
+    const width = extra-Math.max(0,s-keep)/8;
+    if (width<=0) break;
+    const j = 2*k+Number(side>0);
+    if (end || (r.deck[k-1] && r.deck[k])) w[j] = Math.max(w[j],width);
+    if (!deck) break;
+    s += Math.hypot(r.p[(k+sign)*2]-r.p[k*2],r.p[(k+sign)*2+1]-r.p[k*2+1]);
+  }
+}
+
+/** 弯道两端按整车的横向投影留转弯空间。只移动桥边，普通车道中心仍沿原有路线。 */
+function bend(a: Arm, b: Arm, through=true) {
+  if ((!a.r.deck && !b.r.deck) || (a.r.oneway && b.r.oneway && a.sign===b.sign)) return;
+  const cos = -(a.x*b.x+a.z*b.z), sin = Math.abs(a.x*b.z-a.z*b.x);
+  if (cos<-.45 || sin<(through && a.r.w!==b.r.w ? .08 : .13)) return;
+  const kind = through ? Math.min(a.r.kind,b.r.kind) : Math.max(a.r.kind,b.r.kind);
+  const [hl,hw] = CAR_SIZE[kind<=K.tertiary ? 'bus' : 'van'];
+  const widen = (arm: Arm, other: Arm) => {
+    const {r,i,sign,x,z} = arm;
+    if (other.r.kind===K.service || !r.deck?.[sign>0 ? i : i-1]) return;
+    const outside = -Math.sign(x*other.z-z*other.x)*sign;
+    const lanes = r.oneway ? Math.max(1,r.lanes) : 2*Math.max(1,Math.floor(r.lanes/2));
+    const offset = (r.w-.8)*.5*(1-1/lanes);
+    const swing = hl*sin+hw*Math.abs(cos)+offset*(through ? 1 : Math.abs(cos));
+    const margin = other.length<hl || (through && r.w!==other.r.w) ? .95 : .35;
+    const extra = Math.min(hl*.58,swing+margin-(r.w/2+.13));
+    // 弯后车尾仍在转，直角弯保持一个车长再按 1:8 收窄。岔口已有横向路面可利用。
+    shoulder(arm,outside,extra,through ? hl*(1+sin) : 0);
+    if (!through) shoulder(arm,-outside,Math.min(1.65,extra),hl+1);
+  };
+  widen(a,b); widen(b,a);
+}
+
 export function prepareRoads(roads: Road[], cars: number) {
   const nodes = new Map<number,Arm[]>();
   for (const r of roads) {
@@ -57,7 +103,10 @@ export function prepareRoads(roads: Road[], cars: number) {
       if (!q) continue;
       side[i*2] = -q.sign*q.z;
       side[i*2+1] = q.sign*q.x;
-      if (a && b) join(a,b,r.w/2+.45);
+      if (a && b) {
+        join(a,b,r.w/2+.45);
+        if (r.kind<cars) bend(a,b);
+      }
     }
     for (let j=0; j<r.n.length; j+=2) {
       const i = r.n[j], node = r.n[j+1]*2+Number(r.kind>=cars);
@@ -71,24 +120,41 @@ export function prepareRoads(roads: Road[], cars: number) {
   }
   // 地图经常把同一弯道拆成两条不同方向的线。只给连续的道路拼接横断面。
   const widening = new Map<Road, [number,number]>();
+  const seams: [Arm,Arm][] = [];
+  const branches: [Arm,Arm][] = [];
   const endpoint = (a: Arm) => a.i===0 || a.i===a.r.p.length/2-1;
   for (const ends of nodes.values()) {
     if (ends.length<2) continue;
+    if (ends[0].r.kind<cars) for (let i=0;i<ends.length;i++) for (let j=0;j<i;j++) {
+      if (ends[i].r!==ends[j].r) bend(ends[i],ends[j],ends.length===2);
+    }
     let [a,b] = ends;
     if (ends.length>2) {
-      // 分合流时优先匹配最顺直、宽度最接近的两段主路，保留侧向匝道自己的切线。
+      // 分合流时优先接通较宽的主桥，让匝道从侧边合入。
       let score = -Infinity;
       for (const u of ends) for (const v of ends) {
         if (u.sign===v.sign || !u.r.oneway || !v.r.oneway || u.r===v.r || !endpoint(u) || !endpoint(v)) continue;
         const straight = -(u.x*v.x+u.z*v.z);
         if (straight<.95) continue;
-        const match = straight-.008*Math.abs(u.r.w-v.r.w);
+        const match = straight+.009*(u.r.w+v.r.w);
         if (match>score) { a=u; b=v; score=match; }
       }
-      if (score===-Infinity) continue;
+      if (score===-Infinity) {
+        // 一条连续的窄桥中途接出更宽的主路。窄桥保留原有切线，主路在节点向它对齐。
+        for (const u of ends) for (const v of ends) {
+          if (!endpoint(u) || endpoint(v) || u.sign===v.sign || !u.r.oneway || !v.r.oneway) continue;
+          if (u.r.w<=v.r.w || !u.r.deck?.[u.sign>0 ? u.i : u.i-1] || !v.r.deck?.[v.i] || !v.r.deck[v.i-1]) continue;
+          if (u.x*v.x+u.z*v.z<-.94) branches.push([u,v]);
+        }
+        continue;
+      }
     }
     if (a.r===b.r && a.i===b.i) continue;
     join(a,b,Math.max(a.r.w,b.r.w)/2+.45);
+    if (a.r.deck && b.r.deck && endpoint(a) && endpoint(b) && a.x*b.x+a.z*b.z<-.95) {
+      if (a.r.w!==b.r.w && ends.length>2) bend(a,b);
+      seams.push([a,b]);
+    }
     const [narrow,wide] = a.r.w<b.r.w ? [a,b] : [b,a];
     const {r,i,sign} = narrow, extra = (wide.r.w-r.w)/2;
     if (!extra || r.kind>=cars || !r.deck?.[sign===1 ? i : i-1] || !endpoint(narrow) ||
@@ -100,11 +166,14 @@ export function prepareRoads(roads: Road[], cars: number) {
   // 高架宽度变化时，沿较窄的桥逐渐拓宽边缘。短桥若两端都要拓宽，直接在两端宽度之间插值。
   for (const [r,[a,b]] of widening) {
     const p = r.p, side = r.side!, inset = r.inset = new Float32Array(p.length/2).fill(1);
+    const overhang = Math.min(CAR_SIZE.bus[0],Math.max(0,r.len-6*(a+b)));
+    const taper = Math.min(8,(r.len-overhang)/(a+b));
     let s = 0;
     for (let k=0; k<p.length; k+=2) {
       if (k) s += Math.hypot(p[k]-p[k-2],p[k+1]-p[k-1]);
       if (k && k+2<p.length && (!r.deck![k/2-1] || !r.deck![k/2])) continue;
-      const extra = r.len<=8*(a+b) ? a+(b-a)*s/r.len : Math.max(0,a-s/8,b-(r.len-s)/8);
+      const extra = r.len<=8*(a+b) ? a+(b-a)*s/r.len :
+        Math.max(0,a-Math.max(0,s-overhang)/taper,b-Math.max(0,r.len-s-overhang)/taper);
       if (extra<=0) continue;
       const ratio = 1+extra/(r.w/2+.45);
       inset[k/2] = 1/ratio;
@@ -112,14 +181,35 @@ export function prepareRoads(roads: Road[], cars: number) {
       side[k+1] *= ratio;
     }
   }
+  for (const [wide,narrow] of branches) {
+    const {r,i} = narrow;
+    bend(wide,narrow);
+    const scale = (r.inset?.[i] ?? 1)/(wide.r.inset?.[wide.i] ?? 1);
+    wide.r.side![wide.i*2] = r.side![i*2]*scale;
+    wide.r.side![wide.i*2+1] = r.side![i*2+1]*scale;
+    const extra = (wide.r.w-r.w)/2;
+    for (const side of [-1,1]) {
+      const width = extra+(wide.r.shoulder?.[wide.i*2+Number(side>0)] ?? 0);
+      shoulder(narrow,side,width,CAR_SIZE.bus[0]);
+      shoulder({...narrow,sign:-narrow.sign},side,width,0);
+    }
+  }
+  // 弯后第一小段若比渐变区短，在下一段接着收窄，保持护栏两端同宽。
+  for (const [a,b] of seams) for (const sign of [-1,1]) {
+    const u = a.sign*sign, v = -b.sign*sign;
+    const left = a.r.shoulder?.[a.i*2+Number(u>0)] ?? 0;
+    const right = b.r.shoulder?.[b.i*2+Number(v>0)] ?? 0;
+    if (left>right) shoulder(b,v,left,0);
+    if (right>left) shoulder(a,u,right,0);
+  }
 }
 
 /** 渐宽时只拓宽车行部分，边线距桥缘的距离不随宽度变化。 */
 export function lineOffset(r: Road, i: number, off: number) {
-  const scale = r.inset?.[i];
-  if (!scale || scale===1 || Math.abs(off)<r.w/2-.45) return off;
+  if (Math.abs(off)<r.w/2-.45) return off;
+  const scale = r.inset?.[i] ?? 1;
   const edge = Math.sign(off)*(r.w/2+.45);
-  return edge+(off-edge)*scale;
+  return edge+(off-edge+Math.sign(off)*(r.shoulder?.[2*i+Number(off>0)] ?? 0))*scale;
 }
 
 /** 坡脚随地面横坡收口，抬离地面后过渡到水平的桥梁横断面。 */
@@ -132,12 +222,15 @@ export function deckSegment(city: City, r: Road, i: number, hw: number): DeckSeg
   const a = center(i), b = center(i+1), L = Math.hypot(b[0]-a[0],b[2]-a[2]);
   if (L<.01) return;
   const edge = (c: Point,k: number,sign: number): Point => {
-    const x = c[0]+side[2*k]*hw*sign, z = c[2]+side[2*k+1]*hw*sign;
+    const off = lineOffset(r,k,hw*sign);
+    const x = c[0]+side[2*k]*off, z = c[2]+side[2*k+1]*off;
     const g = city.ground(c[0],c[2]), t = Math.max(0,1-(c[1]-.02-g)/1.5);
     return [x,c[1]+(city.ground(x,z)-g)*t,z];
   };
   const a0 = edge(a,i,-1), a1 = edge(a,i,1), b0 = edge(b,i+1,-1), b1 = edge(b,i+1,1);
-  const reach = Math.max(hw,Math.hypot(a0[0]-a[0],a0[2]-a[2]),Math.hypot(b0[0]-b[0],b0[2]-b[2]));
+  const reach = Math.max(hw,
+    Math.hypot(a0[0]-a[0],a0[2]-a[2]),Math.hypot(a1[0]-a[0],a1[2]-a[2]),
+    Math.hypot(b0[0]-b[0],b0[2]-b[2]),Math.hypot(b1[0]-b[0],b1[2]-b[2]));
   return { road:r.id,a,b,a0,a1,b0,b1,L,hw,reach,
     box:[Math.min(a0[0],a1[0],b0[0],b1[0]),Math.min(a0[2],a1[2],b0[2],b1[2]),
       Math.max(a0[0],a1[0],b0[0],b1[0]),Math.max(a0[2],a1[2],b0[2],b1[2])] };

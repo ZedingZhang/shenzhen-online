@@ -548,8 +548,8 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
           const h = .85, width = .32;
           const mix = (a: Point,b: Point,t: number): Point =>
             [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
-          const innerA = mix(p,A,width/hw*(r.inset?.[k] ?? 1));
-          const innerB = mix(q,B,width/hw*(r.inset?.[k+1] ?? 1));
+          const innerA = mix(p,A,width/Math.abs(lineOffset(r,k,s*hw))*(r.inset?.[k] ?? 1));
+          const innerB = mix(q,B,width/Math.abs(lineOffset(r,k+1,s*hw))*(r.inset?.[k+1] ?? 1));
           const cuts: Interval[] = [];
           overlaps(city,walls,r,p,q,'wall',cuts);
           // 长引道只在真正升起以后设墙，避免端头砌在人行道或辅路上。

@@ -1,7 +1,8 @@
 // 车流：在玩家周围的道路上生成车辆，按车道行驶、跟车、等红灯、在路口随机转向。
 import * as THREE from 'three';
-import type { City, Road } from './city';
+import { K, type City, type Road } from './city';
 import { deckHeight } from './roadShape';
+import { longVehicle, TurnSweep } from './trafficTurns';
 import { carSpeed, type At, type Edge, type Nav } from './nav';
 import { CAR_SIZE, CarPool, PAINTS, type CarType } from './vehicles';
 import type { Solids } from './solids';
@@ -17,7 +18,9 @@ import { clamp, damp, dampAngle, wrapPi } from '../util/math';
 
 export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: number; lane: number; off: number; s: number; x: number; z: number; y: number; yaw: number; pitch: number; v: number; cap: number; stuck: number; seed: number; hs: number; pedal: number; honk: number; braking: boolean; scan: number; shift: number; aim: number; body?: VehicleBody;
   damage?: Damage; rider?: Walker; fallen?: FallenBike; pickup?: number; path?: [number,number][];
+  next?: Turn;
 }
+interface Turn { e: Edge; dir: number; dot: number; weight: number }
 /** 其他会挡路的对象：玩家、行人 */
 export interface Block extends Walker { car?: Car; me?: boolean; walker?: boolean }
 const HL = (t: CarType) => CAR_SIZE[t][0], HW = (t: CarType) => CAR_SIZE[t][1];
@@ -36,7 +39,7 @@ export class Traffic {
   clear() {
     this.contacts.clear(this.solids);
     this.local.length = 0;
-    for (const c of this.cars) { c.on = false; c.body = c.rider = c.fallen = c.path = undefined; }
+    for (const c of this.cars) { c.on = false; c.next = c.body = c.rider = c.fallen = c.path = undefined; }
     this.candT = 0; this.grid.clear(); this.pool.group.children.forEach(o => { o.visible = false; });
   }
   /** 某方向的车道中心离路中线的距离（右为正） */
@@ -46,18 +49,125 @@ export class Traffic {
   private yAt(q: At, x: number, z: number) { return Number.isNaN(q.y) ? this.city.ground(x, z) : q.y; }
 
   private spawn(px: number, pz: number, cam: THREE.Camera, near: boolean) {
-    const c = this.cars.find((k, i) => i < this.n && !k.on); if (!c || !this.cand.length) return; const e = this.cand[Math.floor(Math.random() * this.cand.length)], r = e.r; if (!this.usable(r, c.type) || r.len < 25) return; const dir = r.oneway || Math.random() < 0.5 ? 1 : -1, s = e.s0 + Math.random() * e.len, lane = Math.floor(Math.random() * this.lanes(r)), off = this.laneOff(r, lane, c.type === 'scooter'), q = this.nav.pose(r, s, dir, off, this.q), d = Math.hypot(q.x - px, q.z - pz);
+    const c = this.cars.find((k,i)=>i<this.n && !k.on);
+    if (!c || !this.cand.length) return;
+    const e = this.cand[Math.floor(Math.random()*this.cand.length)], r = e.r;
+    if (!this.usable(r,c.type) || r.len<25) return;
+    const dir = r.oneway || Math.random()<.5 ? 1 : -1, s = e.s0+Math.random()*e.len;
+    const lane = Math.floor(Math.random()*this.lanes(r)), off = this.laneOff(r,lane,c.type==='scooter');
+    const q = this.nav.pose(r,s,dir,off,this.q,longVehicle(c.type)), d = Math.hypot(q.x-px,q.z-pz);
     if (d > 250 || d < (near ? 22 : 70)) return; const y = this.yAt(q, q.x, q.z); this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 170 && this.fr.intersectsSphere(this.sp) && Math.random() < 0.9) return; void cam; for (const b of this.around(q.x, q.z, 1)) if (Math.hypot(b.x - q.x, b.z - q.z) < 11) return;
     if (this.solids && !this.clearance(q.x,y,q.z,q.ux,q.uz,c.type,0)) return;
+    if (this.solids && longVehicle(c.type)) {
+      const body = this.farBody.set(c.type,{x:q.x,y,z:q.z},Math.atan2(q.ux,q.uz),0);
+      if (this.solids.vehicleContact(body,this.farHit)) return;
+    }
+    c.next = undefined;
     Object.assign(c, { on: true, body:undefined, damage:undefined, rider:undefined, fallen:undefined, path:undefined, pickup:0, scan:0, shift:0, aim:0, braking:false, e, dir, lane, off, s, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), pitch: 0, v: carSpeed(r) * 0.5, stuck: 0, hs: s }); this.put({ x: c.x, z: c.z, y, r: 1, vx: 0, vz: 0, car: c });
   }
   private put(b: Block) { const k = key(b.x, b.z), a = this.grid.get(k); if (a) a.push(b); else this.grid.set(k, [b]); }
   private around(x: number, z: number, n: number): Block[] { const o = this.nearby; o.length = 0; for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) { const a = this.grid.get(key(x + i * CELL, z + j * CELL)); if (a) o.push(...a); } return o; }
-  /** 选下一条边：优先直行和同级道路 */
+  /** 提前选定路口出口，避免减速时和真正转弯时各随机选择一次。 */
+  private nextTurn(c: Car): Turn | undefined {
+    const {e:from,dir} = c, node = dir>0 ? from.n1 : from.n0;
+    const long = longVehicle(c.type);
+    // 取进路口前的切线。节点本身可能已属于折线的下一段。
+    const h = this.nav.pose(from.r,dir>0 ? from.s1-.01 : from.s0+.01,dir,0,this.preview);
+    const hx = h.ux, hz = h.uz;
+    let total = 0, connector: Turn | undefined, across: Turn | undefined;
+    const turns: Turn[] = [];
+    for (const id of this.nav.at(node)) {
+      const e = this.nav.edges[id], d = e.n0===node ? 1 : -1;
+      if (e===from || (d<0 && e.r.oneway)) continue;
+      const allowed = this.usable(e.r,c.type);
+      if (!allowed) {
+        // 主路走到尽头时才借连接道驶离，避免在窄桥头强行掉头。公交不进小区支路。
+        const link = c.type==='bus' && this.usable(e.r,'van') && e.r.w>=5;
+        const access = c.type==='van' && e.r.kind===K.service && e.r.w>=4.5;
+        if (!link && !access) continue;
+      }
+      const ds = Math.min(4,e.len/2);
+      const q = this.nav.pose(e.r,d>0 ? e.s0+ds : e.s1-ds,d,0,this.preview);
+      const dot = q.ux*hx+q.uz*hz;
+      // 急转超过约 110° 的出口，长车没有足够的转弯半径。
+      if (dot<(long ? -.33 : -.75)) continue;
+      if (!allowed) {
+        if (!connector || dot>connector.dot) connector = {e,dir:d,dot,weight:0};
+        continue;
+      }
+      // 多车道优先从靠近出口的车道转弯，避免从最左侧横穿所有车道右转。
+      if (long && dot<.7 && (hx*q.uz-hz*q.ux>0 ? c.lane<this.lanes(from.r)-1 : c.lane>0)) {
+        if (!across || dot>across.dot) across = {e,dir:d,dot,weight:0};
+        continue;
+      }
+      const weight = (dot>.85 ? 5 : dot>.3 ? 1.6 : 1)*(e.r.kind<=4 ? 2 : e.r.kind<=6 ? .8 : e.r.kind===7 ? .15 : 1)*(e.r===from.r ? 1.6 : 1);
+      turns.push({e,dir:d,dot,weight});
+      total += weight;
+    }
+    if (!turns.length) {
+      if (across) return across;
+      if (connector) return connector;
+      return from.r.oneway ? undefined : {e:from,dir:-dir,dot:-1,weight:0};
+    }
+    let k = Math.random()*total;
+    return turns.find(o=>(k-=o.weight)<=0) ?? turns.at(-1);
+  }
+
+  private closestLane(r: Road, offset: number) {
+    let lane = 0;
+    for (let i=1;i<this.lanes(r);i++) {
+      if (Math.abs(this.laneOff(r,i,false)-offset)<Math.abs(this.laneOff(r,lane,false)-offset)) lane=i;
+    }
+    return lane;
+  }
+
   private turn(c: Car): boolean {
-    const node = c.dir > 0 ? c.e.n1 : c.e.n0, r = c.e.r, h = this.nav.pose(r, c.dir > 0 ? c.e.s1 : c.e.s0, c.dir, 0, this.q), hx = h.ux, hz = h.uz; let tot = 0; const o: [Edge, number, number][] = [];
-    for (const id of this.nav.at(node)) { const e = this.nav.edges[id]; if (e === c.e || !this.usable(e.r, c.type)) continue; const d = e.n0 === node ? 1 : -1; if (e.r.oneway && d < 0) continue; const q = this.nav.pose(e.r, d > 0 ? e.s0 + Math.min(4, e.len / 2) : e.s1 - Math.min(4, e.len / 2), d, 0, this.q), dot = q.ux * hx + q.uz * hz; if (dot < -0.75) continue; const w = (dot > 0.85 ? 5 : dot > 0.3 ? 1.6 : 1) * (e.r.kind <= 4 ? 2 : e.r.kind <= 6 ? 0.8 : e.r.kind === 7 ? 0.15 : 1) * (e.r === r ? 1.6 : 1); tot += w; o.push([e, d, w]); }
-    if (!o.length) { if (r.oneway) return false; c.dir *= -1; c.off = this.laneOff(r, c.lane, c.type === 'scooter'); return true; } let k = Math.random() * tot; for (const [e, d, w] of o) if ((k -= w) <= 0 || e === o[o.length - 1][0]) { c.e = e; c.dir = d; c.s = d > 0 ? e.s0 : e.s1; const n = this.lanes(e.r); c.lane = Math.min(c.lane, n - 1); if (Math.random() < 0.15) c.lane = Math.floor(Math.random() * n); return true; } return true;
+    const next = c.next ?? this.nextTurn(c);
+    c.next = undefined;
+    if (!next) return false;
+    const {e,dir} = next, n = this.lanes(e.r), long = longVehicle(c.type);
+    c.e = e; c.dir = dir; c.s = dir>0 ? e.s0 : e.s1;
+    c.lane = Math.min(c.lane,n-1);
+    if (long && next.dot>.7) c.lane = this.closestLane(e.r,c.off);
+    else if (!long && Math.random()<.15) c.lane = Math.floor(Math.random()*n);
+    return true;
+  }
+
+  private preview: At = {x:0,z:0,y:0,ux:0,uz:0};
+  private sweep = new TurnSweep();
+  private merge(c: Car, q: At) {
+    const {e,dir} = c, remain = dir>0 ? e.s1-c.s : c.s-e.s0;
+    const distance = Math.max(12,c.v*1.8);
+    if (remain>=distance) return;
+    const next = c.next ??= this.nextTurn(c);
+    if (!next || next.dot<.9 || next.e.r===e.r) return;
+    // 宽路并入窄路时提前靠向保留的车道。外扩的新车道在通过接缝后再进入。
+    const r = next.e.r, off = this.laneOff(r,this.closestLane(r,c.off),false);
+    const space = e.r.w/2-HW(c.type)-.25;
+    const t = 1-remain/distance, delta = (clamp(off,-space,space)-c.off)*t*t*(3-2*t);
+    q.x -= q.uz*delta;
+    q.z += q.ux*delta;
+  }
+
+  private cornerSpeed(c: Car, q: At, curvature: number, speed: number) {
+    // 按横向加速度和剩余制动距离限速，在车头进入转角前完成大部分减速。
+    const {e,dir} = c, remain = dir>0 ? e.s1-c.s : c.s-e.s0;
+    const brake = 3.8, horizon = c.v*c.v/(2*brake)+4;
+    let limit = Math.min(speed,Math.sqrt(2.8/Math.max(.001,Math.abs(curvature))));
+    if (remain<horizon) {
+      const next = c.next ??= this.nextTurn(c);
+      if (next && next.dot<.95) {
+        const radius = Math.max(6,5/Math.sqrt(2-2*next.dot));
+        limit = Math.min(limit,Math.sqrt(2.8*radius+2*brake*Math.max(0,remain-1)));
+      }
+    }
+    if (remain>1) {
+      const ds = Math.min(remain-.01,horizon);
+      const ahead = this.nav.pose(e.r,c.s+dir*ds,dir,0,this.preview);
+      const angle = Math.hypot(ahead.ux-q.ux,ahead.uz-q.uz);
+      if (angle>.15) limit = Math.min(limit,Math.sqrt(2.8*ds/angle+brake*ds));
+    }
+    return limit;
   }
 
   /** 先计算车流的油门、制动与转向。玩家与近车随后使用相同的物理时间步。 */
@@ -217,14 +327,27 @@ export class Traffic {
   private drive(c: Car, dt: number, clock: number, px: number, pz: number) {
     const d0 = Math.hypot(c.x - px, c.z - pz); if (d0 > 300) { c.on = false; return; } const r = c.e.r, sc = c.type === 'scooter', hl = HL(c.type), hw = HW(c.type), ux = Math.sin(c.yaw), uz = Math.cos(c.yaw); let top = Math.min(carSpeed(r) * c.cap, sc ? 7.5 : 24); if (c.type === 'bus') top = Math.min(top, 12);
     // 转弯减速
-    const look = 4.5 + Math.max(0,c.v) * 0.55 + (c.type === 'bus' ? 3 : 0);
+    const long = longVehicle(c.type);
+    const look = long ? Math.max(5.4,hl+1.35) : 4.5+Math.max(0,c.v)*.55;
     // 红灯：停止线在前方且还没越线
     let gap = Infinity; if (!sc || c.seed % 3) for (const [at, dir] of this.nav.stops(r)) if (dir === c.dir) { const g = (at - c.hs) * c.dir - hl; if (g > -1.2 && g < 45) { const q = this.nav.pose(r, at, dir, 0, this.q), sg = signal(Math.abs(q.ux) > Math.abs(q.uz) ? 0 : 1, clock); if (sg === 'r' || (sg === 'y' && g > c.v * 1.1)) gap = Math.min(gap, Math.max(0, g)); } }
     // 跟车与避让
     let lead = Infinity, lv = 0, me = false; const squeeze = c.stuck > 9 ? 0.55 : 1, rng = Math.min(3, 1 + Math.floor((Math.abs(c.v) * 1.7) / CELL)); for (const b of this.around(c.x + ux * c.v * 0.6, c.z + uz * c.v * 0.6, rng)) { if (b.car === c || Math.abs(b.y - c.y) > 2.6) continue; const dx = b.x - c.x, dz = b.z - c.z, f = dx * ux + dz * uz, l = Math.abs(dx * uz - dz * ux); if (f <= 0.3) continue; const br = b.car ? HW(b.car.type) : b.r, along = b.vx * ux + b.vz * uz; let w = (hw + br + 0.22) * squeeze; if (b.car) { const cd = Math.cos(b.car.yaw - c.yaw); if (cd < -0.6) { if (l > hw + br * 0.7) continue; } else if (Math.abs(cd) < 0.7) w += 0.9; if (c.stuck > 6 && c.seed < b.car.seed && Math.abs(cd) < 0.8) continue; } if (l > w + f * 0.02) continue; const g = f - hl - (b.car ? HL(b.car.type) * Math.max(0.42, Math.abs(Math.cos(b.car.yaw - c.yaw))) : b.r); if (g < lead) { lead = g; lv = Math.max(0, along); me = !!b.me; } }
     let v = top; const A = 3.4; if (gap < 60) v = Math.min(v, Math.sqrt(2 * A * Math.max(0, gap - 0.6))); if (lead < 60) v = Math.min(v, lv + Math.sqrt(2 * A * Math.max(0, lead - 1.9)) * (lv > 0.5 ? 0.75 : 1)); if (lead < 1.2) v = 0;
     // 沿车道追一个前方目标点
-    let q = this.nav.pose(r, c.s, c.dir, c.off, this.q), guard = 0; const tgt = this.laneOff(r, c.lane, sc); c.off = damp(c.off, tgt, 1.6, dt); while (Math.hypot(q.x - c.x, q.z - c.z) < look && guard++ < 24) { c.s += c.dir * 0.8; if (c.dir > 0 ? c.s >= c.e.s1 : c.s <= c.e.s0) { const old = c.e.r; if (!this.turn(c)) { c.on = false; return; } if (c.e.r !== old) c.off = this.laneOff(c.e.r, c.lane, sc); } q = this.nav.pose(c.e.r, c.s, c.dir, c.off, this.q); }
+    let q = this.nav.pose(r,c.s,c.dir,c.off,this.q,long), guard = 0;
+    const tgt = this.laneOff(r,c.lane,sc);
+    c.off = damp(c.off,tgt,1.6,dt);
+    while (Math.hypot(q.x-c.x,q.z-c.z)<look && guard++<24) {
+      c.s += c.dir*.8;
+      if (c.dir>0 ? c.s>=c.e.s1 : c.s<=c.e.s0) {
+        const old = c.e.r;
+        if (!this.turn(c)) { c.on = false; return; }
+        if (c.e.r!==old) c.off = this.laneOff(c.e.r,c.lane,sc);
+      }
+      q = this.nav.pose(c.e.r,c.s,c.dir,c.off,this.q,long);
+    }
+    if (long) this.merge(c,q);
     if (this.solids && d0 < 135) {
       c.scan -= dt;
       if (c.scan <= 0) {
@@ -235,12 +358,17 @@ export class Traffic {
       if (Math.abs(c.shift) > .15) v = Math.min(v,top*.74);
     } else c.aim = c.shift = 0;
     const want = Math.atan2(q.x+q.uz*c.shift-c.x,q.z-q.ux*c.shift-c.z), dy = wrapPi(want - c.yaw), D = Math.hypot(q.x - c.x, q.z - c.z); v = Math.min(v, top * clamp(1.25 - Math.abs(dy) * 1.5, 0.24, 1) + 0.8);
+    let curve = 2*Math.sin(dy)/Math.max(3,D);
+    if (long) {
+      curve = this.sweep.steer(this.solids,c,ux,uz,curve,q.y,dt);
+      v = this.cornerSpeed(c,q,curve,v);
+    }
     c.braking = v < c.v - 0.25 || (c.v < 0.3 && (gap < 3 || lead < 4));
     // 被撞后短暂后滑，刹稳后再恢复沿车道行驶。
     if (c.v < 0) c.v = Math.min(0,c.v+8*dt);
     else if (v > c.v) c.v = Math.min(v,c.v+(sc ? 2.6 : c.type === 'bus' ? 1.2 : 2.3)*dt);
     else c.v = Math.max(v,c.v-(c.v > .2 && lead < 3 ? 11 : 5.5)*dt);
-    c.yaw += clamp(2*Math.sin(dy)*c.v/Math.max(3,D),-1.6,1.6)*dt;
+    c.yaw += clamp(curve*c.v,-1.6,1.6)*dt;
     c.pedal += c.v*dt;
     if (c.v < .35) {
       if (gap > 6) c.stuck += dt;

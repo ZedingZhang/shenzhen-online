@@ -3966,10 +3966,10 @@ test('瓦片压缩后的反折轮廓不会把千平方米的草地三角形画�
   assert.deepEqual(surfacePolygons([square,hole],0,0),[[square,hole]]);
 });
 
-test('临海大道和海秀路桥头接回沥青，后海大桥保留水面和两侧护栏', async () => {
+test('临海大道、海秀路和春园路加宽桥头接回沥青，后海大桥保留水面和两侧护栏', async () => {
   const {Nav} = await load('world/nav'), {deckMesh} = await load('world/tilegen');
   const city = City.from(...mapFiles(),false), nav = new Nav(city);
-  for (const [x,z] of [[-4659.86,-15.88],[-4691.8,-2030.7]]) {
+  for (const [x,z] of [[-4659.86,-15.88],[-4691.8,-2030.7],[3701.346,-8749.679]]) {
     const t = city.tileOf(x,z), tile = buildTile(city,t);
     const u = x-city.bounds[0]-t%city.nx*city.tile, v = z-city.bounds[1]-Math.floor(t/city.nx)*city.tile;
     const faces = surfacesAt(tile.ground,u,v);
@@ -4080,6 +4080,91 @@ test('平行高架、辅路和宽度变化的接缝给整辆轿车留出空间',
         assert.equal(solids.vehicleContact(car,hit),undefined,`道路 ${id} 第 ${lane+1} 车道 ${at} 米处与护栏碰撞`);
       }
     }
+  }
+});
+
+async function turnFixture() {
+  const { Nav } = await load('world/nav'), { deckMesh } = await load('world/tilegen');
+  const { Traffic } = await load('world/traffic');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), solids = new Solids(city);
+  const roads = new Set([6012,6013,6015,7522,7542,7580,7640,7648,7658,16760,16847,17448,17449,
+    19266,19267,19405,19467,20820,20831,21166,23668,23698,23711,23713,25529,25534,25559,25571]);
+  const ids = city.decks.flatMap((d,i)=>roads.has(d.road) ? [i] : []);
+  const walls = deckMesh(city,ids,0,0).barriers;
+  assert.ok(walls.length && walls.every(Number.isFinite));
+  solids.addBarriers(walls);
+  return {city,nav,solids,traffic:new Traffic(city,nav,1,solids)};
+}
+
+test('急弯和并道口容得下整辆长车，回头弯内外两侧护栏仍能挡车', async () => {
+  const { VehicleBody } = await load('world/vehiclePhysics');
+  const {city,nav,solids,traffic} = await turnFixture();
+  const body = new VehicleBody(), hit = new Contact();
+  for (const [id,start,end] of [[6013,340,367],[6015,0,9],[6012,0,30],[7640,618,632],
+    [17448,134,182],[16847,0,19],[19467,258,280],[20820,26,39],[23698,0,24],[23713,20,30]]) {
+    const r = city.roads[id], type = r.kind<=4 ? 'bus' : 'van';
+    for (const dir of r.oneway ? [1] : [1,-1]) for (let lane=0;lane<traffic.lanes(r);lane++) {
+      const off = traffic.laneOff(r,lane,false);
+      for (let s=start;s<=end;s+=.25) {
+        const q = nav.pose(r,s,dir,off,{},true);
+        if (!Number.isFinite(q.y)) q.y = city.ground(q.x,q.z);
+        body.set(type,q,Math.atan2(q.ux,q.uz),0);
+        assert.ok(!solids.vehicleContact(body,hit),`${id} 第 ${lane+1} 车道 ${s} 米处擦护栏`);
+      }
+    }
+  }
+  const {a0,a1,b0,b1} = city.roads[6015].spans[0];
+  for (const [a,b] of [[a0,b0],[a1,b1]]) {
+    const [x,y,z] = a.map((v,i)=>(v+b[i])/2);
+    for (const t of [.1,.5,.9]) {
+      assert.ok(solids.push({x:a[0]+t*(b[0]-a[0]),z:a[2]+t*(b[2]-a[2])},y,.35));
+    }
+    body.set('bus',{x,y,z},0,0);
+    assert.ok(solids.vehicleContact(body,hit));
+    body.y -= 5;
+    assert.ok(!solids.vehicleContact(body,hit));
+  }
+});
+
+test('公交和厢式车从进弯到驶出不擦墙、不消失，近场物理和远处车流都能通过', async t => {
+  const {city,nav,solids,traffic} = await turnFixture();
+  const cam = new PerspectiveCamera(), c = traffic.cars[0];
+  traffic.setMax(1);
+  traffic.density = 0;
+  nav.stops = () => []; // 单车绿灯通行，排除等待信号灯的时间。
+  const contact = solids.vehicleContact.bind(solids);
+  solids.vehicleContact = (a,h) => {
+    const wall = contact(a,h);
+    assert.ok(!wall,`${c.type} 在道路 ${c.e.r.id} 上碰到护栏，侵入 ${h.depth} 米`);
+    return wall;
+  };
+  const random = t.mock.method(Math,'random',makeRng(101));
+  for (const [id,s,dir,lane,v,dist,exit] of [
+    [6013,332,1,0,11,65,6012], [7522,300,1,0,11,70,7542], [7640,597,1,0,11,56,7648],
+    [17448,111,1,0,11,87,17449], [19467,245,1,2,12,54,19405],
+    [21166,27.98,-1,1,12,49,19266], [23668,365.77,-1,0,11,52,23668], [23698,22,-1,0,7,36,23713],
+    [25529,.015,1,0,7,49,25534], [25559,30,-1,0,7,49,25571],
+  ]) for (const [fps,far] of [[20,0],[60,0],[30,70]]) {
+    traffic.clear();
+    random.mock.mockImplementation(makeRng(101));
+    const r = city.roads[id], type = r.kind<=4 ? 'bus' : 'van';
+    const e = nav.edgesOf(id).find(edge=>s>=edge.s0 && s<=edge.s1);
+    const off = traffic.laneOff(r,lane,false), q = nav.pose(r,s,dir,off,{},true);
+    const y = Number.isFinite(q.y) ? q.y : city.ground(q.x,q.z);
+    Object.assign(c,{on:true,type,e,dir,lane,off,s,hs:s,v,cap:1,x:q.x,y,z:q.z,yaw:Math.atan2(q.ux,q.uz),
+      pitch:0,stuck:0,seed:734,scan:0,aim:0,shift:0,damage:undefined,next:undefined});
+    let distance = 0;
+    for (let i=0; i<18*fps && distance<dist; i++) {
+      const {x,z} = c;
+      cam.position.set(x+far,y+4,z);
+      traffic.update(1/fps,i/fps,x+far,z,cam,[]);
+      assert.ok(c.on && !c.damage,`${id} 过弯中断或受损`);
+      distance += Math.hypot(c.x-x,c.z-z);
+    }
+    assert.ok(distance>=dist,`${id} 卡在弯中`);
+    assert.equal(c.e.r.id,exit);
+    const out = nav.pose(c.e.r,c.hs,c.dir,c.off,{},true);
+    assert.ok(Math.hypot(out.x-c.x,out.z-c.z)<3,`${id} 未回到出口车道`);
   }
 });
 
