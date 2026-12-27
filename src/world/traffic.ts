@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import type { City, Road } from './city';
 import { carSpeed, type At, type Edge, type Nav } from './nav';
 import { CAR_SIZE, CarPool, PAINTS, type CarType } from './vehicles';
-import { pushBox, type Solids } from './solids';
+import type { Solids } from './solids';
+import { Contact, pushBox } from './collision';
 import { VehicleBody, VehicleContacts } from './vehiclePhysics';
 import { walkerAt, type Walker } from './pedestrianPhysics';
 import type { Damage } from './damage';
@@ -193,24 +194,23 @@ export class Traffic {
     return 0;
   }
 
-  /** 近处按车身包络校正转弯切角，沿墙擦过时只吸收朝向障碍的速度。 */
-  private avoidContact(c:Car) {
-    const [hl,hw,h] = CAR_SIZE[c.type], axle = hl-hw;
-    const ux = Math.sin(c.yaw), uz = Math.cos(c.yaw);
-    for (let i = 1; i >= -1; i--) {
-      const x = c.x+i*ux*axle, z = c.z+i*uz*axle;
-      if (!this.obstructed(x,c.y,z,hw,h)) continue;
-      const dx = this.probe.x-x, dz = this.probe.z-z;
-      const depth = Math.hypot(dx,dz);
-      if (depth < .00001) continue;
-      const approach = -(ux*dx+uz*dz)/depth;
+  // 车流移出近场求解范围后复用同一轮廓，避免受损车辆在切换距离时突然弹离障碍。
+  private farBody = new VehicleBody();
+  private farHit = new Contact();
+  private avoidContact(c: Car) {
+    const a = this.farBody.set(c.type,c,c.yaw,c.v), q = this.farHit;
+    a.damage = c.damage;
+    for (let i=0;i<3;i++) {
+      if (!this.contacts.wallContact(a,this.city,q,false) && !this.solids?.vehicleContact(a,q)) break;
+      const approach = -(a.ux*q.nx+a.uz*q.nz);
       if (approach > .25) {
         c.v *= 1-approach*approach;
         c.braking = true;
       }
-      c.x += dx;
-      c.z += dz;
+      a.x += q.nx*(q.depth+1e-5);
+      a.z += q.nz*(q.depth+1e-5);
     }
+    c.x = a.x; c.z = a.z;
   }
 
   private drive(c: Car, dt: number, clock: number, px: number, pz: number) {
@@ -282,7 +282,7 @@ export class Traffic {
       const c = b.car;
       if (!c || !c.on || Math.abs(c.y - y) > 2 || c === hit) continue;
       const a = c.body ?? c;
-      if (pushBox(p,r,a.x,a.z,Math.sin(a.yaw),Math.cos(a.yaw),HL(c.type),HW(c.type))) hit = c;
+      if (pushBox(p,r,a.x,a.z,Math.sin(a.yaw),Math.cos(a.yaw),HL(c.type),HW(c.type),a.damage)) hit = c;
     }
     return hit;
   }

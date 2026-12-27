@@ -1,12 +1,12 @@
 // 车身在路面上的平动、偏航和接触。高度及俯仰仍由轮胎下的道路决定。
 import { dent, type Damage } from './damage';
 import { clamp } from '../util/math';
-import { boxContact, Contact, type Box } from './collision';
+import { boxContact, circleContact, Contact, type Box } from './collision';
 import { followSaddle, unbalance } from './riderPhysics';
-import { advanceWalker, hitWalker, separateRider, type Walker } from './pedestrianPhysics';
+import { advanceWalker, hitWalker, separateRider, walkerContact, type Walker } from './pedestrianPhysics';
 import { CAR_AXLES, CAR_MASS, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
 import type { StreetCar } from './parking';
-import { outsideMap, type City } from './city';
+import { inRing, outsideMap, Style, type Building, type City } from './city';
 import type { Solids } from './solids';
 
 interface Position { x:number; y:number; z:number }
@@ -50,8 +50,21 @@ export class VehicleBody implements Box {
   }
 }
 
-// 先消除几何重叠，再对仍在相向运动的接触点施加冲量。静物的逆质量和逆惯量为零。
-export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
+// 停着的车不能平移，仍会吸收冲量并更新车壳。
+interface FixedBody extends Box {
+  absorb?(impulse: number): Damage | undefined;
+}
+
+const residual = new Contact();
+function separate(a: VehicleBody, q: Contact, ma: number, mb: number, b?: VehicleBody) {
+  const correction = (q.depth+1e-5)/(ma+mb);
+  a.x += q.nx*correction*ma; a.z += q.nz*correction*ma;
+  if (b) { b.x -= q.nx*correction*mb; b.z -= q.nz*correction*mb; }
+}
+
+// 按碰撞瞬间的接触点计算冲量，按压溃后的实际轮廓消除重叠。静物的逆质量和逆惯量为零。
+export function collide(a: VehicleBody, q: Contact, other?: VehicleBody | FixedBody) {
+  const b = other instanceof VehicleBody ? other : undefined;
   const { nx,nz,x,z } = q;
   const ax = x-a.x, az = z-a.z, bx = b ? x-b.x : 0, bz = b ? z-b.z : 0;
   // 若轻车已经抵住障碍，下一轮应把位移分给后车，否则质量差会令轻车反复嵌入障碍。
@@ -61,18 +74,28 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
   const ia = pinnedA ? 0 : a.invInertia, ib = !b || pinnedB ? 0 : b.invInertia;
   const mass = ma+mb;
   if (!mass) return 0;
-  const correction = (q.depth+1e-5)/mass;
-  a.x += nx*correction*ma; a.z += nz*correction*ma;
-  if (b) { b.x -= nx*correction*mb; b.z -= nz*correction*mb; }
-  else { a.supportX = nx; a.supportZ = nz; }
+  if (!b) { a.supportX = nx; a.supportZ = nz; }
 
   const dx = a.vx+az*a.omega-(b ? b.vx+bz*b.omega : 0);
   const dz = a.vz-ax*a.omega-(b ? b.vz-bx*b.omega : 0);
   const closing = -(dx*nx+dz*nz);
-  if (closing <= 0) return 0;
+  if (closing <= 0) {
+    separate(a,q,ma,mb,b);
+    return 0;
+  }
   const an = az*nx-ax*nz, bn = bz*nx-bx*nz;
   const bounce = (ma && mb ? .12 : .055)*clamp((closing-2)/5);
   const normal = (1+bounce)*closing/(mass+an*an*ia+bn*bn*ib);
+  const beforeA = a.damage, beforeB = other?.damage;
+  if (!a.rider) a.damageAt(q,closing,normal*ma);
+  if (b && !b.rider) b.damageAt(q,closing,normal*mb);
+  if (other && 'absorb' in other && other.absorb) other.damage = other.absorb(normal);
+  if (other && (beforeA!==a.damage || beforeB!==other.damage)) {
+    // 塌下去的部分已经让出了空间，不再用原车长把车弹回去，也不重复施加冲量。
+    const remains = other.hl ? boxContact(a,other,residual) : circleContact(a,other.x,other.z,other.hw,residual);
+    if (remains) separate(a,residual,ma,mb,b);
+  } else separate(a,q,ma,mb,b);
+
   // 沿接触面的摩擦只消耗相对滑动。上限随法向冲量变化，掠过墙面不会像踩死刹车。
   const at = az*nz+ax*nx, bt = bz*nz+bx*nx;
   const slip = dx*nz-dz*nx+normal*(an*at*ia+bn*bt*ib);
@@ -93,13 +116,11 @@ export function collide(a: VehicleBody, q: Contact, b?: VehicleBody) {
   a.omega = clamp(a.omega+(an*normal+at*tangent)*ia,-2.8,2.8);
   a.impact = Math.max(a.impact,normal*ma);
   if (a.rider) unbalance(a,q,jx*ma,jz*ma,closing,b);
-  else a.damageAt(q,closing,normal*ma);
   if (b) {
     b.vx -= jx*mb; b.vz -= jz*mb;
     b.omega = clamp(b.omega-(bn*normal+bt*tangent)*ib,-2.8,2.8);
     b.impact = Math.max(b.impact,normal*mb);
     if (b.rider) unbalance(b,q,-jx*mb,-jz*mb,closing,a);
-    else b.damageAt(q,closing,normal*mb);
   }
   return normal;
 }
@@ -170,9 +191,49 @@ export class VehicleContacts {
     parking.version++;
   }
 
-  private walls(a: VehicleBody, city: City, corners: boolean) {
-    // 玩家车和被撞移的路边车再检查四个保险杠角，避免斜撞时车角伸进楼体。
-    const q = this.hit, p = this.probe;
+  private buildings: Building[] = [];
+  private edge = {x:0,z:0,ux:0,uz:1,hl:0,hw:0};
+  private wall = {...this.edge};
+  private candidate = new Contact();
+
+  /** 车身与楼体的有限墙段直接相交。窄墙角可进入凹陷，整面墙由仍突出的部位支撑。 */
+  wallContact(a: VehicleBody, city: City, q: Contact, corners = true) {
+    this.wall.hl = 0;
+    if (a.type && a.type!=='scooter') {
+      const rx = Math.abs(a.ux)*a.hl+Math.abs(a.uz)*a.hw;
+      const rz = Math.abs(a.uz)*a.hl+Math.abs(a.ux)*a.hw;
+      const x0 = a.x-rx, x1 = a.x+rx, z0 = a.z-rz, z1 = a.z+rz;
+      const edge = this.edge, hit = this.candidate;
+      q.depth = 0;
+      for (const b of city.buildingsIn(x0,z0,x1,z1,this.buildings)) {
+        if (b.style===Style.Canopy || b.box[0]>x1 || b.box[2]<x0 || b.box[1]>z1 || b.box[3]<z0 ||
+            a.y>b.base+b.h-.3 || a.y+a.height<b.base+b.min) continue;
+        // 读档或重叠生成在楼内时，仍用建筑的内外判定找最近的出口。
+        if (inRing(b.rings[0],a.x,a.z) && !b.rings.some((r,i)=>i>0 && inRing(r,a.x,a.z))) {
+          return this.probeWalls(a,city,q,corners);
+        }
+        for (const r of b.rings) for (let i=0,j=r.length-2;i<r.length;j=i,i+=2) {
+          const x = r[j], z = r[j+1], ex = r[i], ez = r[i+1];
+          if (Math.max(x,ex)<x0 || Math.min(x,ex)>x1 || Math.max(z,ez)<z0 || Math.min(z,ez)>z1) continue;
+          const len = Math.hypot(ex-x,ez-z);
+          if (len<1e-6) continue;
+          edge.x = (x+ex)*.5; edge.z = (z+ez)*.5;
+          edge.ux = (ex-x)/len; edge.uz = (ez-z)/len; edge.hl = len*.5;
+          if (boxContact(a,edge,hit) && hit.depth>q.depth) {
+            Object.assign(q,hit);
+            Object.assign(this.wall,edge);
+          }
+        }
+      }
+      return q.depth>0;
+    }
+    return this.probeWalls(a,city,q,corners);
+  }
+
+  private probeWalls(a: VehicleBody, city: City, q: Contact, corners: boolean) {
+    this.wall.hl = 0;
+    // 两轮车用圆弧近似车头车尾。车心已在楼内时，沿建筑外法线推出。
+    const p = this.probe;
     q.depth = 0;
     for (let i=0;i<(corners ? PROBES.length : 3);i++) {
       const [forward,side] = PROBES[i], r = side ? .24 : a.hw;
@@ -185,9 +246,18 @@ export class VehicleContacts {
       q.depth = d; q.nx = dx/d; q.nz = dz/d;
       q.x = x-r*q.nx; q.z = z-r*q.nz;
     }
-    if (!q.depth) return false;
-    collide(a,q);
-    return true;
+    return q.depth>0;
+  }
+
+  /** 修车会恢复原长和原宽。只试放完整车身，不施加冲量、不挤走行人。 */
+  canRepair(a: VehicleBody, city: City, solids?: Solids) {
+    if (!a.type || a.type==='scooter') return false;
+    const intact = new VehicleBody().set(a.type,a,a.yaw,0), q = this.hit;
+    if (this.wallContact(intact,city,q) || solids?.vehicleContact(intact,q)) return false;
+    const blocked = (b: VehicleBody) => a!==b && a.y<=b.y+b.lift+b.height &&
+      a.y+a.height>=b.y+b.lift && boxContact(intact,b);
+    if (this.cars.some(blocked) || this.sliding.some(blocked)) return false;
+    return !this.people.some(p=>Math.abs(a.y-p.y)<=1.5 && walkerContact(intact,p,q));
   }
 
   step(dt: number, city: City, solids?: Solids, controlled?: VehicleBody | Walker, wet = 0, bike?: SlidingBody) {
@@ -224,7 +294,10 @@ export class VehicleContacts {
       }
       // 每轮最后执行静物与行人约束，后处理的重车也不会把前车推到行人身上。
       for (const a of cars) {
-        if (this.walls(a,city,a===player || a instanceof DisplacedCar)) overlap = true;
+        if (this.wallContact(a,city,this.hit,a===player || a instanceof DisplacedCar)) {
+          collide(a,this.hit,this.wall.hl ? this.wall : undefined);
+          overlap = true;
+        }
         const q = this.hit, obstacle = solids?.vehicleContact(a,q);
         if (solids && obstacle) {
           const into = -(a.vx*q.nx+a.vz*q.nz+a.omega*((q.z-a.z)*q.nx-(q.x-a.x)*q.nz));
@@ -234,17 +307,19 @@ export class VehicleContacts {
             cars.push(b);
             collide(a,q,b);
           } else {
-            const impulse = collide(a,q);
-            // 未被撞移的路边车和玩家停放的车辆仍要在接触一侧留下凹痕。
             const owner = obstacle.owner ?? obstacle.car;
-            if (owner && impulse>0) {
+            if (owner && into>0) {
+              // 两边的车损先一起生效，再由同一次求解决定还需退多少。车位索引只读。
               const type = 'code' in owner ? parkedType(owner.code) : owner.type;
-              const damage = dent(obstacle,q,owner.damage,into,impulse/CAR_MASS[type]);
-              if (damage && damage!==owner.damage) {
-                if (obstacle.car) solids.parking.damage(obstacle.car,damage);
-                else owner.damage = damage;
-              }
-            }
+              collide(a,q,{...obstacle,absorb(impulse) {
+                const damage = dent(obstacle,q,owner.damage,into,impulse/CAR_MASS[type]);
+                if (damage && damage!==owner.damage) {
+                  if (obstacle.car) solids.parking.damage(obstacle.car,damage);
+                  else owner.damage = damage;
+                }
+                return damage;
+              }});
+            } else collide(a,q,obstacle);
           }
           overlap = true;
         }

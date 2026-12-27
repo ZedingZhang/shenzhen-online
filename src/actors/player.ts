@@ -8,7 +8,7 @@ import { B } from './figure';
 import { footGround } from './walk';
 import { Chassis, playerAxles, bikeBrake } from './dynamics';
 import { VehicleBody, VehicleContacts } from '../world/vehiclePhysics';
-import { drivePower, type Damage } from '../world/damage';
+import { drivePower, panelInset, type Damage } from '../world/damage';
 import { mountRider } from '../world/riderPhysics';
 import { walkerAt, type Reaction, type Walker } from '../world/pedestrianPhysics';
 import { impactPose } from './impactPose';
@@ -133,6 +133,11 @@ export class Player {
   }
   get canDismount() {
     return !this.reaction && !!this.ride && (this.driving ? this.groundSpeed < .8 && Math.abs(this.chassis.yawRate)<.35 : this.groundSpeed < 2.5);
+  }
+  repairCar() {
+    if (!this.ride?.damage || !this.canDismount || !this.contacts.canRepair(this.body,this.w.city,this.w.solids)) return false;
+    this.ride.damage = this.body.damage = undefined;
+    return true;
   }
   get sheltered() {
     const {x,y,z} = this.pos;
@@ -462,7 +467,9 @@ export class Player {
     a.x += (fx*forward+fz*lateral)*dt;
     a.z += (fz*forward-fx*lateral)*dt;
     this.contacts.step(dt,C,this.w.solids,a,wet);
-    const { x:X,z:Z,ux,uz } = a, f = v < 0 ? -hl : hl;
+    const { x:X,z:Z,ux,uz } = a;
+    const inset = a.damage ? panelInset(a.damage,v<0 ? 1 : 0,0,a.hw) : 0;
+    const f = v<0 ? inset-hl : hl-inset;
     let hit = a.impact;
     const water = this.blocked(X, Z) || this.blocked(X + ux * f, Z + uz * f);
     const ground = C.heightAt(X, Z, y + .3);

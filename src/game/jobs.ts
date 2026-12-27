@@ -177,7 +177,7 @@ export class Jobs {
         const q = { x: x + Math.sin(yaw)*step*(hl-hw), z: z + Math.cos(yaw)*step*(hl-hw) };
         if ((q.x-p.x)**2 + (q.z-p.z)**2 < (hw+.68)**2 || C.wet(q.x,q.z)) return false;
         // 正在开的车已从停车碰撞中移除。叫车时也要避开它的车头和车尾。
-        if (driving && carReach({ ...q,y },p,driving.yaw,driving.type) < hw+.07) return false;
+        if (driving && carReach({ ...q,y },p,driving.yaw,driving.type,driving.damage) < hw+.07) return false;
         if (Math.abs(C.heightAt(q.x,q.z,y)-y) > .55 || C.resolve(q,y,hw+.07,h) ||
             g.world.solids.push(q,y,hw+.07) || g.traffic.push(q,y,hw+.07)) return false;
       }

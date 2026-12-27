@@ -1,4 +1,5 @@
 // 把玩家的近光、制动灯和倒车灯投到路面与墙上。无需为每盏车灯再渲染一次场景。
+import { CRUSH } from './damage';
 import { smooth } from '../util/math';
 import { Vector4 } from 'three';
 import type { Player } from '../actors/player';
@@ -23,8 +24,8 @@ export function aimLights(p: Player | null, night = 0, wet = 0) {
     for (let i=0;i<4;i++) {
       const end = i<2 ? 0 : 1, side = i%2 ? 3 : 2;
       const x = (side===2 ? 1 : -1)*.62, z = (end===0 ? 1 : -1)*(hl-.08);
-      const front = damage.depth[end]*(1-smooth(.03,1.42,Math.abs(x-damage.at[end]*hw)));
-      const across = damage.depth[side]*(1-smooth(.03,1.58,Math.abs(z-damage.at[side]*hl)));
+      const front = damage.depth[end]*(1-smooth(CRUSH.flat,CRUSH.endRadius,Math.abs(x-damage.at[end]*hw)));
+      const across = damage.depth[side]*(1-smooth(CRUSH.flat,CRUSH.sideRadius,Math.abs(z-damage.at[side]*hl)));
       lamps.setComponent(i,1-smooth(.25,.48,Math.max(front,across*.55)));
     }
   }

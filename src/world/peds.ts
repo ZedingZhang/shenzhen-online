@@ -10,7 +10,8 @@ import { walkerAt } from './pedestrianPhysics';
 import { CLIP, CrowdMesh } from '../actors/crowdmesh';
 import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
 import { FootPath } from './footPath';
-import { pushBox, Solids } from './solids';
+import { Solids } from './solids';
+import { pushBody } from './collision';
 import type { VehicleBody } from './vehiclePhysics';
 
 interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; dodge: number; body?: Block; path: [number,number][] }
@@ -248,10 +249,10 @@ export class Peds {
     if (this.solids.push(o,p.y,.3)) C.resolve(o,p.y,.3);
     // 车在本帧已走完，行人这一步也不得踏进车身。贴墙时退回上个合法落脚点。
     const carHit = car && md < 5 && Math.abs(p.y-car.y)<1.5 &&
-      pushBox(o,.36,car.x,car.z,car.ux,car.uz,car.hl,car.hw);
+      pushBody(o,.36,car);
     const other = md < 40 && traffic.cars.length && traffic.push(o,p.y,.36);
     if ((carHit || other) && (C.resolve(o,p.y,.3) || this.solids.push(o,p.y,.3) ||
-        (other && car && Math.abs(p.y-car.y)<1.5 && pushBox(o,.35,car.x,car.z,car.ux,car.uz,car.hl,car.hw)))) {
+        (other && car && Math.abs(p.y-car.y)<1.5 && pushBody(o,.35,car)))) {
       o.x = p.x; o.z = p.z;
     }
     const moved = Math.hypot(o.x-p.x,o.z-p.z);

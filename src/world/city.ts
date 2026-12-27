@@ -260,7 +260,12 @@ export class City {
     }
     return t;
   }
-  buildingsIn(x0: number, z0: number, x1: number, z1: number) { const o: Building[] = []; for (const i of this.bGrid.near(x0, z0, x1, z1)) o.push(this.buildings[i]); return o; }
+  buildingsIn(x0: number, z0: number, x1: number, z1: number, out: Building[] = []) {
+    out.length = 0;
+    this.nearbyWalls.clear();
+    for (const i of this.bGrid.near(x0,z0,x1,z1,this.nearbyWalls)) out.push(this.buildings[i]);
+    return out;
+  }
 
   // ---------------------------------------------------------------- 道路与地点
   roadsIn(x0: number, z0: number, x1: number, z1: number) { return this.rGrid.near(x0, z0, x1, z1); }

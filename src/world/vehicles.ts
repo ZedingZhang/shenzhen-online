@@ -328,7 +328,7 @@ function batchGeometry(t: CarType) {
 
 type Batch = {
   mesh: THREE.InstancedMesh; lamp: THREE.InstancedBufferAttribute; reg: THREE.InstancedBufferAttribute;
-  crush?: THREE.InstancedBufferAttribute; locus?: THREE.InstancedBufferAttribute; damaged: boolean;
+  crush?: THREE.InstancedBufferAttribute; locus?: THREE.InstancedBufferAttribute;
 };
 let fleetDamaged: THREE.MeshStandardMaterial | undefined, fleetDepth: THREE.MeshDepthMaterial | undefined;
 let fleetMaterial: THREE.MeshStandardMaterial | undefined;
@@ -344,52 +344,61 @@ export class CarPool {
   private v = new THREE.Vector3();
   private eye = new THREE.Vector3();
 
-  constructor(types: CarType[], max: number) {
-    const material = fleetMaterial ??= trimMaterial();
+  constructor(types: CarType[], private max: number) {
     for (const t of types) {
-      this.batches.set(t, batchGeometry(t).map((base, level) => {
-        // 停放车和车流共享顶点，只有变换、灯态和颜色分别更新。
-        const geo = new THREE.BufferGeometry();
-        for (const k in base.attributes) geo.setAttribute(k, base.attributes[k]);
-        const lamp = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3).setUsage(THREE.DynamicDrawUsage);
-        // 编号每段只有 15 位。远景和两轮车没有牌面，所有实例复用一个零值。
-        const shared = !!level || t==='scooter';
-        const reg = new THREE.InstancedBufferAttribute(new Uint16Array(shared ? 3 : max*3),3,false,shared ? max : 1);
-        if (!shared) reg.setUsage(THREE.DynamicDrawUsage);
-        geo.setAttribute('lamp', lamp);
-        geo.setAttribute('registration',reg);
-        const mesh = new THREE.InstancedMesh(geo, material, max);
-        mesh.frustumCulled = false;
-        mesh.castShadow = mesh.receiveShadow = !level;
-        mesh.count = 0;
-        mesh.visible = false;
-        mesh.setColorAt(0, this.c.set(0xffffff));
-        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
-        this.group.add(mesh);
-        const batch: Batch = {mesh,lamp,reg,damaged:false};
-        if (!shared) {
-          const [hl,hw] = CAR_SIZE[t];
-          const crush = batch.crush = new THREE.InstancedBufferAttribute(new Uint8Array(max*4),4,true);
-          const locus = batch.locus = new THREE.InstancedBufferAttribute(new Int8Array(max*4),4,true);
-          geo.setAttribute('crush',crush.setUsage(THREE.DynamicDrawUsage));
-          geo.setAttribute('locus',locus.setUsage(THREE.DynamicDrawUsage));
-          geo.setAttribute('shellSize',new THREE.InstancedBufferAttribute(new Float32Array([hw,hl]),2,false,max));
-        }
-        return batch;
-      }));
+      const [near,far] = batchGeometry(t);
+      this.batches.set(t,[this.createBatch(t,near,false),this.createBatch(t,far,true)]);
     }
   }
+
+  private createBatch(t: CarType, base: G, far: boolean, damaged = false) {
+    const max = this.max;
+    const material = damaged ? fleetDamaged ??= crumple(trimMaterial()) : fleetMaterial ??= trimMaterial();
+    // 停放车和车流共享顶点，只有变换、灯态和颜色分别更新。
+    const geo = new THREE.BufferGeometry();
+    geo.setIndex(base.index);
+    for (const k in base.attributes) geo.setAttribute(k, base.attributes[k]);
+    const lamp = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    // 编号每段只有 15 位。远景和两轮车没有牌面，所有实例复用一个零值。
+    const shared = far || t==='scooter';
+    const reg = new THREE.InstancedBufferAttribute(new Uint16Array(shared ? 3 : max*3),3,false,shared ? max : 1);
+    if (!shared) reg.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('lamp', lamp);
+    geo.setAttribute('registration',reg);
+    const mesh = new THREE.InstancedMesh(geo, material, max);
+    mesh.frustumCulled = false;
+    mesh.castShadow = mesh.receiveShadow = !far;
+    mesh.count = 0;
+    mesh.visible = false;
+    mesh.setColorAt(0, this.c.set(0xffffff));
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(mesh);
+    const batch: Batch = {mesh,lamp,reg};
+    if (damaged) {
+      mesh.customDepthMaterial = fleetDepth ??= crumple(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking}));
+      const [hl,hw] = CAR_SIZE[t];
+      const crush = batch.crush = new THREE.InstancedBufferAttribute(new Uint8Array(max*4),4,true);
+      const locus = batch.locus = new THREE.InstancedBufferAttribute(new Int8Array(max*4),4,true);
+      geo.setAttribute('crush',crush.setUsage(THREE.DynamicDrawUsage));
+      geo.setAttribute('locus',locus.setUsage(THREE.DynamicDrawUsage));
+      geo.setAttribute('shellSize',new THREE.InstancedBufferAttribute(new Float32Array([hw,hl]),2,false,max));
+    }
+    return batch;
+  }
+
   begin(eye: THREE.Vector3) {
     this.eye.copy(eye);
-    for (const pair of this.batches.values()) for (const b of pair) {
-      b.mesh.count = 0; b.damaged = false;
-    }
+    for (const batches of this.batches.values()) for (const b of batches) b.mesh.count = 0;
   }
   add(t: CarType, x: number, y: number, z: number, yaw: number, pitch: number, bank: number, color: number, lit = true, braking = false, plateKey = color, damage?: Damage) {
     const pos = this.v.set(x, y, z);
     const near = pos.distanceToSquared(this.eye)<72**2;
-    const batch = this.batches.get(t)![near ? 0 : 1];
+    const batches = this.batches.get(t)!;
+    // 只细分附近确实受损的车。平直的格栅、车牌和保险杠也能一起向内弯曲。
+    const batch = near && damage && t!=='scooter'
+      ? batches[2] ??= this.createBatch(t,panelGeometry(batchGeometry(t)[0],true),false,true)
+      : batches[near ? 0 : 1];
     const { mesh, lamp, reg, crush, locus } = batch;
     const i = mesh.count;
     if (i >= mesh.instanceMatrix.count) return;
@@ -401,30 +410,19 @@ export class CarPool {
       const id = registration(t,plateKey,this.reg);
       reg.setXYZ(i,id.x,id.y,id.z);
     }
-    if (crush && locus) {
-      if (damage) {
-        batch.damaged = true;
-        const d = damage.depth, p = damage.at;
-        crush.setXYZW(i,d[0],d[1],d[2],d[3]);
-        locus.setXYZW(i,p[0],p[1],p[2],p[3]);
-      } else crush.setXYZW(i,0,0,0,0);
+    if (damage && crush && locus) {
+      const d = damage.depth, p = damage.at;
+      crush.setXYZW(i,d[0],d[1],d[2],d[3]);
+      locus.setXYZW(i,p[0],p[1],p[2],p[3]);
     }
     mesh.count++;
   }
   end() {
-    for (const pair of this.batches.values()) for (const { mesh, lamp, reg, damaged, crush, locus } of pair) {
+    for (const batches of this.batches.values()) for (const { mesh, lamp, reg, crush, locus } of batches) {
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;
-      // 没有损伤时仍走原着色器，不向 GPU 上传额外的实例数据。
-      if (damaged) {
-        mesh.material = fleetDamaged ??= crumple(trimMaterial());
-        mesh.customDepthMaterial = fleetDepth ??= crumple(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking}));
-      } else {
-        mesh.material = fleetMaterial!;
-        mesh.customDepthMaterial = undefined;
-      }
       const attrs = [mesh.instanceMatrix,mesh.instanceColor!,lamp,reg];
-      if (damaged) attrs.push(crush!,locus!);
+      if (crush && locus) attrs.push(crush,locus);
       for (const a of attrs) {
         if (a.usage === THREE.StaticDrawUsage) continue;
         a.clearUpdateRanges();

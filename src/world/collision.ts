@@ -1,16 +1,19 @@
 // 水平面接触。局部 +Z 向前，+X 向左，法线始终从第二个物体指向第一个。
 import { clamp } from '../util/math';
+import { carOutline, outlineContact, pushOutline } from './carOutline';
+import type { Damage } from './damage';
 
 interface Point { x: number; z: number }
-export interface Box extends Point { ux: number; uz: number; hl: number; hw: number }
+export interface Box extends Point { ux: number; uz: number; hl: number; hw: number; damage?: Damage }
 export class Contact {
   x = 0; z = 0; nx = 0; nz = 0; depth = 0;
 }
 
-/** 圆与有方向矩形的最小分离位移。外角为圆角，沿车尾擦过不会撞上虚空。 */
-export function pushBox(p: Point, r: number, x: number, z: number, ux: number, uz: number, hl: number, hw: number) {
+/** 圆先与完整包围盒粗测，受损车辆再按凹面计算所需分离位移。 */
+export function pushBox(p: Point, r: number, x: number, z: number, ux: number, uz: number, hl: number, hw: number, damage?: Damage) {
   const dx = p.x - x, dz = p.z - z, f = dx * ux + dz * uz, l = dx * uz - dz * ux;
   if (Math.abs(f) >= hl + r || Math.abs(l) >= hw + r) return false;
+  if (damage) return pushOutline(p,r,carOutline(damage,hl,hw),l,f,ux,uz);
   let a = f - clamp(f, -hl, hl), b = l - clamp(l, -hw, hw);
   const d2 = a * a + b * b;
   if (d2 >= r * r) return false;
@@ -27,9 +30,13 @@ export function pushBox(p: Point, r: number, x: number, z: number, ux: number, u
   return true;
 }
 
+export function pushBody(p: Point, r: number, a: Box) {
+  return pushBox(p,r,a.x,a.z,a.ux,a.uz,a.hl,a.hw,a.damage);
+}
+
 export function circleContact(a: Box, x: number, z: number, r: number, hit: Contact) {
   hit.x = x; hit.z = z;
-  if (!pushBox(hit,r,a.x,a.z,a.ux,a.uz,a.hl,a.hw)) return false;
+  if (!pushBody(hit,r,a)) return false;
   const dx = x-hit.x, dz = z-hit.z;
   hit.depth = Math.hypot(dx,dz);
   if (hit.depth < 1e-8) return false;
@@ -55,6 +62,7 @@ export function boxContact(a: Box, b: Box, hit?: Contact) {
   const bl = b.hw+c*a.hw+s*a.hl-Math.abs(dx*b.uz-dz*b.ux);
   const depth = Math.min(af,al,bf,bl);
   if (depth <= 0) return false;
+  if (a.damage || b.damage) return outlineContact(a,b,hit);
   if (!hit) return true;
   // a 是参考面时，接触点是 b 轮廓向 a 的投影；反过来同理。
   const first = depth === af || depth === al;

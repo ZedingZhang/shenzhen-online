@@ -8,6 +8,25 @@ export interface Damage {
   at: number[];
 }
 
+// 渲染和碰撞共用，长度单位为米。前后沿车宽衰减，左右沿车长衰减。
+export const CRUSH = {
+  flat: .03, endRadius: 1.42, sideRadius: 1.58,
+  edge: .04, endBand: 1.22, sideBand: .65,
+  endBase: .075, endGain: .32, sideBase: .024, sideGain: .095,
+  axle: .6, archStart: .22, archEnd: .62, archMin: .31,
+} as const;
+
+/** 保险杠和门板接触高度上的压入量。轮拱附近保留轮胎所占的空间。 */
+export function panelInset(d: Damage, panel: number, along: number, half: number) {
+  const level = d.depth[panel];
+  if (!level) return 0;
+  const c = CRUSH, end = panel<2;
+  const profile = 1-smooth(c.flat,end ? c.endRadius : c.sideRadius,Math.abs(along-d.at[panel]*half));
+  if (end) return level*profile*(c.endBase+c.endGain*level);
+  const arch = smooth(c.archStart,c.archEnd,Math.abs(Math.abs(along)-c.axle*half));
+  return level*profile*(c.sideBase+c.sideGain*level)*(c.archMin+(1-c.archMin)*arch);
+}
+
 export function validDamage(d?: Damage) {
   return !!d && Array.isArray(d.depth) && Array.isArray(d.at) && d.depth.length===4 && d.at.length===4 &&
     d.depth.every(n=>Number.isFinite(n) && n>=0 && n<=1) &&

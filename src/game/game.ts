@@ -419,7 +419,7 @@ export class Game {
     const label = (type:string) => '开车 · ' + (type === 'van' ? '面包车' : type === 'suv' ? 'SUV' : '轿车');
     const range = 1.45;
     for (const r of [this.car,this.streetCar]) if (r) {
-      const d = carReach(pos,r.pos,r.yaw,r.type);
+      const d = carReach(pos,r.pos,r.yaw,r.type,r.damage);
       if (d < range && w.city.ray(pos.x,pos.y+1,pos.z,r.pos.x,r.pos.y+1,r.pos.z) === 1)
         add(d,r === this.car ? '开车 · 租用车辆' : label(r.type),() => this.board(r));
     }
@@ -659,8 +659,8 @@ export class Game {
     const ride = this.player.ride;
     if (ride?.damage && I.hit('KeyR')) {
       if (!this.player.canDismount) this.ui.toast('停稳后才能修车');
+      else if (!this.player.repairCar()) this.ui.toast('车身周围空间不足，挪开一点再修车');
       else {
-        ride.damage = this.player.body.damage = undefined;
         this.audio.click();
         this.ui.toast('车辆已修复','good');
         this.save();

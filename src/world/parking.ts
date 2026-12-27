@@ -1,4 +1,5 @@
 import type { Damage } from './damage';
+import { carOutline, outlineDistance } from './carOutline';
 import { CAR_SIZE, type CarType } from './vehicleSize';
 
 export interface StreetCar {
@@ -59,10 +60,12 @@ export class StreetParking {
 }
 
 /** 到车身边缘的距离。两车并排时优先选最近一辆，桥上桥下分开判断。 */
-export function carReach(p: { x:number; y:number; z:number }, q: { x:number; y:number; z:number },
-    yaw: number, type: CarType) {
+export function carReach(p: { x:number; y:number; z:number }, q: { x:number; y:number; z:number; damage?:Damage },
+    yaw: number, type: CarType, damage = q.damage) {
   const [hl,hw] = CAR_SIZE[type], dx = p.x-q.x, dz = p.z-q.z;
   if (Math.abs(p.y-q.y) > 1.05) return Infinity;
   const ux = Math.sin(yaw), uz = Math.cos(yaw);
-  return Math.hypot(Math.max(0,Math.abs(dx*ux+dz*uz)-hl),Math.max(0,Math.abs(dx*uz-dz*ux)-hw));
+  const f = dx*ux+dz*uz, l = dx*uz-dz*ux;
+  if (damage) return Math.max(0,outlineDistance(carOutline(damage,hl,hw),l,f));
+  return Math.hypot(Math.max(0,Math.abs(f)-hl),Math.max(0,Math.abs(l)-hw));
 }

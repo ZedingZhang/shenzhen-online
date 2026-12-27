@@ -20,8 +20,10 @@ const { umbrellaGeometry } = await load('actors/umbrella');
 const { Chassis, bikeBrake } = await load('actors/dynamics');
 const { randomLook } = await load('actors/humanoid');
 const { makeRng } = await load('util/math');
-const { City, Surf } = await load('world/city');
+const { City, Cells, Surf } = await load('world/city');
 const { pushBox, Solids } = await load('world/solids');
+const { carOutline } = await load('world/carOutline');
+const { Contact } = await load('world/collision');
 const { FootPath } = await load('world/footPath');
 const { buildTile, massMesh } = await load('world/tilegen');
 const { GlassView } = await load('world/glass');
@@ -32,9 +34,22 @@ const { CarPool, CAR_TYPES, ParkedCars } = await load('world/vehicles');
 function flatCity() {
   return {
     tile: 384, nx: 4, nz: 4, bounds: [-768, -768, 768, 768],
-    resolve: () => false, heightAt: () => 0, ground: () => 0, surface: () => Surf.Road,
+    buildingsIn: () => [], resolve: () => false, heightAt: () => 0, ground: () => 0, surface: () => Surf.Road,
     deckAt: () => null, ceilingAt: () => Infinity, ray: () => 1, wet: () => false,
   };
+}
+// 测试场景也用真实的楼边、内外判定和高度筛选。
+function addWall(city,x0,z0,x1,z1) {
+  const b = {box:[x0,z0,x1,z1],style:0,base:0,min:0,h:10,
+    rings:[new Float32Array([x0,z0,x1,z0,x1,z1,x0,z1])]};
+  if (!city.bGrid) Object.assign(city,{ buildings:[],buildingsIn:City.prototype.buildingsIn,nearbyWalls:new Set(),
+    bGrid:new Cells(48),resolve:City.prototype.resolve });
+  city.bGrid.add(b.box,city.buildings.length);
+  city.buildings.push(b);
+  return b;
+}
+function carVertices({damage,hl,hw}) {
+  return damage ? carOutline(damage,hl,hw) : [-hw,-hl,hw,-hl,hw,hl,-hw,hl];
 }
 function actor(car = true, wet = 0) {
   const city = flatCity();
@@ -243,8 +258,13 @@ test('兴海大道高架两侧护栏挡住高速车辆，匝道、桥下和行�
     for (let i=0;i<hz;i++) {
       p.update(1/hz,controls(),0);
       const offset = (p.pos.x-origin.x)*origin.uz-(p.pos.z-origin.z)*origin.ux;
-      const extent = 2.38*Math.abs(Math.sin(yaw-p.yaw))+.93*Math.abs(Math.cos(yaw-p.yaw));
-      assert.ok(Math.abs(offset)+extent < r.w/2+.14 && p.pos.y>9);
+      const points = carVertices(p.body), angle = p.yaw-yaw;
+      for (let j=0;j<points.length;j+=2) {
+        const side = offset+points[j]*Math.cos(angle)+points[j+1]*Math.sin(angle);
+        assert.ok(Math.abs(side)<r.w/2+.14);
+      }
+      assert.ok(p.pos.y>9);
+      assert.equal(solids.vehicleContact(p.body,new Contact()),undefined);
     }
     assert.ok(impact>2);
     if (Math.abs(angle)<.3) assert.ok(p.speed>45);
@@ -325,22 +345,20 @@ test('高速撞墙不穿透，沿墙擦过不会按全部车速结算', () => {
     const p = actor(), hits = [];
     p.speed = speed;
     p.onCrash = v => hits.push(v);
-    const axis = headOn ? 'z' : 'x';
-    p.w.city.resolve = (q, y, r) => {
-      const wall = headOn ? 5 : .91;
-      if (q[axis] + r <= wall) return false;
-      q[axis] = wall - r; return true;
-    };
+    if (headOn) addWall(p.w.city,-100,5,100,12);
+    else addWall(p.w.city,.91,-100,8,100);
+    const front = () => p.pos.z+Math.max(...carVertices(p.body).filter((_,i)=>i%2));
     // 回弹后仍踩着油门，直到车再次抵墙。整个过程都要在墙前。
     let bounced = false;
     for (let i=0;i<24;i++) {
       p.update(.05,controls(0,1),0);
-      if (headOn) assert.ok(p.pos.z<=5-2.38+1e-4);
+      if (headOn) assert.ok(front()<=5+1e-4);
       bounced ||= p.speed<0;
     }
     if (headOn) {
       assert.ok(bounced && Math.abs(p.speed)<.2);
-      near(p.pos.z,5-2.38,.001);
+      near(front(),5,.001);
+      assert.ok(p.pos.z>5-2.38+.14 && p.pos.z<5-2.38+.18);
       assert.equal(hits.length, 1);
     } else {
       assert.ok(p.pos.z > 10);
@@ -2722,11 +2740,7 @@ test('步行主角被来车碰到后双方交换动量，车流同步保留反�
 test('整面车侧平行撞墙时不凭空旋转，斜撞墙角会带动车身偏转', async () => {
   const { VehicleBody,VehicleContacts } = await load('world/vehiclePhysics');
   const city = flatCity(), contacts = new VehicleContacts();
-  city.resolve = (p,_y,r) => {
-    if (p.x+r<=1) return false;
-    p.x = 1-r;
-    return true;
-  };
+  addWall(city,1,-100,8,100);
   const a = new VehicleBody().set('sedan',{x:.08,y:0,z:0},0,0,4);
   contacts.step(1/120,city,undefined,a);
   near(a.omega,0,1e-6);
@@ -2752,7 +2766,10 @@ test('路边车被撞后滑移停稳，旧车位释放、模型和碰撞一致�
       p.contacts.finish(p.w.city,solids);
       const car = [...parking.parked][0];
       if (!car) continue;
-      assert.ok(car.z-p.pos.z>=4.759);
+      const { hl,hw } = p.body;
+      const front = Math.max(...carVertices(p.body).filter((_,j)=>j%2));
+      const rear = Math.min(...carVertices({hl,hw,damage:car.damage}).filter((_,j)=>j%2));
+      assert.ok(car.z+rear>=p.pos.z+front-1e-5);
       if (parking.sliding.has(car)) {
         moved = true;
         assert.equal(solids.streetCarNear(car,.4),null);
@@ -2813,11 +2830,7 @@ test('上下长坡能识别同层行人，撞飞后沿实际坡面落地，脚�
 test('行人被夹在墙前时不会穿墙、反复弹起或一直卡在倒地姿态', () => {
   for (const speed of [1.1,4.5,17]) {
     const p = actor(), wall = 4.05, w = {x:0,z:3.15,y:0,vx:0,vz:0,r:.36};
-    p.w.city.resolve = (pt,y,r) => {
-      if (pt.z+r<=wall) return false;
-      pt.z = wall-r;
-      return true;
-    };
+    addWall(p.w.city,-100,wall,100,wall+8);
     p.contacts.people.push(w);
     p.speed = speed;
     let hits = 0;
@@ -3632,4 +3645,250 @@ test('事故车挡在骑手和倒地的电动车之间，骑手能绕到车后�
     if(Math.abs(rider.z)<2.3) side=Math.max(side,Math.abs(rider.x));
   }
   assert.ok(side>1.25 && rider.z>3.5 && !c.fallen);
+});
+
+function crushed(panel=0,level=1,offset=0) {
+  const d = {depth:[0,0,0,0],at:[0,0,0,0]};
+  d.depth[panel] = level;
+  d.at[panel] = offset;
+  return d;
+}
+
+test('五种汽车按各自受损部位缩进，车轮附近少压缩，无损面和同款车辆不受影响', async () => {
+  const { VehicleBody } = await load('world/vehiclePhysics');
+  const { circleContact } = await load('world/collision');
+  const { panelInset } = await load('world/damage');
+  const q = new Contact();
+  for (const type of ['sedan','taxi','suv','bus','van']) for (const yaw of [0,.76,-2.74]) {
+    const a = new VehicleBody().set(type,{x:4012,y:0,z:-5891},yaw,0);
+    const pristine = {...a};
+    const probe = (body,x,z) => circleContact(body,a.x+x*a.uz+z*a.ux,a.z-x*a.ux+z*a.uz,.06,q);
+    for (const sign of [-1,1]) {
+      a.damage = crushed(sign>0 ? 0 : 1);
+      const face = carVertices(a);
+      assert.equal(carVertices(a),face);
+      near(panelInset(a.damage,sign>0 ? 0 : 1,0,a.hw),.395,1e-9);
+      assert.ok(!probe(a,0,sign*(a.hl-.2)));
+      assert.ok(probe(pristine,0,sign*(a.hl-.2)) && probe(a,0,-sign*a.hl));
+      assert.ok(probe(a,0,sign*(a.hl-.35)));
+      near(q.depth,.015,.001);
+      near(q.nx,-sign*a.ux,1e-6);
+      near(q.nz,-sign*a.uz,1e-6);
+      a.damage = crushed(sign>0 ? 2 : 3);
+      assert.notEqual(carVertices(a),face);
+      assert.ok(!probe(a,sign*a.hw,0) && probe(a,-sign*a.hw,0));
+      assert.ok(probe(a,sign*(a.hw-.075),0));
+      near(q.depth,.016,.001);
+      a.damage = crushed(sign>0 ? 2 : 3,1,.6);
+      assert.ok(probe(a,sign*a.hw,.6*a.hl));
+      assert.ok(q.depth>.02 && q.depth<.03);
+    }
+  }
+});
+
+test('窄柱可以探入凹痕，宽墙先抵住两肩，撞到斜面时冲量方向随之改变', async () => {
+  const { VehicleBody, VehicleContacts, collide } = await load('world/vehiclePhysics');
+  const { boxContact } = await load('world/collision');
+  const a = new VehicleBody().set('sedan',{x:0,y:0,z:0},0,6);
+  a.damage = crushed();
+  const q = new Contact(), contacts = new VehicleContacts();
+  const narrow = flatCity(), wide = flatCity();
+  const pillar = addWall(narrow,-.08,2.15,.08,3);
+  addWall(wide,-8,2.15,8,3);
+  assert.ok(!contacts.wallContact(a,narrow,q));
+  assert.ok(contacts.wallContact(a,wide,q));
+  near(q.depth,.072,.002);
+  near(q.x,0,1e-8); near(q.nz,-1,1e-8);
+  a.z = .18;
+  assert.ok(contacts.wallContact(a,narrow,q));
+  near(q.depth,.019,.002);
+  pillar.min = a.height+.3;
+  assert.ok(!contacts.wallContact(a,narrow,q));
+  for (const sign of [-1,1]) {
+    a.set('sedan',{x:0,y:0,z:0},0,6);
+    a.damage = crushed(0,1,sign*.8);
+    const post = {x:sign*.75,z:2.14,ux:0,uz:1,hl:.05,hw:.02};
+    // 原矩形的最小分离轴指向一侧，前方其实还留有空间。
+    assert.ok(!boxContact(a,post,q) && !boxContact(post,a));
+    assert.ok(boxContact(a,{...post,x:-post.x},q));
+    assert.ok(boxContact(a,{...post,z:2.005}));
+    a.damage = crushed();
+    assert.ok(boxContact(a,{...post,x:sign*.65,z:2.2,hw:.06,hl:.075},q));
+    assert.ok(q.nx*sign>.32 && q.nz<-.88);
+    collide(a,q);
+    assert.ok(a.vx*sign>.5 && a.omega*sign>1);
+    assert.ok(a.vx**2+a.vz**2+a.omega**2*a.invMass/a.invInertia<6**2);
+  }
+});
+
+test('两车同时压溃后按凹陷接触，倒序求解法线相反，分开时不再重复扣速', async () => {
+  const { VehicleBody, VehicleContacts, collide } = await load('world/vehiclePhysics');
+  const { boxContact } = await load('world/collision');
+  for (const yaw of [0,-1.2,2.15]) {
+    const a = new VehicleBody().set('sedan',{x:-103,y:0,z:814},yaw,9);
+    const at = d => ({x:a.x+a.ux*d,y:0,z:a.z+a.uz*d});
+    const b = new VehicleBody().set('sedan',at(4.55),yaw,0);
+    a.damage = crushed(); b.damage = crushed(1);
+    const q = new Contact(), back = new Contact();
+    assert.ok(boxContact({...a,damage:undefined},b) && boxContact(a,{...b,damage:undefined}));
+    assert.ok(!boxContact(a,b,q));
+    const contacts = new VehicleContacts();
+    contacts.cars.push(b);
+    contacts.step(1/120,flatCity(),undefined,a);
+    near(a.speed,9,1e-8); near(a.impact,0,1e-8); near(b.speed,0,1e-8);
+    Object.assign(b,at(4.43));
+    assert.ok(boxContact(a,b,q) && boxContact(b,a,back));
+    near(q.depth,.0133,.001); near(q.depth,back.depth,1e-9);
+    near(q.nx,-back.nx,1e-9); near(q.nz,-back.nz,1e-9);
+    near(q.x,back.x,1e-8); near(q.z,back.z,1e-8);
+    collide(a,q,b);
+    assert.ok(!boxContact(a,b) && a.impact>3 && b.impact>3);
+    near(a.omega,0,1e-7); near(b.omega,0,1e-7);
+    near(a.speed+b.speed,9,1e-8);
+  }
+});
+
+test('行人进入原车框不会被提前撞飞，接触受损保险杠才触发冲量', async () => {
+  const { VehicleBody, VehicleContacts } = await load('world/vehiclePhysics');
+  const city = flatCity(), contacts = new VehicleContacts();
+  const a = new VehicleBody().set('sedan',{x:0,y:0,z:0},0,9);
+  a.damage = crushed();
+  const p = {x:0,y:0,z:2.41,r:.36,vx:0,vz:0};
+  contacts.people.push(p);
+  contacts.step(1/120,city,undefined,a);
+  assert.ok(!p.reaction && !p.moved && !a.pedestrianHit);
+  near(p.z,2.41,1e-9); near(a.speed,9,1e-9);
+  a.z += .085;
+  contacts.step(1/120,city,undefined,a);
+  assert.ok(a.pedestrianHit>8 && p.reaction.kind==='launch' && p.vz>0);
+  near(p.vx,0,1e-6);
+});
+
+test('停车、读档和车位重载后，镜头、行人、寻路及车辆探测共用受损轮廓', async () => {
+  const { VehicleBody } = await load('world/vehiclePhysics');
+  const { p,solids,add } = testParking();
+  const car = solids.streetCarNear({x:0,y:0,z:2.68},1).car;
+  const path = new FootPath(p.w.city,solids);
+  const beam = () => solids.ray(0,.52,4,0,0,-3,0);
+  const point = {x:0,y:0,z:2.41};
+  const other = new VehicleBody().set('sedan',{x:0,y:0,z:4.66},0,0);
+  const q = new Contact();
+  near(beam(),(4-2.38)/3,1e-7);
+  assert.ok(!path.open(0,point.z,.36));
+  solids.parking.damage(car,crushed());
+  const check = () => {
+    near(beam(),(4-2.38+.395)/3,1e-7);
+    near(solids.ray(0,.52,4,0,0,-3,.14),(4-2.38+.395-.14)/3,.0002);
+    assert.ok(!solids.push({...point},0,.36) && path.open(0,point.z,.36));
+    assert.ok(solids.push({...point,z:2.3},0,.36));
+    assert.equal(solids.vehicleContact(other,q),undefined);
+    const next = solids.streetCarNear(point,.6);
+    near(next.distance,.425,.001);
+    assert.equal(solids.streetCarNear(point,.38),null);
+    return next.car;
+  };
+  check();
+  const save = structuredClone(solids.parking.snapshot());
+  solids.parking.restore(save);
+  solids.remove(10); add();
+  solids.parking.select(check());
+  assert.equal(beam(),1);
+  const ride = new Ride('car','sedan',0xffffff);
+  ride.setParked(solids);
+  assert.ok(solids.vehicleContact(other,q));
+  ride.damage = crushed();
+  assert.ok(!solids.vehicleContact(other,q));
+  near(beam(),(4-2.38+.395)/3,1e-7);
+  ride.damage = undefined;
+  assert.ok(solids.vehicleContact(other,q));
+  near(beam(),(4-2.38)/3,1e-7);
+  ride.dispose();
+});
+
+test('贴住路桩、墙、人或车时修车不会挤开对方，腾出空间后恢复完整外框', async () => {
+  const { Game } = await load('game/game');
+  const { VehicleBody } = await load('world/vehiclePhysics');
+  const p = actor(), d = crushed(), messages = [];
+  p.ride.damage = d;
+  p.update(1/60,controls(),0);
+  let saved = 0;
+  const repair = () => Game.prototype.keys.call({player:p,input:controls(0,0,'KeyR'),
+    save:()=>saved++,ui:{toast:m=>messages.push(m)},audio:{click(){}}},1/60);
+  const post = {x:0,y:0,z:2.23};
+  const remove = p.w.solids.park(post,0,0,.09,1);
+  assert.equal(p.w.solids.vehicleContact(p.body,new Contact()),undefined);
+  repair(); remove();
+  const wall = addWall(p.w.city,-.1,2.2,.1,3);
+  repair(); wall.min = 3;
+  const b = new VehicleBody().set('sedan',{x:0,y:0,z:4.66},0,0);
+  p.contacts.cars.push(b);
+  repair(); b.y = 6;
+  const walker = {x:0,y:0,z:2.41,r:.36,vx:0,vz:0};
+  p.contacts.people.push(walker);
+  repair();
+  assert.equal(saved,0);
+  assert.equal(messages.length,4);
+  assert.ok(messages.every(m=>m.includes('空间不足')));
+  assert.equal(p.body.damage,d); assert.equal(p.ride.damage,d);
+  assert.equal(b.z,4.66); assert.equal(walker.z,2.41);
+  assert.ok(!walker.reaction && !b.impact);
+  walker.z += .5;
+  repair();
+  assert.equal(saved,1);
+  assert.ok(!p.body.damage && !p.ride.damage);
+  p.w.solids.park(post,0,0,.09,1);
+  assert.ok(p.w.solids.vehicleContact(p.body,new Contact()));
+});
+
+test('车流只给近处受损车细分车壳，同款完好车和远车保留原网格', () => {
+  const pool = new CarPool(['sedan'],4), eye = new Vector3();
+  const add = (z,damage) => pool.add('sedan',0,0,z,0,0,0,0xbbbbbb,true,false,112,damage);
+  pool.begin(eye); add(0); add(4,crushed()); add(98,crushed()); pool.end();
+  const [near,far,damaged] = pool.group.children;
+  assert.ok([near,far,damaged].every(m=>m.visible && m.count===1));
+  assert.ok(!near.geometry.attributes.crush && !far.geometry.attributes.crush);
+  assert.ok(damaged.geometry.index.count>near.geometry.attributes.position.count);
+  assert.equal(damaged.geometry.attributes.crush.getX(0),1);
+  pool.begin(eye); add(0); add(4); pool.end();
+  assert.ok(!damaged.visible && !far.visible && near.count===2);
+});
+
+test('撞击当步只校正压溃后仍重叠的距离，抵住细柱也不会反复弹回原车长', async () => {
+  const { VehicleBody, collide } = await load('world/vehiclePhysics');
+  const { boxContact } = await load('world/collision');
+  for (const gap of [4.72,4.53,4.32]) {
+    const a = new VehicleBody().set('sedan',{x:0,y:0,z:0},0,30);
+    const b = new VehicleBody().set('sedan',{x:0,y:0,z:gap},0,0);
+    const q = new Contact();
+    assert.ok(boxContact(a,b,q));
+    collide(a,q,b);
+    assert.ok(!boxContact(a,b));
+    near(b.z-a.z,Math.max(gap,4.4433),.0001);
+    near(b.z+a.z,gap,1e-8);
+    near(a.speed+b.speed,30,1e-8);
+
+    const p = actor(), parked = {type:'sedan'};
+    p.w.solids.park({x:0,y:0,z:gap},0,2.38,.93,1.48,parked);
+    p.body.set('sedan',p.pos,0,30);
+    p.contacts.step(1/120,p.w.city,p.w.solids,p.body);
+    assert.ok(parked.damage.depth[1]===1 && p.body.damage.depth[0]===1);
+    near(gap-p.body.z,b.z-a.z,1e-7);
+    assert.equal(p.w.solids.vehicleContact(p.body,q),undefined);
+  }
+  for (const hz of [20,60,144]) {
+    const p = actor();
+    p.w.solids.park({x:0,y:0,z:8},0,0,.14,1.2);
+    p.speed = 210/3.6;
+    let hits = 0;
+    p.onCrash = () => hits++;
+    const q = new Contact(), gas = controls(0,1);
+    for (let i=0;i<4*hz;i++) {
+      p.update(1/hz,gas,0);
+      assert.equal(p.w.solids.vehicleContact(p.body,q),undefined);
+    }
+    assert.equal(hits,1);
+    near(p.pos.z,8-.14-2.38+.395,.001);
+    near(p.yaw,0,1e-6);
+    near(p.speed,0,.001);
+  }
 });

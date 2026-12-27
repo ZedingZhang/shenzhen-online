@@ -2,6 +2,7 @@
 import { clamp, damp, dampAngle, smooth } from '../util/math';
 import { unbalance } from './riderPhysics';
 import { outsideMap, type City } from './city';
+import { panelInset } from './damage';
 import { circleContact, Contact, type Box } from './collision';
 import type { Solids } from './solids';
 import type { VehicleBody } from './vehiclePhysics';
@@ -82,7 +83,7 @@ function strike(p: Walker, a: VehicleBody, q: Contact, closing: number, slip: nu
 
 // 倒地后沿躯干增加头脚两端的采样。车辆与墙体使用同一条胶囊的轮廓。
 const tip = new Contact(), surfaceContact = new Contact();
-function touch(a: Box, p: Walker, q: Contact) {
+export function walkerContact(a: Box, p: Walker, q: Contact) {
   let found = circleContact(a,p.x,p.z,p.r,q);
   const r = p.reaction;
   if (!r || r.kind==='stumble') return found;
@@ -99,7 +100,9 @@ function touch(a: Box, p: Walker, q: Contact) {
 
 // 在引擎盖与车顶之间连续过渡。已经从上方越过车头时，高一些的车顶也只能从下方托住人。
 function overCar(a: CarSurface, p: Walker, r: Reaction) {
-  const along = Math.abs((p.x-a.x)*a.ux+(p.z-a.z)*a.uz)/a.hl;
+  const dx = p.x-a.x, dz = p.z-a.z, f = dx*a.ux+dz*a.uz;
+  const inset = a.damage ? panelInset(a.damage,f>0 ? 0 : 1,dx*a.uz-dz*a.ux,a.hw) : 0;
+  const along = Math.abs(f)/(a.hl-inset);
   const top = a.y+a.height*(1-.48*smooth(.4,.88,along));
   const base = r.hip-hipClearance(r,p.scale ?? 1);
   if (base<top && r.above!==a && !(r.last===a && base>top-.13 && r.vy<0)) return false;
@@ -118,7 +121,7 @@ function obstructed(p: Walker, city: City, solids: Solids | undefined) {
   const base = r ? Math.max(p.y,r.hip-hipClearance(r,p.scale ?? 1)) : p.y;
   const height = r && r.tilt>1 ? .55 : 1.7;
   const above = (s: CarSurface) => !!r && r.kind!=='stumble' && Math.abs(s.y-p.y)<1.5 &&
-    touch(s,p,surfaceContact) && overCar(s,p,r);
+    walkerContact(s,p,surfaceContact) && overCar(s,p,r);
   let blocked = city.resolve(p,base,p.r,height);
   if (solids?.push(p,base,p.r,above)) blocked = true;
   if (r && r.kind!=='stumble' && r.tilt>.25) {
@@ -205,7 +208,7 @@ function firstContact(a: VehicleBody, p: Walker, q: Contact, dt: number) {
 export function hitWalker(a: VehicleBody, p: Walker, q: Contact, dt: number, city: City, solids?: Solids) {
   let r = p.reaction;
   if (a.lift && a.y+a.lift>(r ? r.hip+hipClearance(r,p.scale ?? 1) : p.y+1.73*(p.scale ?? 1))) return false;
-  if (Math.abs(a.y-p.y)>1.5 || (!r && p.y+(p.jumpHeight ?? 0)>a.y+a.height) || !touch(a,p,q)) return false;
+  if (Math.abs(a.y-p.y)>1.5 || (!r && p.y+(p.jumpHeight ?? 0)>a.y+a.height) || !walkerContact(a,p,q)) return false;
   if (r && r.kind!=='stumble' && overCar(a,p,r)) return false;
   // 脱座时已结算过同一场事故。车架从旁边滑过时不再给刚撞到的行人第二次冲量。
   const contact = r ? q : firstContact(a,p,q,dt);
@@ -243,7 +246,7 @@ export function hitWalker(a: VehicleBody, p: Walker, q: Contact, dt: number, cit
   const blocked = obstructed(p,city,solids);
   const valid = followGround(p,city,x,z);
   if (r && (!r.age || r.grounded || r.rise || r.kind==='stumble')) r.hip += p.y-y;
-  return (!valid || blocked) && touch(a,p,q);
+  return (!valid || blocked) && walkerContact(a,p,q);
 }
 
 /** 已受力的行人和车辆一起积分，常规行走仍由步道系统负责。 */
@@ -255,7 +258,7 @@ export function advanceWalker(p: Walker, dt: number, city: City, solids: Solids 
   r.age += dt;
   r.separated += dt;
 
-  if (r.above && !touch(r.above,p,surfaceContact)) r.above = r.support = undefined;
+  if (r.above && !walkerContact(r.above,p,surfaceContact)) r.above = r.support = undefined;
   // 身体着车后也会卸掉翻转速度。翻平时让接触面留在原处，避免倒立滑过车顶。
   const supported = r.support && r.tilt>1.3 && r.vy<=0;
   const beforeRoll = supported ? hipClearance(r,scale) : 0;

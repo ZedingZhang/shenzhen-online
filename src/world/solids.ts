@@ -1,26 +1,26 @@
 // 路边障碍物与镜头避障。局部 +Z 为长轴，+X 为横轴，坐标单位是米。
 import type { Damage } from './damage';
+import { carOutline, outlineRay } from './carOutline';
 import { CAR_SIZE, PARKED_STRIDE, parkedType, type CarType } from './vehicleSize';
 import { carReach, slotAt, StreetParking, type StreetCar } from './parking';
 import { Cells, type City } from './city';
 import type { TileOut } from './tilegen';
-import { boxContact, circleContact, Contact, pushBox, type Box } from './collision';
+import { boxContact, circleContact, Contact, pushBody, type Box } from './collision';
 export { pushBox } from './collision';
 
 interface Point { x: number; z: number }
 interface Entrance extends Point { y: number; yaw: number }
-interface Solid extends Point {
+/** hl 为 0 时是半径 hw 的立柱，其余为有方向的车身或矩形障碍。 */
+interface Solid extends Box {
   y: number; height: number;
   car?: StreetCar;
   owner?: { type: CarType; damage?: Damage };
-  /** hl 为 0 时是半径 hw 的立柱，其余为有方向的矩形。 */
-  hl: number; hw: number; ux: number; uz: number;
 }
 
 // 新车位要给整个车身留出空间，包括转角处两辆斜停车辆的四个角。
 function overlapsCar(a: Solid, b: Solid) {
   if (a.y > b.y+b.height || a.y+a.height < b.y) return false;
-  if (!b.hl) return pushBox({x:b.x,z:b.z},b.hw,a.x,a.z,a.ux,a.uz,a.hl,a.hw);
+  if (!b.hl) return pushBody({x:b.x,z:b.z},b.hw,a);
   return boxContact(a,b);
 }
 
@@ -28,7 +28,7 @@ function indexCar(cells: Cells<Solid>, car: StreetCar, check?: Set<Solid>) {
   const { x,y,z,yaw,code } = car, [hl,hw,height] = CAR_SIZE[parkedType(code)];
   const ux = Math.sin(yaw), uz = Math.cos(yaw);
   const rx = Math.abs(ux)*hl + Math.abs(uz)*hw, rz = Math.abs(uz)*hl + Math.abs(ux)*hw;
-  const box = { x,y,z,ux,uz,hl,hw,height,car };
+  const box = { x,y,z,ux,uz,hl,hw,height,car,damage:car.damage };
   if (check) {
     check.clear();
     for (const other of cells.near(x-rx,z-rz,x+rx,z+rz,check)) if (overlapsCar(box,other)) return false;
@@ -149,7 +149,11 @@ export class Solids {
 
   /** 玩家停放的车随存档和租约移动，独立于地块的装卸。返回的清理函数在上车或还车时调用。 */
   park(p: Point & { y: number }, yaw: number, hl: number, hw: number, height: number, owner?: Solid['owner']) {
-    const box: Solid = { x:p.x, y:p.y, z:p.z, ux:Math.sin(yaw), uz:Math.cos(yaw), hl,hw,height,owner };
+    const box: Solid = {
+      x:p.x, y:p.y, z:p.z, ux:Math.sin(yaw), uz:Math.cos(yaw), hl,hw,height,owner,
+      // 下车后仍可能被其他车辆撞到，碰撞格不能持有旧的车损快照。
+      get damage() { return owner?.damage; },
+    };
     this.parked.add(box);
     return () => this.parked.delete(box);
   }
@@ -214,7 +218,7 @@ export class Solids {
           ((s.car && this.parking.sliding.has(s.car)) || overCar(s))) continue;
       if (y > s.y + s.height || y + 1.5 < s.y) continue;
       if (s.hl) {
-        if (pushBox(p, r, s.x, s.z, s.ux, s.uz, s.hl, s.hw)) hit = true;
+        if (pushBody(p,r,s)) hit = true;
         continue;
       }
       const dx = p.x - s.x, dz = p.z - s.z, d2 = dx * dx + dz * dz, R = r + s.hw;
@@ -267,6 +271,8 @@ export class Solids {
       if (s.hl) {
         if (!slab(a * s.ux + b * s.uz, dx * s.ux + dz * s.uz, s.hl + radius)) continue;
         if (!slab(a * s.uz - b * s.ux, dx * s.uz - dz * s.ux, s.hw + radius)) continue;
+        if (s.damage) lo = outlineRay(carOutline(s.damage,s.hl,s.hw),
+          a*s.uz-b*s.ux,a*s.ux+b*s.uz,dx*s.uz-dz*s.ux,dx*s.ux+dz*s.uz,radius,lo,hi);
       } else {
         const m = dx * dx + dz * dz, k = a * dx + b * dz;
         const dist = a * a + b * b - (s.hw + radius) ** 2, disc = k * k - m * dist;

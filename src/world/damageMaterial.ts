@@ -1,6 +1,6 @@
 // 同一份局部形变用于可驾驶车、车流、停车批次和投影。保留共享顶点，不改动别的同款车。
 import * as THREE from 'three';
-import type { Damage } from './damage';
+import { CRUSH, type Damage } from './damage';
 import { CAR_SIZE, type CarType } from './vehicleSize';
 
 export class PanelState {
@@ -18,10 +18,12 @@ export class PanelState {
 }
 
 // 原模型上长条形的门板、灯带、牌照框只有四个角。补上中间的采样点，
-// 使相邻面在凹陷处一起弯曲。只为实际受损的精细车型生成一次，车流继续使用低模。
+// 使相邻面在凹陷处一起弯曲。每种受损车型只生成一次，车流使用较粗的细分。
 const detailed = new WeakMap<THREE.BufferGeometry,THREE.BufferGeometry>();
-export function panelGeometry(base: THREE.BufferGeometry) {
-  const cached = detailed.get(base);
+const fleet = new WeakMap<THREE.BufferGeometry,THREE.BufferGeometry>();
+export function panelGeometry(base: THREE.BufferGeometry, instanced = false) {
+  const cache = instanced ? fleet : detailed, limit = (instanced ? .32 : .18)**2;
+  const cached = cache.get(base);
   if (cached) return cached;
   const fields = Object.entries(base.attributes);
   const pos = base.getAttribute('position');
@@ -33,8 +35,12 @@ export function panelGeometry(base: THREE.BufferGeometry) {
     return (coords[a]-coords[b])**2+(coords[a+1]-coords[b+1])**2+(coords[a+2]-coords[b+2])**2;
   }
   function split(a: number,b: number,c: number) {
+    // 公交车顶和上半部车窗高于变形区域，仍用原三角面。
+    if (instanced && coords[3*a+1]>=1.48 && coords[3*b+1]>=1.48 && coords[3*c+1]>=1.48) {
+      indices.push(a,b,c); return;
+    }
     const ab = length2(a,b), bc = length2(b,c), ca = length2(c,a);
-    if (Math.max(ab,bc,ca)<=.18**2) { indices.push(a,b,c); return; }
+    if (Math.max(ab,bc,ca)<=limit) { indices.push(a,b,c); return; }
     if (bc>ab && bc>=ca) [a,b,c]=[b,c,a];
     else if (ca>ab) [a,b,c]=[c,a,b];
     const mid = coords.length/3;
@@ -51,7 +57,7 @@ export function panelGeometry(base: THREE.BufferGeometry) {
     geo.setAttribute(name,new THREE.Float32BufferAttribute(vertices[j],attr.itemSize));
   }
   geo.setIndex(indices);
-  detailed.set(base,geo);
+  cache.set(base,geo);
   return geo;
 }
 
@@ -64,20 +70,16 @@ const vertex = /* glsl */`
     vec2 center = vec2(uv.y>0. ? locus.x : locus.y, uv.x>0. ? locus.z : locus.w);
     vec2 along = (uv-center)*shellSize;
     vec2 edge = shellSize.yx-abs(position.zx);
-    vec2 radius = vec2(1.42,1.58);
-    vec2 footprint = 1.-smoothstep(vec2(.03),radius,abs(along));
-    #ifdef USE_INSTANCING
-      // 低模车头中央只有一个大面，号牌与格栅应随整个面后移。
-      footprint.x = 1.-.54*min(1.,abs(center.x))*abs(uv.x-center.x)*.5;
-    #endif
-    vec2 hit = d*footprint*(1.-smoothstep(vec2(.04),vec2(1.22,.65),edge));
+    vec2 radius = vec2(${CRUSH.endRadius},${CRUSH.sideRadius});
+    vec2 footprint = 1.-smoothstep(vec2(${CRUSH.flat}),radius,abs(along));
+    vec2 hit = d*footprint*(1.-smoothstep(vec2(${CRUSH.edge}),vec2(${CRUSH.endBand},${CRUSH.sideBand}),edge));
     float belt = smoothstep(.06,.3,position.y)*(1.-smoothstep(.82,1.48,position.y));
     // 纵梁向内缩，机盖中部向上折，轮胎底部和乘员舱保持原位。
     float crushZ = hit.x*belt;
     float crushX = hit.y*belt;
-    transformed.z -= sign(uv.y)*crushZ*(.075+.32*d.x);
-    float arch = smoothstep(.22,.62,abs(abs(position.z)-.60*shellSize.y));
-    transformed.x -= sign(uv.x)*crushX*(.024+.095*d.y)*(.31+.69*arch);
+    transformed.z -= sign(uv.y)*crushZ*(${CRUSH.endBase}+${CRUSH.endGain}*d.x);
+    float arch = smoothstep(${CRUSH.archStart},${CRUSH.archEnd},abs(abs(position.z)-${CRUSH.axle}*shellSize.y));
+    transformed.x -= sign(uv.x)*crushX*(${CRUSH.sideBase}+${CRUSH.sideGain}*d.y)*mix(${CRUSH.archMin},1.,arch);
     transformed.y += crushZ*(.146*sin(9.8*edge.x-.38)+.022*sin(17.*position.x))*smoothstep(.46,.75,position.y);
     transformed.y += crushX*.032*sin(12.*position.z+6.*position.y);
     vDent = vec4(hit.x>hit.y ? along.x : along.y,position.y,max(hit.x,hit.y),max(crushX,crushZ));

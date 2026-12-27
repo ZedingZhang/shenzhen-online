@@ -1,6 +1,7 @@
 // 远距离用道路图，近处绕行停着的车、灯杆、树和建筑转角。行驶中的车仍需玩家避让。
 import { Surf, type City } from './city';
-import { pushBox, type Solids } from './solids';
+import type { Solids } from './solids';
+import { pushBox, pushBody } from './collision';
 import type { VehicleBody } from './vehiclePhysics';
 import type { Car } from './traffic';
 import { CAR_SIZE } from './vehicleSize';
@@ -28,11 +29,11 @@ export class FootPath {
     if (avoidRoad && C.surface(x,z) === Surf.Road) return false;
     if (C.wet(x,z) || C.resolve(this.q,y,radius) || this.solids.push(this.q,y,radius)) return false;
     const a = this.blockingCar;
-    if (a && Math.abs(a.y-y)<1.5 && pushBox(this.q,radius,a.x,a.z,a.ux,a.uz,a.hl,a.hw)) return false;
+    if (a && Math.abs(a.y-y)<1.5 && pushBody(this.q,radius,a)) return false;
     for (const c of this.stopped) {
       if (!c.on || c.v > .6 || Math.abs(c.y-y) > 2) continue;
       const [hl,hw] = CAR_SIZE[c.type];
-      if (pushBox(this.q,radius,c.x,c.z,Math.sin(c.yaw),Math.cos(c.yaw),hl,hw)) return false;
+      if (pushBox(this.q,radius,c.x,c.z,Math.sin(c.yaw),Math.cos(c.yaw),hl,hw,c.damage)) return false;
     }
     return true;
   }

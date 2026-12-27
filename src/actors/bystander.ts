@@ -3,7 +3,7 @@ import { walkerAt } from '../world/pedestrianPhysics';
 import type { Block, Traffic } from '../world/traffic';
 import type { World } from '../world/world';
 import { FootPath } from '../world/footPath';
-import { pushBox } from '../world/collision';
+import { pushBody } from '../world/collision';
 import { dampAngle } from '../util/math';
 import type { Human } from './humanoid';
 import type { Player } from './player';
@@ -66,7 +66,7 @@ export class Bystander {
     const [tx,tz] = this.path[0] ?? [x,z];
     const d = Math.hypot(tx-p.x,tz-p.z), t = Math.min(1,1.45*dt/(d||1));
     const next = {x:p.x+(tx-p.x)*t,z:p.z+(tz-p.z)*t};
-    if (car && Math.abs(p.y-car.y)<1.5) pushBox(next,p.r,car.x,car.z,car.ux,car.uz,car.hl,car.hw);
+    if (car && Math.abs(p.y-car.y)<1.5) pushBody(next,p.r,car);
     traffic.push(next,p.y,p.r);
     solids.push(next,p.y,p.r);
     city.resolve(next,p.y,p.r);
