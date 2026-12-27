@@ -4112,3 +4112,32 @@ test('广深沿江高速渐宽段连续设防，中山园路辅路的白线处�
     near(y,q.y,.12);
   }
 });
+
+test('低桥下的岸墙和路缘不冒出车道，桥外石岸仍接到人行道', async () => {
+  const { WALL } = await load('world/tilegen'), { CURB } = await load('world/city');
+  const { deckHeight } = await load('world/roadShape');
+  const city = City.from(...mapFiles(),false);
+  // 临海大道、海秀路两岸，以及南坪快速的引道。
+  for (const [x,z,river] of [[-4663.85,-6.57,true],[-4700.25,-2038.16,true],[3264.78,-4719.83,false]]) {
+    const t = city.tileOf(x,z), { pos:p, surf } = buildTile(city,t).ground;
+    const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+    let below = 0, outside = 0;
+    for (let i=0; i<surf.length; i++) {
+      if (surf[i]!==WALL.bank && surf[i]!==WALL.curb) continue;
+      // 岸墙四边形的第三、第四个点为顶边，长边中间也不能从桥面穿出。
+      const a = i*3+6, b = a+3;
+      const n = Math.ceil(Math.hypot(p[b]-p[a],p[b+2]-p[a+2])/.4);
+      for (let j=.5; j<n; j++) {
+        const u = ox+p[a]+(p[b]-p[a])*j/n, v = oz+p[a+2]+(p[b+2]-p[a+2])*j/n;
+        const y = p[a+1]+(p[b+1]-p[a+1])*j/n;
+        const ground = city.ground(u,v), bridge = city.deckAt(u,v,ground);
+        if (bridge && bridge.floor) {
+          assert.ok(y<=deckHeight(bridge,u,v)+.002,`道路 ${bridge.road} 在 ${u},${v} 有凸起`);
+          if (surf[i]===WALL.bank && Math.hypot(x-u,z-v)<1) below++;
+        } else if (surf[i]===WALL.bank && Math.abs(y-ground-CURB)<.001) outside++;
+      }
+      i+=3;
+    }
+    if (river) assert.ok(below>0 && outside>0);
+  }
+});

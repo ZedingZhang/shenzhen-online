@@ -3,7 +3,7 @@ import { CAR_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, parkedPose }
 import { ShapeUtils, Vector2 } from 'three';
 import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Deck, type Road } from './city';
 import { deckHeight, deckPlane, lineOffset, type DeckSeg, type Point } from './roadShape';
-import { neighbors, overlaps, visible, type Interval } from './roadOverlap';
+import { lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
 import { clamp, hash2, makeRng } from '../util/math';
 
 /** 地面材质里额外的面：路缘石、石砌护岸、混凝土桥体 */
@@ -610,6 +610,7 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   const T = city.tile, ti = t % city.nx, tj = Math.floor(t / city.nx), ox = city.bounds[0] + ti * T, oz = city.bounds[1] + tj * T, rnd = makeRng(t * 31 + 7);
   const n0 = (tj * T) / city.cell, m0 = (ti * T) / city.cell, cn = T / city.cell; let flat = true; const h00 = city.terrain[n0 * city.gw + m0]; for (let j = 0; j <= cn && flat; j++) for (let i = 0; i <= cn; i++) if (city.terrain[(n0 + j) * city.gw + m0 + i] !== h00) { flat = false; break; }
   const raster = new Uint8Array(BRES * BRES).fill(Surf.Base), g = new Out(['uv'], ['surf']), w = new Out([]), under = new Out(['uv'], ['surf']); const polyN = d[0], hl = d[1]; let p = 2, q = p + hl; const nrm: [number, number, number] = [0, 1, 0];
+  const covered = lowBridgeCuts(city,ox,oz);
   const wall = (ax: number, az: number, bx: number, bz: number, lo: number, hi: number, surf: number, sea: boolean) => { // 从水面或路面一侧看过去的立面，沿地形网格加密
     const dx = bx-ax, dz = bz-az, L = Math.hypot(dx,dz);
     if (L<.02) return;
@@ -622,17 +623,23 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
           stops.push((v-a)/(b-a));
       };
       cross(ax,bx); cross(az,bz); cross(ax-az,bx-bz);
-      stops.sort((a,b)=>a-b);
     }
+    const underBridge = covered(ax+ox,az+oz,bx+ox,bz+oz);
+    for (const [a,b] of underBridge) stops.push(a,b);
+    if (stops.length>2) stops.sort((a,b)=>a-b);
     for (let i=1; i<stops.length; i++) {
       const t0 = stops[i-1], t1 = stops[i];
-      if (t1-t0<1e-8) continue;
+      if ((t1-t0)*L<(underBridge.length ? .01 : .001)) continue;
+      // 低桥只比沥青高两厘米。岸墙保留到地面，不能把十五厘米高的墙顶横画到车道上。
+      const mid = (t0+t1)/2;
+      const top = underBridge.length && underBridge.some(([a,b])=>a<=mid && mid<=b) ? 0 : hi;
+      if (top<=lo) continue;
       const x0 = ax+dx*t0, z0 = az+dz*t0, x1 = ax+dx*t1, z1 = az+dz*t1;
       const y0 = city.ground(x0+ox,z0+oz), y1 = city.ground(x1+ox,z1+oz);
       const a = sea ? -1.5 : y0+lo, b = sea ? -1.5 : y1+lo, k = g.count;
       g.v(x0,a,z0,nx,0,nz); g.v(x1,b,z1,nx,0,nz);
-      g.v(x1,y1+hi,z1,nx,0,nz); g.v(x0,y0+hi,z0,nx,0,nz);
-      g.ex.uv.push(L*t0,a,L*t1,b,L*t1,y1+hi,L*t0,y0+hi);
+      g.v(x1,y1+top,z1,nx,0,nz); g.v(x0,y0+top,z0,nx,0,nz);
+      g.ex.uv.push(L*t0,a,L*t1,b,L*t1,y1+top,L*t0,y0+top);
       g.ex.surf.push(surf,surf,surf,surf);
       g.idx.push(k,k+1,k+2,k,k+2,k+3);
     }
