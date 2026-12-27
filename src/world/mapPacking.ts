@@ -3,6 +3,11 @@ type Grid = { nx:number; nz:number; tile:number; bounds:number[] };
 export const areaName = (t: number, nx: number) =>
   Math.floor((t % nx)/6) + '-' + Math.floor(t/(nx*6));
 
+/** 路网、底图和原始回退文件也跟随分区版本，避免更新后旧桥面覆盖到新地形上。 */
+export function mapAssetPath(path: string, folder?: string) {
+  return folder && !path.includes(folder) ? path + '?v=' + folder.slice(0,-1) : path;
+}
+
 export function splitTiles(grid: Grid, source: ArrayBuffer, centers: [number,number][], radius: number) {
   const { nx,nz,tile,bounds } = grid, n = nx*nz;
   const index = new Uint32Array(source,0,n+1), data = new Int16Array(source,index.byteLength);

@@ -1,6 +1,7 @@
 // 车流：在玩家周围的道路上生成车辆，按车道行驶、跟车、等红灯、在路口随机转向。
 import * as THREE from 'three';
 import type { City, Road } from './city';
+import { deckHeight } from './roadShape';
 import { carSpeed, type At, type Edge, type Nav } from './nav';
 import { CAR_SIZE, CarPool, PAINTS, type CarType } from './vehicles';
 import type { Solids } from './solids';
@@ -267,14 +268,17 @@ export class Traffic {
     // 近车稍后才真正移动，用预计位置采样高度，避免坡上的车身落后一帧。
     c.hs = c.s - c.dir*D;
     const x = c.x+(c.body?.vx ?? 0)*dt, z = c.z+(c.body?.vz ?? 0)*dt;
-    const p = Number.isNaN(q.y) ? this.city.ground(x,z) : this.deckY(c,q.y);
+    const p = Number.isNaN(q.y) ? this.city.ground(x,z) : this.deckY(x,z,c.y,q.y);
     const nx = x+Math.sin(c.yaw)*hl*.6, nz = z+Math.cos(c.yaw)*hl*.6;
     const py = Number.isNaN(q.y) ? this.city.ground(nx,nz) : p+(q.y-p)*hl*.6/Math.max(D,3);
     c.y = Math.abs(p-c.y)>3 ? p : damp(c.y,p,14,dt);
     if (c.body) c.body.y = c.y;
     c.pitch = damp(c.pitch,-Math.atan2(py-p,hl*.6),8,dt);
   }
-  private deckY(c: Car, fallback: number) { const d = this.city.deckAt(c.x, c.z, c.y); if (!d) return Math.abs(fallback - c.y) > 2.5 ? c.y : fallback; const ux = (d.bx - d.ax) / d.L, uz = (d.bz - d.az) / d.L, t = clamp(((c.x - d.ax) * ux + (c.z - d.az) * uz) / d.L); return d.ay + (d.by - d.ay) * t + 0.02; }
+  private deckY(x: number, z: number, y: number, fallback: number) {
+    const d = this.city.deckAt(x,z,y);
+    return (d && deckHeight(d,x,z)) ?? (Math.abs(fallback-y)>2.5 ? y : fallback);
+  }
   /** 将行人或骑行者推出车辆，使用当前物理小步中的位置。 */
   push(p: { x: number; z: number }, y: number, r: number): Car | null {
     let hit: Car | null = null;

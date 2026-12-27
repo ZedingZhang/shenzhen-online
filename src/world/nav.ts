@@ -1,11 +1,14 @@
 // 路网图：把道路按节点切成边，供寻路、车流和行人共用。
 import type { City, Road } from './city';
 import { CAR_KINDS, K } from './city';
+import { deckHeight } from './roadShape';
 import { junctionCuts } from './tilegen';
 
 export interface Edge { id: number; r: Road; /** 沿路里程 */ s0: number; s1: number; n0: number; n1: number; len: number }
 export interface At { x: number; z: number; y: number; ux: number; uz: number }
 export type Mode = 'foot' | 'bike' | 'car';
+type Gate = { e: Edge; s: number };
+type Route = { pts: [number,number][]; len: number; direct?: boolean };
 const CAR_V = [21, 18, 15, 12.5, 11, 7, 8, 4.5, 4, 14, 12, 11, 10, 9, 9];
 export const carSpeed = (r: Road) => CAR_V[r.kind] ?? 6;
 export const walkable = (r: Road) => r.kind !== K.motorway && r.kind !== K.motorwayLink && r.kind !== K.trunkLink && r.kind < 21;
@@ -34,8 +37,15 @@ export class Nav {
   /** 沿路里程 s、向右偏 off 处的位置；dir=-1 时按逆向取左右 */
   pose(r: Road, s: number, dir: number, off: number, out: At): At {
     const c = this.cumOf(r), n = c.length; let i = 0; if (n > 8) { let lo = 0, hi = n - 2; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (c[m] <= s) lo = m; else hi = m - 1; } i = lo; } else while (i < n - 2 && c[i + 1] < s) i++;
-    const L = c[i + 1] - c[i] || 1, t = Math.min(1, Math.max(0, (s - c[i]) / L)), ax = r.p[i * 2], az = r.p[i * 2 + 1], ux = ((r.p[i * 2 + 2] - ax) / L) * dir, uz = ((r.p[i * 2 + 3] - az) / L) * dir; out.x = ax + (r.p[i * 2 + 2] - ax) * t - uz * off; out.z = az + (r.p[i * 2 + 3] - az) * t + ux * off; out.ux = ux; out.uz = uz;
-    out.y = r.y && r.deck?.[i] ? r.y[i] + (r.y[i + 1] - r.y[i]) * t + 0.02 : NaN;
+    const L = c[i + 1] - c[i] || 1, t = Math.min(1, Math.max(0, (s - c[i]) / L)), ax = r.p[i * 2], az = r.p[i * 2 + 1], ux = ((r.p[i * 2 + 2] - ax) / L) * dir, uz = ((r.p[i * 2 + 3] - az) / L) * dir;
+    const side = r.side, k = i*2;
+    const nx = side ? (side[k]+(side[k+2]-side[k])*t)*dir : -uz;
+    const nz = side ? (side[k+1]+(side[k+3]-side[k+1])*t)*dir : ux;
+    out.x = ax+(r.p[k+2]-ax)*t+nx*off;
+    out.z = az+(r.p[k+3]-az)*t+nz*off;
+    out.ux = ux; out.uz = uz;
+    const span = r.spans?.[i];
+    out.y = span ? deckHeight(span,out.x,out.z) ?? span.a[1]+(span.b[1]-span.a[1])*t : NaN;
     return out;
   }
   /** 有红绿灯的停车位置：[里程, 适用方向]，和路边灯杆的位置一致 */
@@ -82,17 +92,27 @@ export class Nav {
   /** 地图上从楼里穿过去的路，走不通，尽量绕开 */
   private shut(e: Edge) { let v = this.wall.get(e.id); if (v === undefined) { v = false; { const C = this.city, n = Math.max(1, Math.ceil(e.len / 14)), q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; let px = 0, py = 0, pz = 0; for (let i = 0; i <= n && !v; i++) { this.pose(e.r, e.s0 + (e.len * i) / n, 1, 0, q); const y = (Number.isNaN(q.y) ? C.ground(q.x, q.z) : q.y) + 1.2; if (i && C.ray(px, py, pz, q.x, y, q.z) < 0.99) v = true; px = q.x; py = y; pz = q.z; } } this.wall.set(e.id, v); } return v; }
   /** 上路的地方：优先选中间没有楼挡着的最近一条 */
-  private gate(x: number, z: number, f: (r: Road) => boolean) { const first = this.city.nearestRoad(x, z, 260, f), no = new Set<number>(); let q = first; for (let i = 0; i < 7 && q; i++) { if (this.clear(x, z, q.x, q.z)) return q; no.add(q.r.id); q = this.city.nearestRoad(x, z, 160, (r) => f(r) && !no.has(r.id)); } return first; }
+  private gate(x: number,z: number,f: (r: Road)=>boolean,groundOnly=false) {
+    const first = this.city.nearestRoad(x,z,260,f,groundOnly), skip = new Set<number>();
+    let q = first;
+    for (let i=0; i<7 && q; i++) {
+      if (this.clear(x,z,q.x,q.z)) return q;
+      skip.add(q.r.id);
+      q = this.city.nearestRoad(x,z,160,r=>f(r) && !skip.has(r.id),groundOnly);
+    }
+    return first;
+  }
   /** 多个车站出口可以共享搜索上限。路网不通或超出上限时标明直线回退，避免误报为步行里程。 */
   route(x0: number, z0: number, x1: number, z1: number, mode: Mode, budget?: {remaining: number}):
-      { pts: [number, number][]; len: number; direct?: boolean } {
+      Route {
     const direct = { direct:true, pts:[[x0,z0],[x1,z1]] as [number,number][], len:Math.hypot(x1-x0,z1-z0) };
     const allowed = this.ok(mode), {component,largest} = this.network(mode);
     const locate = (x: number,z: number, main = false) => {
       const accept = (r: Road) => allowed(r) && this.first[r.id] < this.first[r.id+1] &&
         (!main || component[this.edges[this.first[r.id]].n0] === largest);
-      const q = mode === 'car' ? this.gate(x,z,accept) :
-        this.gate(x,z,r => !r.raised && accept(r)) ?? this.gate(x,z,accept);
+      // 步行优先选择整条都在地面的街道，其次才是同一条路中未上桥的部分。
+      const q = mode==='car' ? this.gate(x,z,accept) :
+        this.gate(x,z,r=>!r.raised && accept(r)) ?? this.gate(x,z,accept,true) ?? this.gate(x,z,accept);
       if (!q) return;
       return this.edgeAt(q);
     };
@@ -104,7 +124,18 @@ export class Nav {
       if (component[b.e.n0] !== largest) b = locate(x1,z1,true);
       if (!a || !b || component[a.e.n0] !== component[b.e.n0]) return direct;
     }
-    const A = a, B = b;
+    const result = this.trace(a,b,x0,z0,x1,z1,mode,direct,budget);
+    if (mode!=='foot' || b.e.r.kind!==K.service || budget?.remaining===0) return result;
+    // 棚下车道可能只在远端设有入口。比较实际步行距离，避免为接上最近的一条车道绕远。
+    const path = this.city.nearestRoad(x1,z1,100,r=>r.kind>=CAR_KINDS && walkable(r),true);
+    if (!path || !this.clear(x1,z1,path.x,path.z)) return result;
+    const other = this.edgeAt(path);
+    if (!other || component[other.e.n0]!==component[a.e.n0]) return result;
+    const alternative = this.trace(a,other,x0,z0,x1,z1,mode,direct,budget);
+    return !alternative.direct && (result.direct || alternative.len<result.len) ? alternative : result;
+  }
+  private trace(A: Gate,B: Gate,x0: number,z0: number,x1: number,z1: number,mode: Mode,
+      direct: Route,budget?: {remaining: number}): Route {
     // 车走右侧车道，骑车贴边，步行上人行道；单行道的人行道只取外侧，不走进中央绿化带
     const side = (r: Road, fwd: boolean, p: [number, number][]) => {
       const drive = r.kind < 15, lane = r.oneway ? r.w / 4 : Math.max(1.4, r.w / 4), off = !drive ? 0 : mode === 'car' ? lane : mode === 'bike' ? (r.kind >= 5 ? lane : Math.max(1, r.w / 2 - 1.3)) : r.raised ? r.w / 2 - 0.6 : r.kind === 7 ? r.w / 2 - 0.5 : r.w / 2 + (r.kind <= 3 ? 3 : r.kind === 4 ? 2.3 : 1.7), k = r.oneway && !fwd ? -off : off; if (!off || p.length < 2) return p;

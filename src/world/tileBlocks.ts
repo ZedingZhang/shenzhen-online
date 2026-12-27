@@ -1,10 +1,10 @@
-import { areaName } from './mapPacking';
+import { areaName, mapAssetPath } from './mapPacking';
 import type { City } from './city';
 
 type Grid = Pick<City,'nx'|'nz'|'tiles'|'tileIdx'>;
 
 export async function readMapFile(path: string, signal?: AbortSignal) {
-  const result = await fetch(path, { signal });
+  const result = await fetch(mapAssetPath(path,import.meta.env.MAP_FOLDER), { signal });
   if (!result.ok) throw Error(`地图文件 ${path} 读取失败（${result.status}）`);
   return result.arrayBuffer();
 }

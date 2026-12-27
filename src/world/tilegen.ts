@@ -1,7 +1,9 @@
 // 瓦片几何生成：在工作线程里把矢量地图变成顶点数组。坐标都相对瓦片（或区块）左上角。
 import { CAR_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, parkedPose } from './vehicleSize';
 import { ShapeUtils, Vector2 } from 'three';
-import { BRES, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Road } from './city';
+import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Deck, type Road } from './city';
+import { deckHeight, deckPlane, lineOffset, type DeckSeg, type Point } from './roadShape';
+import { neighbors, overlaps, visible, type Interval } from './roadOverlap';
 import { clamp, hash2, makeRng } from '../util/math';
 
 /** 地面材质里额外的面：路缘石、石砌护岸、混凝土桥体 */
@@ -41,11 +43,38 @@ function drape(city: City, ox: number, oz: number, flat: boolean, t: number[], e
   if (flat) { emit(t); return; } const C = city.cell; let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (let i = 0; i < t.length; i += 2) { x0 = Math.min(x0, t[i]); x1 = Math.max(x1, t[i]); z0 = Math.min(z0, t[i + 1]); z1 = Math.max(z1, t[i + 1]); }
   const i0 = Math.floor(x0 / C), i1 = Math.max(i0, Math.ceil(x1 / C) - 1), j0 = Math.floor(z0 / C), j1 = Math.max(j0, Math.ceil(z1 / C) - 1);
   // 覆盖到的格点全在一个平面上就不用切
-  const g0 = (ox - city.bounds[0]) / C, g1 = (oz - city.bounds[1]) / C, H = (i: number, j: number) => city.terrain[clamp(j + g1, 0, city.gh - 1) * city.gw + clamp(i + g0, 0, city.gw - 1)]; const h0 = H(i0, j0); let same = true; for (let j = j0; j <= j1 + 1 && same; j++) for (let i = i0; i <= i1 + 1; i++) if (Math.abs(H(i, j) - h0) > 1) { same = false; break; } if (same) { emit(t); return; }
+  const g0 = (ox - city.bounds[0]) / C, g1 = (oz - city.bounds[1]) / C, H = (i: number, j: number) => city.terrain[clamp(j + g1, 0, city.gh - 1) * city.gw + clamp(i + g0, 0, city.gw - 1)]; const h0 = H(i0, j0); let same = true; for (let j = j0; j <= j1 + 1 && same; j++) for (let i = i0; i <= i1 + 1; i++) if (H(i, j) !== h0) { same = false; break; } if (same) { emit(t); return; }
   for (let j = j0; j <= j1; j++) {
     const row = cut(cut(t, 0, 1, -j * C), 0, -1, (j + 1) * C); if (row.length < 6) continue;
     for (let i = i0; i <= i1; i++) { const q = cut(cut(row, 1, 0, -i * C), -1, 0, (i + 1) * C); if (q.length < 6) continue; const k = i * C - j * C; for (const s of [1, -1]) { const d = cut(q, s, -s, -s * k); if (d.length >= 6) emit(d); } }
   }
+}
+/** 坡脚可能从地形三角面中间穿出。沿两平面的交线分开，桥面与标线都只取上表面。 */
+function followGrade(city: City,ox: number,oz: number,d: DeckSeg,p: number[],emit: (q: number[])=>void) {
+  const floor = d.floor;
+  if (!floor) { emit(p); return; }
+  const delta = (x: number,z: number) => {
+    const y = floor(x+ox,z+oz);
+    return (deckPlane(d,x+ox,z+oz) ?? y)-y;
+  };
+  drape(city,ox,oz,false,p,q=>{
+    const high: number[] = [], low: number[] = [];
+    let j = q.length-2, start = delta(q[j],q[j+1]);
+    for (let i=0; i<q.length; i+=2) {
+      const end = delta(q[i],q[i+1]);
+      if ((start>0)!==(end>0)) {
+        const t = start/(start-end);
+        const x = q[j]+t*(q[i]-q[j]), z = q[j+1]+t*(q[i+1]-q[j+1]);
+        high.push(x,z);
+        low.push(x,z);
+      }
+      (end>0 ? high : low).push(q[i],q[i+1]);
+      start = end;
+      j = i;
+    }
+    if (high.length>=6) emit(high);
+    if (low.length>=6) emit(low);
+  });
 }
 /** 半平面裁剪：保留 a*x+b*z+c>=0 */
 function cut(p: number[], a: number, b: number, c: number): number[] {
@@ -124,7 +153,7 @@ export function massMesh(city: City, list: Building[], ox: number, oz: number): 
       continue;
     }
     b.rings.forEach((r, i) => edges(r, i > 0, (ax, az, bx, bz, nx, nz, L) => wallQuad(o, ax - ox, az - oz, bx - ox, bz - oz, y0, y1, nx, nz, L, y0 - b.base, [b.style, b.seed, b.h, L])));
-    roofAt(o, b, y1, ox, oz, b.min > 3 ? y0 : undefined);
+    if (b.part!==BuildingPart.Support) roofAt(o, b, y1, ox, oz, b.min > 3 ? y0 : undefined);
   }
   return o.build();
 }
@@ -144,15 +173,16 @@ function fitLights(city: City, lights: number[], ox: number, oz: number, signal:
     const x=ox+lights[i], y=lights[i+1], z=oz+lights[i+2], yaw=lights[i+3];
     if (signal) {
       // 优先降低信号灯横臂，桥下路口仍可看到相位。灯箱底部给公交车留出净空。
-      const blocked = (base: number) => city.intersectsDeck(x,base,z,.14,6.2) ||
+      const blocked = (base: number) => city.ceilingAt(x,z,y)<base+6.2 || city.intersectsDeck(x,base,z,.14,6.2) ||
         city.intersectsDeck(x+2.25*Math.cos(yaw),base+5.3,z-2.25*Math.sin(yaw),2.35,1.15);
       if (blocked(y)) {
         if (blocked(y-1.6)) continue;
         lights[i+1] = y-1.6;
       }
     } else {
-      if (city.intersectsDeck(x,y,z,.26,3.82)) continue;
-      if (!lights[i+4] && (city.intersectsDeck(x,y,z,.14,9.2) ||
+      const ceiling = city.ceilingAt(x,z,y);
+      if (ceiling<y+3.82 || city.intersectsDeck(x,y,z,.26,3.82)) continue;
+      if (!lights[i+4] && (ceiling<y+9.2 || city.intersectsDeck(x,y,z,.14,9.2) ||
           city.intersectsDeck(x+1.35*Math.sin(yaw),y+9,z+1.35*Math.cos(yaw),1.42,.46))) lights[i+4] = 1;
     }
     if (n!==i) lights.copyWithin(n,i,i+5);
@@ -167,10 +197,12 @@ function trimTrees(city: City, trees: number[], roofs: Building[], ox: number, o
   let n = 0;
   nextTree: for (let i=0; i<trees.length; i+=6) {
     const x=ox+trees[i], y=trees[i+1], z=oz+trees[i+2], scale=trees[i+3], kind=trees[i+5];
-    if (kind<4 && city.intersectsDeck(x,y,z,scale*widths[kind],scale*heights[kind])) continue;
+    if (city.intersectsDeck(x,y,z,scale*(widths[kind] ?? 1.2),scale*(heights[kind] ?? 1.4))) continue;
     if (kind < 4) for (const b of roofs) {
       const r = scale*widths[kind], [x0,z0,x1,z1] = b.box;
-      if (x<x0-r || x>x1+r || z<z0-r || z>z1+r || y+scale*heights[kind] < b.canopy!.top(x,z)-.6) continue;
+      if (x<x0-r || x>x1+r || z<z0-r || z>z1+r) continue;
+      const bottom = b.canopy ? b.canopy.top(x,z)-.6 : b.base+b.min;
+      if (y+scale*heights[kind]<bottom) continue;
       const ring = b.rings[0];
       if (inRing(ring,x,z)) continue nextTree;
       for (let k=0,j=ring.length-2; k<ring.length; j=k,k+=2) {
@@ -196,14 +228,16 @@ function canopyPosts(city: City, b: Building, ox: number, oz: number,
     const n = Math.max(1,Math.ceil(span/8.5)), yaw = Math.atan2(nx,nz);
     for (let k = 0; k <= n; k++) {
       const t = (margin + span*k/n)/len;
-      const x = ax+(bx-ax)*t-nx*.5, z = az+(bz-az)*t-nz*.5;
+      const wash = b.part===BuildingPart.CarWash, inset = wash ? .23 : .5;
+      const x = ax+(bx-ax)*t-nx*inset, z = az+(bz-az)*t-nz*inset;
       if (!inRing(ring,x,z) || used.some(([a,c]) => (a-x)**2+(c-z)**2 < 1.35**2)) continue;
       used.push([x,z]);
       if (!inside(x,z)) continue;
       const s = surface(x,z);
-      if (s === Surf.Road || s === Surf.Sea) continue;
+      // 洗车棚本身就位于车道内，立柱贴外缘布置，留足车辆通行宽度。
+      if (city.hasDeck(x,z) || (s===Surf.Road && (!wash || city.nearestRoad(x,z,1.5)))) continue;
       const ground = city.ground(x,z), top = b.canopy!.top(x,z)-Canopy.thickness;
-      const base = s === Surf.Water ? ground-WATER_DROP-1.2 : ground;
+      const base = s===Surf.Sea ? -1.5 : s === Surf.Water ? ground-WATER_DROP-1.2 : ground;
       const u = x-ox,v = z-oz;
       box(bits,u,v,base-.3,ground+.49,.44,.44,yaw,GREY);
       box(bits,u,v,ground+.48,top-.13,.29,.29,yaw,[145,177,177],false);
@@ -220,7 +254,7 @@ function dressBuildings(city: City, list: Building[], ox: number, oz: number, ra
   const headroom = (x:number,z:number,ux:number,uz:number,half:number) => CURB + 2.3 + Math.max(
     city.ground(x-ux*half,z-uz*half),city.ground(x,z),city.ground(x+ux*half,z+uz*half));
   for (const b of list) {
-    if (b.style === Style.Canopy || b.style === Style.Tank) continue;
+    if (b.part===BuildingPart.Support || b.part===BuildingPart.Platform || b.style === Style.Canopy || b.style === Style.Tank) continue;
     const rnd = makeRng(b.id * 7 + 3), y1 = b.base + b.h, res = b.style === Style.Tower || b.style === Style.Slab || b.style === Style.Village;
     // 女儿墙：沿屋顶边内外两面
     if (b.style !== Style.Temple) b.rings.forEach((r, h) => edges(r, h > 0, (ax, az, bx, bz, nx, nz, L) => {
@@ -282,13 +316,54 @@ function dressBuildings(city: City, list: Building[], ox: number, oz: number, ra
 }
 
 // ================================================================ 标线
+type Color = [number,number,number];
 class Marks {
-  o = new Out([], ['col']); constructor(private city: City, readonly ox: number, readonly oz: number, private flat: boolean) {}
-  /** 沿 (ux,uz) 长 len、宽 w 的矩形，(x,z) 为中心的世界坐标 */
-  bar(x: number, z: number, ux: number, uz: number, len: number, w: number, col: [number, number, number], y?: number) { const lx = x - this.ox, lz = z - this.oz, a = (ux * len) / 2, b = (uz * len) / 2, c = (-uz * w) / 2, d = (ux * w) / 2; this.poly([lx - a - c, lz - b - d, lx - a + c, lz - b + d, lx + a + c, lz + b + d, lx + a - c, lz + b - d], col, y); }
-  poly(p: number[], col: [number, number, number], y?: number) {
-    let s = 0; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) s += p[j] * p[i + 1] - p[i] * p[j + 1]; if (s > 0) { const q: number[] = []; for (let i = p.length - 2; i >= 0; i -= 2) q.push(p[i], p[i + 1]); p = q; }
-    drape(this.city, this.ox, this.oz, this.flat || y !== undefined, p, (q) => { const k = this.o.count; for (let i = 0; i < q.length; i += 2) { this.o.v(q[i], (y ?? this.city.ground(q[i] + this.ox, q[i + 1] + this.oz)) + 0.012, q[i + 1], 0, 1, 0); this.o.ex.col.push(...col); } for (let i = 2; i < q.length / 2; i++) this.o.tri(k, k + i - 1, k + i); });
+  o = new Out([], ['col']);
+  constructor(private city: City, private ox: number, private oz: number, private flat: boolean) {}
+  bar(x: number,z: number,ux: number,uz: number,len: number,w: number,col: Color) {
+    const a = ux*len/2, b = uz*len/2, c = -uz*w/2, d = ux*w/2;
+    this.poly([x-a-c,z-b-d,x-a+c,z-b+d,x+a+c,z+b+d,x+a-c,z+b-d],col);
+  }
+  /** 四边形用世界坐标表示。跨瓦片的实线各自裁到瓦片边界，不按某一端归属。 */
+  poly(p: number[],col: Color,span?: DeckSeg) {
+    const {city,ox,oz,o} = this;
+    for (let i=0; i<p.length; i+=2) { p[i]-=ox; p[i+1]-=oz; }
+    const emit = (q: number[]) => {
+      if (q.length<6) return;
+      const k = o.count;
+      for (let i=0; i<q.length; i+=2) {
+        const x = q[i]+ox, z = q[i+1]+oz;
+        const y = (span && deckHeight(span,x,z)) ?? city.ground(x,z);
+        o.v(q[i],y+.012,q[i+1],0,1,0);
+        o.ex.col.push(...col);
+      }
+      for (let i=2; i<q.length/2; i++) o.tri(k,k+i-1,k+i);
+    };
+    if (!span) {
+      const T = city.tile;
+      p = cut(cut(cut(cut(p,1,0,0),-1,0,T),0,1,0),0,-1,T);
+      if (p.length>=6) drape(city,ox,oz,this.flat,p,emit);
+      return;
+    }
+    const {a,b,a0,a1,b0,b1} = span;
+    if (!span.floor && a[1]===b[1] && a[1]===a0[1] && a[1]===a1[1] && b[1]===b0[1] && b[1]===b1[1]) {
+      emit(p);
+      return;
+    }
+    // 先沿中线、再沿桥面两侧的三角形对角线裁开，弯坡上的长实线不会悬起或埋入桥面。
+    const split = (poly: number[],v: Point,s: number) => {
+      const dx = s*(v[0]-a[0]), dz = s*(v[2]-a[2]);
+      return cut(poly,-dz,dx,dz*(a[0]-ox)-dx*(a[2]-oz));
+    };
+    for (const side of [-1,1]) {
+      const half = split(p,b,side);
+      if (half.length<6) continue;
+      const edge = side>0 ? b1 : b0;
+      for (const s of [-1,1]) {
+        const q = split(half,edge,s);
+        if (q.length>=6) followGrade(city,ox,oz,span,q,emit);
+      }
+    }
   }
 }
 const WHT: [number, number, number] = [232, 232, 226], YEL: [number, number, number] = [236, 178, 44];
@@ -298,28 +373,121 @@ export function laneLines(r: Road): [number, boolean, [number, number, number]][
   for (let i = 1; i < n; i++) { const s = -r.w / 2 + 0.4 + i * lw; if (!r.oneway && Math.abs(i - n / 2) < 0.1) { if (n >= 4) o.push([s - 0.14, false, YEL], [s + 0.14, false, YEL]); else o.push([s, r.kind > 4, YEL]); } else o.push([s, true, WHT]); }
   if (r.kind <= 4 || r.kind >= 9) o.push([-r.w / 2 + 0.32, false, r.oneway && r.kind <= 4 ? YEL : WHT], [r.w / 2 - 0.32, false, WHT]); return o;
 }
-let nodeCar: Map<number, { r: Road; i: number }[]> | null = null;
-const carNodes = (city: City) => { if (!nodeCar) { nodeCar = new Map(); for (const r of city.roads) if (r.kind < CAR_KINDS && r.kind !== K.service) for (let k = 0; k < r.n.length; k += 2) { const a = nodeCar.get(r.n[k + 1]); if (a) a.push({ r, i: r.n[k] }); else nodeCar.set(r.n[k + 1], [{ r, i: r.n[k] }]); } } return nodeCar; };
-/** 路口处要断开标线的里程区间 */
-export function junctionCuts(city: City, r: Road): [number, number, boolean][] {
-  const s = [0]; for (let i = 2; i < r.p.length; i += 2) s.push(s[s.length - 1] + Math.hypot(r.p[i] - r.p[i - 2], r.p[i + 1] - r.p[i - 1])); const o: [number, number, boolean][] = [];
-  for (let k = 0; k < r.n.length; k += 2) { const i = r.n[k], at = carNodes(city).get(r.n[k + 1]); if (!at) continue; let deg = 0, w = 0, main = false; for (const q of at) { const last = q.r.p.length / 2 - 1; deg += q.i === 0 || q.i === last ? 1 : 2; if (q.r !== r && (q.r.name !== r.name || !r.name)) { w = Math.max(w, q.r.w); if (q.r.kind <= K.unclassified) main = true; } } if (deg >= 3 && w) { const e = w / 2 + 2.5; o.push([s[i] - e, s[i] + e, main]); } } return o;
-}
-function roadMarks(city: City, m: Marks, r: Road, x0: number, z0: number, x1: number, z1: number, raised: boolean) {
-  const lines = laneLines(r); if (!lines.length) return; const cuts = junctionCuts(city, r); let s = 0;
-  for (let i = 2; i < r.p.length; i += 2) {
-    const ax = r.p[i - 2], az = r.p[i - 1], dx = r.p[i] - ax, dz = r.p[i + 1] - az, L = Math.hypot(dx, dz); if (L < 0.05) continue; const ux = dx / L, uz = dz / L, k = i / 2 - 1;
-    if (raised !== !!(r.deck?.[k] && r.y && (r.y[k] - city.ground(ax, az) > 0.3 || r.y[k + 1] - city.ground(r.p[i], r.p[i + 1]) > 0.3))) { s += L; continue; }
-    const step = 6; for (let q = Math.floor(s / step); q * step < s + L; q++) {
-      const a = Math.max(s, q * step), b = Math.min(s + L, q * step + step), c = (a + b) / 2; if (b - a < 0.05 || cuts.some(([p, e]) => c > p && c < e)) continue;
-      for (const [off, dash, col] of lines) { const b2 = dash ? Math.min(b, q * step + 2.4) : b, len = b2 - a; if (len < 0.1) continue; const mid = (a + b2) / 2 - s, x = ax + ux * mid - uz * off, z = az + uz * mid + ux * off; if (x < x0 || x >= x1 || z < z0 || z >= z1) continue; const y = raised && r.y ? r.y[k] + ((r.y[k + 1] - r.y[k]) * mid) / L + 0.03 : undefined; if (y !== undefined) sloped(m, x, z, ux, uz, len, 0.13, col, y, ((r.y![k + 1] - r.y![k]) / L) * len * 0.5); else m.bar(x, z, ux, uz, len + 0.02, 0.13, col); }
+type Approach = { r: Road; i: number };
+const junctions = new WeakMap<City,Map<number,Approach[]>>();
+function carNodes(city: City) {
+  let nodes = junctions.get(city);
+  if (nodes) return nodes;
+  nodes = new Map();
+  for (const r of city.roads) if (r.kind<CAR_KINDS && r.kind!==K.service) {
+    for (let j=0; j<r.n.length; j+=2) {
+      const node = r.n[j+1], list = nodes.get(node) ?? [];
+      list.push({r,i:r.n[j]});
+      nodes.set(node,list);
     }
-    s += L;
   }
-  // 停止线
-  if (!raised && r.kind <= 6) for (const [a, b] of cuts) for (const [at, dir] of [[a - 0.4, 1], [b + 0.4, -1]] as const) { if (at < 3 || at > r.len - 3 || (r.oneway && dir < 0)) continue; let q = 0; for (let i = 2; i < r.p.length; i += 2) { const dx = r.p[i] - r.p[i - 2], dz = r.p[i + 1] - r.p[i - 1], L = Math.hypot(dx, dz); if (at < q + L) { const t = (at - q) / L, ux = dx / L, uz = dz / L, half = r.oneway ? r.w - 0.8 : r.w / 2 - 0.5, off = r.oneway ? 0 : (dir * r.w) / 4, x = r.p[i - 2] + dx * t - uz * off, z = r.p[i - 1] + dz * t + ux * off; if (x >= x0 && x < x1 && z >= z0 && z < z1) m.bar(x, z, -uz, ux, half, 0.4, WHT); break; } q += L; } }
+  junctions.set(city,nodes);
+  return nodes;
 }
-function sloped(m: Marks, x: number, z: number, ux: number, uz: number, len: number, w: number, col: [number, number, number], y: number, dy: number) { const o = m.o, lx = x - m.ox, lz = z - m.oz, a = (ux * len) / 2, b = (uz * len) / 2, c = (-uz * w) / 2, d = (ux * w) / 2, k = o.count; o.v(lx - a - c, y - dy, lz - b - d, 0, 1, 0); o.v(lx - a + c, y - dy, lz - b + d, 0, 1, 0); o.v(lx + a + c, y + dy, lz + b + d, 0, 1, 0); o.v(lx + a - c, y + dy, lz + b - d, 0, 1, 0); for (let i = 0; i < 4; i++) o.ex.col.push(...col); o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); }
+
+type Junction = [number,number,boolean];
+const junctionCache = new WeakMap<Road,Junction[]>();
+/** 按实际分支而非路名识别交叉口。平行分合流由路面相交区间决定，不截断整条主线。 */
+export function junctionCuts(city: City,r: Road): Junction[] {
+  const saved = junctionCache.get(r);
+  if (saved) return saved;
+  const nodes = carNodes(city), out: Junction[] = [];
+  let station = 0, k = 0;
+  for (let j=0; j<r.n.length; j+=2) {
+    const i = r.n[j], list = nodes.get(r.n[j+1]);
+    if (!list) continue;
+    while (k<i*2) {
+      station += Math.hypot(r.p[k+2]-r.p[k],r.p[k+3]-r.p[k+1]);
+      k+=2;
+    }
+    let degree = 0, width = 0, main = false;
+    for (const {r:q,i:v} of list) {
+      degree += v===0 || v===q.p.length/2-1 ? 1 : 2;
+      if (q===r && v===i) continue;
+      if (r.oneway && q.oneway && r.side && q.side) {
+        const cross = r.side[k]*q.side[2*v+1]-r.side[k+1]*q.side[2*v];
+        if (Math.abs(cross)*(r.inset?.[i] ?? 1)*(q.inset?.[v] ?? 1)<.55) continue;
+      }
+      width = Math.max(width,q.w);
+      if (q.kind<=K.unclassified) main = true;
+    }
+    if (degree<3 || !width) continue;
+    const gap = width/2+2.5, prev = out.at(-1);
+    if (prev && station-gap<prev[1]+3) {
+      prev[0] = Math.min(prev[0],station-gap);
+      prev[1] = Math.max(prev[1],station+gap);
+      prev[2] ||= main;
+    } else out.push([station-gap,station+gap,main]);
+  }
+  junctionCache.set(r,out);
+  return out;
+}
+
+function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,z1: number,deck?: Deck) {
+  const lines = laneLines(r);
+  if (!lines.length) return;
+  const cuts = junctionCuts(city,r), p = r.p, side = r.side!, pad = r.w;
+  let station = 0;
+  for (let i=0; i<(deck?.b ?? p.length/2-1); i++) {
+    const k = i*2, ax = p[k], az = p[k+1], bx = p[k+2], bz = p[k+3];
+    const L = Math.hypot(bx-ax,bz-az), start = station;
+    station += L;
+    const span = r.spans?.[i];
+    if (L<.01 || !!span!==!!deck || (deck && i<deck.a)) continue;
+    if (Math.min(ax,bx)>x1+pad || Math.max(ax,bx)<x0-pad || Math.min(az,bz)>z1+pad || Math.max(az,bz)<z0-pad) continue;
+    const near = neighbors(city,r,i);
+    const point = (t: number,off: number): Point => {
+      const a = lineOffset(r,i,off)*(1-t), b = lineOffset(r,i+1,off)*t;
+      const x = ax+(bx-ax)*t+side[k]*a+side[k+2]*b;
+      const z = az+(bz-az)*t+side[k+1]*a+side[k+3]*b;
+      return [x,span ? deckHeight(span,x,z) ?? span.a[1] : NaN,z];
+    };
+    // 斜接点沿行驶方向也有偏移。路口停止线按实际里程反投到各车道，保持垂直于来车方向。
+    const fraction = (s: number,off: number) => {
+      if (s<=0) return 0;
+      if (s>=L) return 1;
+      const a = ((bx-ax)*side[k]+(bz-az)*side[k+1])*off/L;
+      const b = L+((bx-ax)*side[k+2]+(bz-az)*side[k+3])*off/L;
+      return b>a ? clamp((s-a)/(b-a)) : s/L;
+    };
+    const paint = (t: number,u: number,left: number,right: number,col: Color,stop=false) => {
+      if ((u-t)*L<.001) return;
+      const corner = (s: number,off: number) => point(stop ? fraction(s*L,off) : s,off);
+      const a = corner(t,left), b = corner(t,right), c = corner(u,right), d = corner(u,left);
+      m.poly([a[0],a[2],b[0],b[2],c[0],c[2],d[0],d[2]],col,span);
+    };
+    const gaps: Interval[] = [];
+    for (const [a,b,main] of cuts) {
+      if (a<station && b>start) gaps.push([a-start,b-start]);
+      if (!main || r.kind===K.motorway || r.kind>K.unclassified) continue;
+      // 停止线和纵向标线使用同一断面、同一道路层。
+      for (const dir of [1,-1]) {
+        const at = dir>0 ? a-.4 : b+.4;
+        if ((dir<0 && r.oneway) || at<3 || at>r.len-3 || at+.2<=start || at-.2>=station) continue;
+        const width = r.oneway ? r.w-.8 : r.w/2-.5, offset = r.oneway ? 0 : dir*r.w/4;
+        paint(Math.max(0,(at-.2-start)/L),Math.min(1,(at+.2-start)/L),offset-width/2,offset+width/2,WHT,true);
+      }
+    }
+    for (const [off,dash,col] of lines) {
+      const blocked: Interval[] = gaps.map(([a,b])=>[fraction(a,off),fraction(b,off)]);
+      const edge = Math.abs(off)>r.w/2-.45;
+      overlaps(city,near,r,point(0,off),point(1,off),edge?'edge':'lane',blocked);
+      visible(blocked,(lo,hi)=>{
+        const draw = (a: number,b: number) => paint(a,b,off-.065,off+.065,col);
+        if (!dash) { draw(lo,hi); return; }
+        // 虚线只按整条道路的累计里程分段，跨折点、桥头和瓦片都不重置。
+        for (let s=Math.floor((start+lo*L)/6)*6; s<start+hi*L; s+=6) {
+          draw(Math.max(lo,(s-start)/L),Math.min(hi,(s+2.4-start)/L));
+        }
+      });
+    }
+  }
+}
 
 // ================================================================ 桥面
 export interface DeckOut {
@@ -330,53 +498,108 @@ export interface DeckOut {
 /** 一片区域里的所有桥、匝道和天桥，常驻显示 */
 export function deckMesh(city: City, ids: number[], ox: number, oz: number): DeckOut {
   const barriers: number[] = [];
-  const o = new Out(['uv'], ['surf']), rail = new Out(['uv']), m = new Marks(city, ox, oz, true), done = new Set<number>();
+  const o = new Out(['uv'], ['surf']), rail = new Out(['uv']), m = new Marks(city, ox, oz, true);
   const quad = (p: number[][], n: [number, number, number], uv: number[], surf: number) => { const k = o.count; p.forEach((q, i) => { o.v(q[0] - ox, q[1], q[2] - oz, ...n); o.ex.uv.push(uv[i * 2], uv[i * 2 + 1]); o.ex.surf.push(surf); }); const e = p[1].map((v, i) => v - p[0][i]), f = p[2].map((v, i) => v - p[0][i]), cr = (e[1] * f[2] - e[2] * f[1]) * n[0] + (e[2] * f[0] - e[0] * f[2]) * n[1] + (e[0] * f[1] - e[1] * f[0]) * n[2]; if (cr >= 0) o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); else o.idx.push(k, k + 2, k + 1, k, k + 3, k + 2); }; // 按法线校正正反面
   for (const id of ids) {
-    const d = city.decks[id], r = city.roads[d.road], car = r.kind < CAR_KINDS, hw = r.w / 2 + (car ? 0.45 : 0.08), th = car ? 0.9 : r.kind === K.steps ? 0.3 : 0.45, P = r.p, Y = r.y!, cnt = d.b - d.a + 1, nx: number[] = [], nz: number[] = []; let run = 0;
-    for (let i = 0; i < cnt; i++) { // 斜接法线
-      const k = d.a + i, a = Math.max(d.a, k - 1), b = Math.min(d.b, k + 1); let ux = P[b * 2] - P[a * 2], uz = P[b * 2 + 1] - P[a * 2 + 1]; const l = Math.hypot(ux, uz) || 1; ux /= l; uz /= l; nx.push(-uz); nz.push(ux);
-    }
-    for (let i = 0; i + 1 < cnt; i++) {
-      const k = d.a + i, ax = P[k * 2], az = P[k * 2 + 1], bx = P[k * 2 + 2], bz = P[k * 2 + 3], ya = Y[k] + 0.02, yb = Y[k + 1] + 0.02, L = Math.hypot(bx - ax, bz - az); if (L < 0.02) continue;
-      const A0 = [ax - nx[i] * hw, ya, az - nz[i] * hw], A1 = [ax + nx[i] * hw, ya, az + nz[i] * hw], B0 = [bx - nx[i + 1] * hw, yb, bz - nz[i + 1] * hw], B1 = [bx + nx[i + 1] * hw, yb, bz + nz[i + 1] * hw], dn = (p: number[], q: number) => [p[0], p[1] - q, p[2]], surf = car ? Surf.Road : Surf.Path, ll = (p: number[]) => [p[0] - ox, p[2] - oz];
-      if (r.kind === K.steps && Math.abs(yb - ya) > 0.3) { // 台阶
+    const d = city.decks[id], r = city.roads[d.road], car = r.kind<CAR_KINDS;
+    const th = car ? .9 : r.kind===K.steps ? .3 : .45;
+    let run = 0;
+    for (let k=d.a; k<d.b; k++) {
+      const seg = r.spans?.[k];
+      if (!seg) continue;
+      const {a:A,b:B,a0:A0,a1:A1,b0:B0,b1:B1,L,hw} = seg;
+      const [ax,ya,az] = A, [bx,yb,bz] = B, nx = -(bz-az)/L, nz = (bx-ax)/L;
+      const dn = (p: number[], q: number) => [p[0], p[1] - q, p[2]], surf = car ? Surf.Road : Surf.Path;
+      const ll = (p: number[]) => [p[0] - ox, p[2] - oz];
+      const steps = r.kind===K.steps || (r.kind===K.footway && Math.abs(yb-ya)>L*.23);
+      if (steps && Math.abs(yb-ya)>.3) { // 台阶
         const n = Math.max(1, Math.round(Math.abs(yb - ya) / 0.16)), mix = (p: number[], q: number[], t: number) => [p[0] + (q[0] - p[0]) * t, 0, p[2] + (q[2] - p[2]) * t]; const up = yb > ya; for (let s = 0; s < n; s++) { const t0 = s / n, t1 = (s + 1) / n, y = ya + (yb - ya) * (up ? t1 : t0), yy = ya + (yb - ya) * (up ? t0 : t1), a0 = mix(A0, B0, t0), a1 = mix(A1, B1, t0), b0 = mix(A0, B0, t1), b1 = mix(A1, B1, t1); a0[1] = a1[1] = b0[1] = b1[1] = y; quad([a0, a1, b1, b0], [0, 1, 0], [...ll(a0), ...ll(a1), ...ll(b1), ...ll(b0)], Surf.Path); const e0 = up ? a0 : b1, e1 = up ? a1 : b0, ux = ((bx - ax) / L) * (up ? -1 : 1), uz = ((bz - az) / L) * (up ? -1 : 1); quad([[e0[0], yy, e0[2]], [e1[0], yy, e1[2]], [e1[0], y, e1[2]], [e0[0], y, e0[2]]].reverse(), [ux, 0, uz], [0, 0.16, r.w, 0.16, r.w, 0, 0, 0], WALL.curb); }
-      } else quad([A0, A1, B1, B0], [0, 1, 0], [...ll(A0), ...ll(A1), ...ll(B1), ...ll(B0)], surf);
-      const gA = city.ground(ax, az), gB = city.ground(bx, bz), low = Math.max(ya - gA, yb - gB) < 3.2; const ta = low ? ya - gA + 1 : th, tb = low ? yb - gB + 1 : th; // 低坡道两侧落地成挡土墙
-      quad([dn(A0, ta), dn(B0, tb), B0, A0].reverse(), [-nx[i], 0, -nz[i]], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck); quad([dn(B1, tb), dn(A1, ta), A1, B1].reverse(), [nx[i], 0, nz[i]], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck);
-      if (!low) quad([dn(A0, th), dn(A1, th), dn(B1, th), dn(B0, th)].reverse(), [0, -1, 0], [0, 0, 0, r.w, L, r.w, L, 0], WALL.deck);
-      // 护栏：车行桥是混凝土防撞墙，天桥是栏杆
-      for (const [p, q, s] of [[A0, B0, -1], [A1, B1, 1]] as const) {
-        if (car) { const h = 0.85, width = .32, ix = -nx[i] * s * width, iz = -nz[i] * s * width, p1 = [p[0], p[1] + h, p[2]], q1 = [q[0], q[1] + h, q[2]], pi = [p[0] + ix, p[1], p[2] + iz], qi = [q[0] + ix, q[1], q[2] + iz], pj = [pi[0], p1[1], pi[2]], qj = [qi[0], q1[1], qi[2]]; if (Math.max(ya - gA, yb - gB) < 0.9) continue; const f = (a: number[][], n: [number, number, number], uv: number[]) => quad(s > 0 ? a : a.slice().reverse(), n, uv, WALL.deck), mix = (a: number[], b: number[], t: number) => a.map((v, e) => v + (b[e] - v) * t), N = Math.max(1, Math.round(L / 2.5));
-          // 匝道汇入处不能砌墙：逐小段看外侧是不是别的路面，连续的段合成一块
-          const open = (t: number) => {
-            const c = mix(p,q,t);
-            return city.merges(c[0]+nx[i]*s*.7,c[2]+nz[i]*s*.7,c[1],r.id);
-          };
-          let a = -1;
-          for (let e=0; e<=N; e++) {
-            const wall = e<N && !open((e+.5)/N);
-            if (wall && a<0) a = e;
-            if (wall || a<0) continue;
-            const t0=a/N, t1=e/N, u0=run+L*t0, u1=run+L*t1;
-            const P0=mix(p,q,t0), Q0=mix(p,q,t1), P1=mix(p1,q1,t0), Q1=mix(p1,q1,t1);
-            const I0=mix(pi,qi,t0), J0=mix(pi,qi,t1), I1=mix(pj,qj,t0), J1=mix(pj,qj,t1);
-            a = -1;
-            // 模型和碰撞共用同一段墙，匝道开口处两者都留空。
-            barriers.push(P0[0]+ix/2,P0[1],P0[2]+iz/2,Q0[0]+ix/2,Q0[1],Q0[2]+iz/2,width/2,h);
-            f([I0,I1,J1,J0], [-nx[i]*s,0,-nz[i]*s], [u0,0,u0,h,u1,h,u1,0]);
-            f([P0,Q0,Q1,P1], [nx[i]*s,0,nz[i]*s], [u0,0,u1,0,u1,h,u0,h]);
-            f([I1,P1,Q1,J1], [0,1,0], [u0,0,u0,width,u1,width,u1,0]);
+      } else {
+        // 两条对角线与 deckHeight 相同，保留中线上的设计标高。
+        for (const [a,b] of [[A0,B0],[A1,B1]]) {
+          if (!seg.floor) {
+            quad([A,a,b,B],[0,1,0],[...ll(A),...ll(a),...ll(b),...ll(B)],surf);
+            continue;
+          }
+          for (const tri of [[A,a,b],[A,b,B]]) {
+            if (a===A0) tri.reverse();
+            followGrade(city,ox,oz,seg,tri.flatMap(ll),q=>{
+              const start = o.count;
+              for (let j=0; j<q.length; j+=2) {
+                const x = q[j]+ox, z = q[j+1]+oz;
+                o.v(q[j],deckHeight(seg,x,z) ?? city.ground(x,z)+.02,q[j+1],0,1,0);
+                o.ex.surf.push(surf);
+                o.ex.uv.push(q[j],q[j+1]);
+              }
+              for (let j=2; j<q.length/2; j++) o.tri(start,start+j-1,start+j);
+            });
           }
         }
-        else if (Math.max(ya - gA, yb - gB) > 0.5) { const v = rail.count, h = 1.1; for (const [t, y, u, w] of [[p, 0, run, 0], [q, 0, run + L, 0], [q, h, run + L, 1], [p, h, run, 1]] as [number[], number, number, number][]) { rail.v(t[0] - ox, t[1] + y, t[2] - oz, nx[i] * s, 0, nz[i] * s); rail.ex.uv.push(u, w); } rail.idx.push(v, v + 1, v + 2, v, v + 2, v + 3); }
+      }
+      const gA = city.ground(ax, az), gB = city.ground(bx, bz), low = Math.max(ya - gA, yb - gB) < 3.2; const ta = low ? ya - gA + 1 : th, tb = low ? yb - gB + 1 : th; // 低坡道两侧落地成挡土墙
+      quad([dn(A0, ta), dn(B0, tb), B0, A0].reverse(), [-nx, 0, -nz], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck); quad([dn(B1, tb), dn(A1, ta), A1, B1].reverse(), [nx, 0, nz], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck);
+      if (!low) quad([dn(A0, th), dn(A1, th), dn(B1, th), dn(B0, th)].reverse(), [0, -1, 0], [0, 0, 0, r.w, L, r.w, L, 0], WALL.deck);
+      // 护栏：车行桥是混凝土防撞墙，天桥是栏杆
+      const overWater = d.water?.includes(k);
+      const walls = overWater || Math.max(ya-gA,yb-gB)>(car ? .9 : .5) ? neighbors(city,r,k) : null;
+      for (const [p, q, s] of [[A0, B0, -1], [A1, B1, 1]] as const) {
+        if (car) {
+          if (!walls) continue;
+          const h = .85, width = .32;
+          const mix = (a: Point,b: Point,t: number): Point =>
+            [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
+          const innerA = mix(p,A,width/hw*(r.inset?.[k] ?? 1));
+          const innerB = mix(q,B,width/hw*(r.inset?.[k+1] ?? 1));
+          const cuts: Interval[] = [];
+          overlaps(city,walls,r,p,q,'wall',cuts);
+          // 长引道只在真正升起以后设墙，避免端头砌在人行道或辅路上。
+          const u = ya-gA, v = yb-gB;
+          if (!overWater) {
+            if (u<.65) cuts.push([0,(.65-u)/(v-u)]);
+            if (v<.65) cuts.push([(.65-u)/(v-u),1]);
+          }
+          visible(cuts,(t0,t1)=>{
+            // 两次裁剪之间的小残段会在汇入口中央留下孤立的混凝土柱。
+            const isolated = (t0>0 || k===d.a) && (t1<1 || k+1===d.b);
+            if ((t1-t0)*L<(isolated ? .75 : .01)) return;
+            const u0 = run+L*t0, u1 = run+L*t1;
+            const outer = mix(p,q,t0), end = mix(p,q,t1);
+            const inner = mix(innerA,innerB,t0), back = mix(innerA,innerB,t1);
+            const up = (v: Point) => [v[0],v[1]+h,v[2]];
+            const mid = mix(outer,inner,.5), last = mix(end,back,.5);
+            barriers.push(...mid,...last,width/2,h);
+            quad([inner,up(inner),up(back),back],[-nx*s,0,-nz*s],[u0,0,u0,h,u1,h,u1,0],WALL.deck);
+            quad([outer,end,up(end),up(outer)],[nx*s,0,nz*s],[u0,0,u1,0,u1,h,u0,h],WALL.deck);
+            quad([up(inner),up(outer),up(end),up(back)],[0,1,0],[u0,0,u0,width,u1,width,u1,0],WALL.deck);
+            if (t0>0 || k===d.a) quad([outer,up(outer),up(inner),inner],[-nz,0,nx],[0,0,0,h,width,h,width,0],WALL.deck);
+            if (t1<1 || k+1===d.b) quad([end,up(end),up(back),back],[nz,0,-nx],[0,0,0,h,width,h,width,0],WALL.deck);
+          });
+        }
+        else if (walls) {
+          const cuts: Interval[] = [];
+          overlaps(city,walls,r,p,q,'wall',cuts);
+          visible(cuts,(a,b)=>{
+            const v = rail.count;
+            for (const [t,h] of [[a,0],[b,0],[b,1],[a,1]]) {
+              rail.v(p[0]+(q[0]-p[0])*t-ox,p[1]+(q[1]-p[1])*t+1.1*h,p[2]+(q[2]-p[2])*t-oz,nx*s,0,nz*s);
+              rail.ex.uv.push(run+t*L,h);
+            }
+            rail.idx.push(v,v+1,v+2,v,v+2,v+3);
+          });
+        }
       }
       // 桥墩
-      const span = car ? 24 : 16; for (let q = Math.ceil(run / span); q * span < run + L; q++) { const t = (q * span - run) / L, x = ax + (bx - ax) * t, z = az + (bz - az) * t, top = ya + (yb - ya) * t - th, g = city.ground(x, z); if (top - g < 2.6 || r.kind === K.steps) continue; const nr = city.nearestRoad(x, z, 9, (e) => e.kind < CAR_KINDS && !e.raised); if (nr && nr.d < nr.r.w / 2 + 0.6) continue; pillar(quad, x, z, g - 1.5, top, car ? Math.min(2.2, r.w * 0.22) : 0.7, car ? 1.5 : 0.7, Math.atan2(nx[i], nz[i])); }
+      const span = car ? 24 : 16;
+      for (let q = Math.ceil(run/span); q*span < run+L; q++) {
+        const t = (q*span-run)/L, x = ax+(bx-ax)*t, z = az+(bz-az)*t, top = ya+(yb-ya)*t-th, g = city.ground(x,z);
+        if (top-g<2.6 || steps) continue;
+        const width = car ? Math.min(2.2,r.w*.22) : .7;
+        if (city.blocksPier(x,z,g,top,width*.65)) continue;
+        pillar(quad,x,z,g-1.5,top,width,car ? 1.5 : .7,Math.atan2(nx,nz));
+      }
       run += L;
     }
-    if (car && !done.has(d.road)) { done.add(d.road); roadMarks(city, m, r, -1e9, -1e9, 1e9, 1e9, true); }
+    if (car) roadMarks(city,m,r,-Infinity,-Infinity,Infinity,Infinity,d);
   }
   return { deck: o.build(), rail: rail.build(), marks: m.o.build(), barriers: Float32Array.from(barriers) };
 }
@@ -385,10 +608,34 @@ function pillar(quad: (p: number[][], n: [number, number, number], uv: number[],
 // ================================================================ 瓦片
 export function buildTile(city: City, t: number, d = city.tiles.subarray(city.tileIdx[t],city.tileIdx[t+1])): TileOut {
   const T = city.tile, ti = t % city.nx, tj = Math.floor(t / city.nx), ox = city.bounds[0] + ti * T, oz = city.bounds[1] + tj * T, rnd = makeRng(t * 31 + 7);
-  const n0 = (tj * T) / city.cell, m0 = (ti * T) / city.cell, cn = T / city.cell; let flat = true; const h00 = city.terrain[n0 * city.gw + m0]; for (let j = 0; j <= cn && flat; j++) for (let i = 0; i <= cn; i++) if (Math.abs(city.terrain[(n0 + j) * city.gw + m0 + i] - h00) > 1) { flat = false; break; }
+  const n0 = (tj * T) / city.cell, m0 = (ti * T) / city.cell, cn = T / city.cell; let flat = true; const h00 = city.terrain[n0 * city.gw + m0]; for (let j = 0; j <= cn && flat; j++) for (let i = 0; i <= cn; i++) if (city.terrain[(n0 + j) * city.gw + m0 + i] !== h00) { flat = false; break; }
   const raster = new Uint8Array(BRES * BRES).fill(Surf.Base), g = new Out(['uv'], ['surf']), w = new Out([]), under = new Out(['uv'], ['surf']); const polyN = d[0], hl = d[1]; let p = 2, q = p + hl; const nrm: [number, number, number] = [0, 1, 0];
   const wall = (ax: number, az: number, bx: number, bz: number, lo: number, hi: number, surf: number, sea: boolean) => { // 从水面或路面一侧看过去的立面，沿地形网格加密
-    const L = Math.hypot(bx - ax, bz - az); if (L < 0.02) return; const n = flat ? 1 : Math.max(1, Math.ceil(L / 6)), nx = -(bz - az) / L, nz = (bx - ax) / L; for (let i = 0; i < n; i++) { const t0 = i / n, t1 = (i + 1) / n, x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0, x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1, y0 = city.ground(x0 + ox, z0 + oz), y1 = city.ground(x1 + ox, z1 + oz), k = g.count; g.v(x0, sea ? -1.5 : y0 + lo, z0, nx, 0, nz); g.v(x1, sea ? -1.5 : y1 + lo, z1, nx, 0, nz); g.v(x1, y1 + hi, z1, nx, 0, nz); g.v(x0, y0 + hi, z0, nx, 0, nz); const a = (surf === WALL.bank ? L * t0 : L * t0), b = L * t1; g.ex.uv.push(a, sea ? -1.5 : y0 + lo, b, sea ? -1.5 : y1 + lo, b, y1 + hi, a, y0 + hi); g.ex.surf.push(surf, surf, surf, surf); g.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); }
+    const dx = bx-ax, dz = bz-az, L = Math.hypot(dx,dz);
+    if (L<.02) return;
+    const nx = -dz/L, nz = dx/L, stops = [0,1];
+    // 与 drape 共用网格边和 x-z 对角线，坡面转折处不会漏出亮缝。
+    if (!flat) {
+      const cross = (a: number,b: number) => {
+        const cell = city.cell;
+        for (let v=(Math.floor(Math.min(a,b)/cell)+1)*cell; v<Math.max(a,b); v+=cell)
+          stops.push((v-a)/(b-a));
+      };
+      cross(ax,bx); cross(az,bz); cross(ax-az,bx-bz);
+      stops.sort((a,b)=>a-b);
+    }
+    for (let i=1; i<stops.length; i++) {
+      const t0 = stops[i-1], t1 = stops[i];
+      if (t1-t0<1e-8) continue;
+      const x0 = ax+dx*t0, z0 = az+dz*t0, x1 = ax+dx*t1, z1 = az+dz*t1;
+      const y0 = city.ground(x0+ox,z0+oz), y1 = city.ground(x1+ox,z1+oz);
+      const a = sea ? -1.5 : y0+lo, b = sea ? -1.5 : y1+lo, k = g.count;
+      g.v(x0,a,z0,nx,0,nz); g.v(x1,b,z1,nx,0,nz);
+      g.v(x1,y1+hi,z1,nx,0,nz); g.v(x0,y0+hi,z0,nx,0,nz);
+      g.ex.uv.push(L*t0,a,L*t1,b,L*t1,y1+hi,L*t0,y0+hi);
+      g.ex.surf.push(surf,surf,surf,surf);
+      g.idx.push(k,k+1,k+2,k,k+2,k+3);
+    }
   };
   for (let i = 0; i < polyN; i++) {
     const c = d[p++] as Surf, rn = d[p++], rings: number[][] = []; for (let r = 0; r < rn; r++) { const m = d[p++], a: number[] = new Array(m * 2); for (let k = 0; k < m * 2; k++) a[k] = d[q++] / 80; rings.push(a); }
@@ -419,21 +666,49 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
     P.parked.push(x-ox,height,z-oz,yaw,type,pitch,bank);
   };
   for (const r of roads) {
-    if (r.crossing) { let s = 0; for (let i = 2; i < r.p.length; i += 2) { const ax = r.p[i - 2], az = r.p[i - 1], dx = r.p[i] - ax, dz = r.p[i + 1] - az, L = Math.hypot(dx, dz); for (let a = Math.ceil(s / 0.95) * 0.95 - s; a < L; a += 0.95) { const x = ax + (dx * a) / L, z = az + (dz * a) / L; if (In(x, z) && S(x, z) === Surf.Road) m.bar(x, z, dx / L, dz / L, 0.48, 3.8, WHT); } s += L; } continue; }
+    if (r.crossing) {
+      let s = 0;
+      for (let i=2; i<r.p.length; i+=2) {
+        const ax = r.p[i-2], az = r.p[i-1], dx = r.p[i]-ax, dz = r.p[i+1]-az, L = Math.hypot(dx,dz);
+        if (!r.deck?.[i/2-1]) for (let a=Math.ceil(s/.95)*.95-s; a<L; a+=.95) {
+          const x = ax+dx*a/L, z = az+dz*a/L;
+          if (In(x,z) && S(x,z)===Surf.Road) m.bar(x,z,dx/L,dz/L,.48,3.8,WHT);
+        }
+        s += L;
+      }
+      continue;
+    }
     if (r.kind >= CAR_KINDS) { // 步道边的长椅与庭院灯
       if (r.kind === K.steps || r.len < 40) continue; walk(r, 27, 9, (x, z, ux, uz, i) => { const s = i % 2 ? 1 : -1, px = x - uz * s * (r.w / 2 + 0.7), pz = z + ux * s * (r.w / 2 + 0.7), q = S(px, pz); if (!In(px, pz) || (q !== Surf.Grass && q !== Surf.Wood)) return; if (i % 3 === 0) P.bench.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); else P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 1); }); continue;
     }
-    if (r.kind !== K.service) roadMarks(city, m, r, ox, oz, x1, z1, false);
-    const big = r.kind <= 4, cuts = junctionCuts(city, r), side = r.w / 2, lone = (at: number, e: number) => cuts.some(([a, b]) => at > a - e && at < b + e), hill = (x: number, z: number) => !r.y || Math.abs((city.nearestRoad(x, z, 6, (e) => e === r)?.y ?? 0) - city.ground(x, z)) < 0.3; void hill;
-    if (r.kind < 2 || (r.kind >= 9 && r.kind <= 13)) walk(r, 38, 16, (x, z, ux, uz, i, at) => { const e = side + 0.9, px = x - uz * e, pz = z + ux * e, q = S(px, pz); if (!In(px, pz) || lone(at, 1) || q === Surf.Road || q === Surf.Sea || q === Surf.Water || !free(px, pz, 0.4) || (r.y && Math.abs(r.y[0] - city.ground(r.p[0], r.p[1])) + Math.abs(r.y[r.y.length - 1] - city.ground(r.p[r.p.length - 2], r.p[r.p.length - 1])) > 1)) return; void i; P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); });
-    const lights = () => { for (const [a, b, main] of cuts) for (const [at, dir] of [[a - 0.6, 1], [b + 0.6, -1]] as const) { if (!main || at < 2 || at > r.len - 2 || (r.oneway && dir < 0)) continue; let s = 0; for (let i = 2; i < r.p.length; i += 2) { const dx = r.p[i] - r.p[i - 2], dz = r.p[i + 1] - r.p[i - 1], L = Math.hypot(dx, dz); if (at < s + L) { const t = (at - s) / L, ux = (dx / L) * dir, uz = (dz / L) * dir, e = side + 0.5, px = r.p[i - 2] + dx * t - uz * e, pz = r.p[i - 1] + dz * t + ux * e; if (In(px, pz) && S(px, pz) !== Surf.Road && free(px, pz, 0.3)) P.light.push(px - ox, y(px, pz), pz - oz, Math.atan2(-ux, -uz), Math.abs(ux) > Math.abs(uz) ? 0 : 1); break; } s += L; } } };
+    if (r.kind !== K.service) roadMarks(city, m, r, ox, oz, x1, z1);
+    const big = r.kind <= 4, cuts = junctionCuts(city, r), side = r.w / 2, lone = (at: number, e: number) => cuts.some(([a, b]) => at > a - e && at < b + e);
+    if (r.kind < 2 || (r.kind >= 9 && r.kind <= 13)) walk(r, 38, 16, (x, z, ux, uz, i, at) => { const e = side + 0.9, px = x - uz * e, pz = z + ux * e, q = S(px, pz); if (!In(px, pz) || lone(at, 1) || q === Surf.Road || q === Surf.Sea || q === Surf.Water || !free(px, pz, 0.4)) return; void i; P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); });
+    const lights = () => {
+      for (const [a,b,main] of cuts) for (const [at,dir] of [[a-.6,1],[b+.6,-1]] as const) {
+        if (!main || at<2 || at>r.len-2 || (r.oneway && dir<0)) continue;
+        let s = 0;
+        for (let i=2; i<r.p.length; i+=2) {
+          const dx = r.p[i]-r.p[i-2], dz = r.p[i+1]-r.p[i-1], L = Math.hypot(dx,dz);
+          if (at<s+L) {
+            if (r.deck?.[i/2-1]) break;
+            const t = (at-s)/L, ux = dx/L*dir, uz = dz/L*dir, e = side+.5;
+            const px = r.p[i-2]+dx*t-uz*e, pz = r.p[i-1]+dz*t+ux*e;
+            if (In(px,pz) && S(px,pz)!==Surf.Road && free(px,pz,.3))
+              P.light.push(px-ox,y(px,pz),pz-oz,Math.atan2(-ux,-uz),Math.abs(ux)>Math.abs(uz) ? 0 : 1);
+            break;
+          }
+          s += L;
+        }
+      }
+    };
     if (r.kind === 1) lights();
     if (r.kind >= 2 && r.kind <= 7) {
       const kind = [1, 0, 2, 3, 1, 0][Math.floor(hash2(r.name ? r.name.length * 7 + r.name.charCodeAt(0) : r.id, 5) * 6)], gap = kind === 2 ? 8 : 9.5;
       walk(r, gap, 4, (x, z, ux, uz, i, at) => { for (const s of [-1, 1]) { const e = side + 1.35 + (r.kind > 4 ? -0.2 : 0), px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 3) || !(q === Surf.Walk || q === Surf.Median) || !free(px, pz, 1.6)) continue; if (hash2(r.id, i * 2 + s) < 0.12) continue; tree(px, pz, (big ? 0.95 : 0.74) + rnd() * 0.25, q === Surf.Median ? (kind === 1 ? 0 : kind) : kind); } });
       walk(r, big ? 34 : 28, 13, (x, z, ux, uz, i, at) => { for (const s of r.oneway || !big ? [i % 2 && !r.oneway ? -1 : 1] : [-1, 1]) { const e = side + 0.6, px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 1) || q === Surf.Road || q === Surf.Sea || q === Surf.Water || !free(px, pz, 0.4)) continue; P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); if (i % 3 === 1) P.bin.push(px + ux * 1.4 - ox, y(px, pz), pz + uz * 1.4 - oz, Math.atan2(uz * s, -ux * s), 0); } });
-      if (r.kind >= 5) walk(r, 6.4, 5, (x, z, ux, uz, i, at) => { if (r.w < 6 || lone(at, 6) || hash2(r.id, i + 900) > 0.33 || r.raised) return; const s = hash2(r.id, i + 77) < 0.5 || r.oneway ? 1 : -1, e = side - 1.05, px = x - uz * s * e, pz = z + ux * s * e; if (In(px, pz) && S(px, pz) === Surf.Road) park(px,pz,0,Math.atan2(ux*s,uz*s),Math.floor(hash2(i,r.id)*1000)); });
-      if (r.kind >= 2 && r.kind <= 4 && r.len > 160) { const at = r.len * 0.5; let s = 0; for (let i = 2; i < r.p.length; i += 2) { const dx = r.p[i] - r.p[i - 2], dz = r.p[i + 1] - r.p[i - 1], L = Math.hypot(dx, dz); if (at < s + L) { const t = (at - s) / L, ux = dx / L, uz = dz / L, e = side + 2.1, px = r.p[i - 2] + dx * t - uz * e, pz = r.p[i - 1] + dz * t + ux * e; if (In(px, pz) && S(px, pz) === Surf.Walk && free(px, pz, 2.5) && !r.raised) P.stop.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); break; } s += L; } }
+      if (r.kind >= 5) walk(r, 6.4, 5, (x, z, ux, uz, i, at) => { if (r.w < 6 || lone(at, 6) || hash2(r.id, i + 900) > 0.33) return; const s = hash2(r.id, i + 77) < 0.5 || r.oneway ? 1 : -1, e = side - 1.05, px = x - uz * s * e, pz = z + ux * s * e; if (In(px, pz) && S(px, pz) === Surf.Road) park(px,pz,0,Math.atan2(ux*s,uz*s),Math.floor(hash2(i,r.id)*1000)); });
+      if (r.kind >= 2 && r.kind <= 4 && r.len > 160) { const at = r.len * 0.5; let s = 0; for (let i = 2; i < r.p.length; i += 2) { const dx = r.p[i] - r.p[i - 2], dz = r.p[i + 1] - r.p[i - 1], L = Math.hypot(dx, dz); if (at < s + L) { const t = (at - s) / L, ux = dx / L, uz = dz / L, e = side + 2.1, px = r.p[i - 2] + dx * t - uz * e, pz = r.p[i - 1] + dz * t + ux * e; if (In(px, pz) && S(px, pz) === Surf.Walk && free(px, pz, 2.5) && !r.deck?.[i/2-1]) P.stop.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); break; } s += L; } }
       if (r.kind <= 4) lights();
     }
   }
@@ -477,7 +752,7 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   const nearby = city.buildingsIn(ox-9,oz-9,x1+9,z1+9), roofs = nearby.filter(b => b.canopy);
   dressBuildings(city,nearby.filter(b => In(b.cx,b.cz)),ox,oz,raster,relief,bits,signs,P.ac);
   // 长廊可能跨越多个地块，立柱的模型和碰撞随脚下地块一起出现。
-  trimTrees(city,trees,roofs,ox,oz);
+  trimTrees(city,trees,nearby.filter(b=>b.canopy || b.min>3),ox,oz);
   fitLights(city,P.lamp,ox,oz,false);
   fitLights(city,P.light,ox,oz,true);
   if (roofs.length) {
@@ -494,4 +769,20 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   const F = (a: number[]) => Float32Array.from(a); return { t, posts:posts.length ? F(posts) : undefined, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };
 }
 /** 沿路每隔 step 米回调一次 */
-function walk(r: Road, step: number, from: number, f: (x: number, z: number, ux: number, uz: number, i: number, at: number) => void) { let s = 0, i = 0, at = from; for (let k = 2; k < r.p.length; k += 2) { const ax = r.p[k - 2], az = r.p[k - 1], dx = r.p[k] - ax, dz = r.p[k + 1] - az, L = Math.hypot(dx, dz); while (at < s + L && at < r.len - from * 0.5) { const t = (at - s) / L; f(ax + dx * t, az + dz * t, dx / L, dz / L, i++, at); at += step; } s += L; } }
+function walk(r: Road, step: number, from: number,
+    f: (x: number, z: number, ux: number, uz: number, i: number, at: number) => void) {
+  let s = 0, i = 0, at = from;
+  for (let k=2; k<r.p.length; k+=2) {
+    const ax = r.p[k-2], az = r.p[k-1], dx = r.p[k]-ax, dz = r.p[k+1]-az, L = Math.hypot(dx,dz);
+    while (at<s+L && at<r.len-from*.5) {
+      // 只在贴地段放置路边设施，跨越高架时保留里程和随机序号。
+      if (!r.deck?.[k/2-1]) {
+        const t = (at-s)/L;
+        f(ax+dx*t,az+dz*t,dx/L,dz/L,i,at);
+      }
+      i++;
+      at += step;
+    }
+    s += L;
+  }
+}

@@ -1,0 +1,111 @@
+// 同层路面相交的区间。只在瓦片线程生成标线、桥墩和防撞墙时使用。
+import { CAR_KINDS, Cells, K, type City, type Road } from './city';
+import { deckHeight, lineOffset, type Point } from './roadShape';
+
+type Strip = { r: Road; i: number };
+export type Interval = [number,number];
+const grids = new WeakMap<City,Cells<Strip>>();
+
+const extent = (r: Road,i: number) => r.spans?.[i]?.reach ?? (r.w/2+.45)*1.5;
+
+/** 以线段为单位索引，避免在每条匝道处遍历整条高速公路。 */
+function strips(city: City) {
+  let grid = grids.get(city);
+  if (grid) return grid;
+  grid = new Cells<Strip>(40);
+  for (const r of city.roads) if (r.kind<CAR_KINDS) {
+    const p = r.p;
+    for (let k=0; k+3<p.length; k+=2) {
+      const pad = extent(r,k/2);
+      grid.add([Math.min(p[k],p[k+2])-pad,Math.min(p[k+1],p[k+3])-pad,
+        Math.max(p[k],p[k+2])+pad,Math.max(p[k+1],p[k+3])+pad],{r,i:k/2});
+    }
+  }
+  grids.set(city,grid);
+  return grid;
+}
+
+export function neighbors(city: City, r: Road, i: number) {
+  const p = r.p, k = i*2, pad = extent(r,i);
+  const x0 = Math.min(p[k],p[k+2])-pad, z0 = Math.min(p[k+1],p[k+3])-pad;
+  const x1 = Math.max(p[k],p[k+2])+pad, z1 = Math.max(p[k+1],p[k+3])+pad;
+  const list: Strip[] = [];
+  for (const s of strips(city).near(x0,z0,x1,z1)) {
+    // 环形匝道可能在同一条折线上接回自己，只有本段和相邻断面可直接跳过。
+    if (s.r===r && Math.abs(s.i-i)<=1) continue;
+    const q = s.r.p, j = s.i*2, e = extent(s.r,s.i);
+    if (Math.min(q[j],q[j+2])>x1+e || Math.max(q[j],q[j+2])<x0-e ||
+        Math.min(q[j+1],q[j+3])>z1+e || Math.max(q[j+1],q[j+3])<z0-e) continue;
+    list.push(s);
+  }
+  return list;
+}
+
+/** 对其他车道的四条边做参数裁剪，然后再取两面等高的部分，保留立交的上下两层。 */
+export function overlaps(city: City, near: Strip[], own: Road, a: Point, b: Point,
+    mode: 'wall' | 'edge' | 'lane', cuts: Interval[]) {
+  const dx = b[0]-a[0], dz = b[2]-a[2], length = Math.hypot(dx,dz);
+  if (length<.01) return;
+  let lo = 0, hi = 1;
+  const inside = (start: number,end: number) => {
+    if (start<0 && end<0) return false;
+    if (start<0) lo = Math.max(lo,start/(start-end));
+    if (end<0) hi = Math.min(hi,start/(start-end));
+    return lo<hi;
+  };
+  const edge = (x: number,z: number,u: number,v: number,pad=0) => {
+    const sx = u-x, sz = v-z;
+    const d = (a[0]-x)*sz-(a[2]-z)*sx+(pad ? pad*Math.hypot(sx,sz) : 0);
+    return inside(d,d+dx*sz-dz*sx);
+  };
+  // 同一侧外护栏的端点直接拼接。只有宽度变化或转弯时，才在入口给车头留出半个车长。
+  const meets = (x: number,z: number) =>
+    (Math.abs(a[0]-x)<.002 && Math.abs(a[2]-z)<.002) || (Math.abs(b[0]-x)<.002 && Math.abs(b[2]-z)<.002);
+  for (const {r,i} of near) {
+    // 分流时主线保持连续，匝道标线画到主路边界。边线和护栏始终让出汇入区。
+    if (mode!=='wall' && r.kind===K.service) continue;
+    if (mode==='lane' && (own.w>r.w || (own.w===r.w && own.kind<=r.kind))) continue;
+    const p = r.p, k = i*2, s = r.side!, span = r.spans?.[i];
+    const x = p[k], z = p[k+1], u = p[k+2], v = p[k+3], w = mode==='edge' ? r.w/2-.32 : span?.hw ?? r.w/2;
+    const wa = mode==='edge' ? lineOffset(r,i,w) : w, wb = mode==='edge' ? lineOffset(r,i+1,w) : w;
+    const ax = s[k]*wa, az = s[k+1]*wa, bx = s[k+2]*wb, bz = s[k+3]*wb;
+    if (x===u && z===v) continue;
+    lo = 0; hi = 1;
+    const turning = mode==='wall' && (r.w>own.w || Math.abs((u-x)*dz-(v-z)*dx)>.08*length*Math.hypot(u-x,v-z));
+    const head = turning && k===0 && !meets(x-ax,z-az) && !meets(x+ax,z+az) ? 2.7 : 0;
+    const tail = turning && k+4===p.length && !meets(u-bx,v-bz) && !meets(u+bx,v+bz) ? 2.7 : 0;
+    if (!edge(x-ax,z-az,x+ax,z+az,head) || !edge(x+ax,z+az,u+bx,v+bz) ||
+        !edge(u+bx,v+bz,u-bx,v-bz,tail) || !edge(u-bx,v-bz,x-ax,z-az)) continue;
+    if ((hi-lo)*length<.01) continue;
+    if (span || Number.isFinite(a[1])) {
+      const difference = (t: number) => {
+        const px = a[0]+t*dx, pz = a[2]+t*dz;
+        const y = Number.isFinite(a[1]) ? a[1]+(b[1]-a[1])*t : city.ground(px,pz);
+        if (!span) return y-city.ground(px,pz);
+        const at = deckHeight(span,px,pz);
+        if (at!==null) return y-at;
+        return y-(Math.hypot(px-x,pz-z)<Math.hypot(px-u,pz-v) ? span.a[1] : span.b[1]);
+      };
+      const start = lo, len = hi-lo, d0 = difference(lo), d1 = difference(hi);
+      lo = 0; hi = 1;
+      const gap = mode==='wall' ? 2 : 1.3;
+      if (!inside(gap-d0,gap-d1) || !inside(gap+d0,gap+d1)) continue;
+      lo = start+lo*len;
+      hi = start+hi*len;
+    }
+    // 外缘恰在交点收口。额外缩短会在小夹角的汇入口成倍放大成缺口。
+    const clear = mode==='lane' ? .08/length : 0;
+    cuts.push([lo-clear,hi+clear]);
+  }
+}
+
+/** 取裁剪区间的补集，按里程顺序输出连续段。 */
+export function visible(cuts: Interval[], emit: (a: number,b: number)=>void) {
+  let start = 0;
+  for (const [a,b] of cuts.sort((u,v)=>u[0]-v[0])) {
+    if (a>start) emit(start,Math.min(1,a));
+    start = Math.max(start,b);
+    if (start>=1) return;
+  }
+  if (start<1) emit(start,1);
+}

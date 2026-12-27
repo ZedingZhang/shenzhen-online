@@ -1851,9 +1851,16 @@ test('南头文化街临停车辆与建筑留有间距，路过车流绕开车�
   assert.ok(seen > 60 && shifting > 0,JSON.stringify({seen,shifting}));
 });
 
+// 新增或移除地图建筑后，仍按地理位置选取同一座连廊、凉亭。
+function canopyNear(city,x,z) {
+  const b = city.buildings.find(b=>b.canopy && Math.hypot(b.cx-x,b.cz-z)<1);
+  assert.ok(b);
+  return b;
+}
+
 test('坡地上的长廊保持净空，棚顶、底面、避雨和相机使用相同的高度', async () => {
   const {Canopy} = await load('world/city');
-  const c = City.from(...mapFiles(),false), b = c.buildings[9207];
+  const c = City.from(...mapFiles(),false), b = canopyNear(c,-2204.2,-1767);
   const {cx:x,cz:z,canopy:roof} = b, mesh = massMesh(c,[b],0,0);
   assert.ok(roof);
   assert.ok(Math.abs(mesh.pos[1]-mesh.pos[7]) > 7);
@@ -1881,7 +1888,7 @@ test('坡地上的长廊保持净空，棚顶、底面、避雨和相机使用�
 test('操场连廊跨地块装卸立柱，树木让出廊内通道，湖中凉亭仍有水下支撑', async () => {
   const {inRing,WATER_DROP} = await load('world/city');
   const city = City.from(...mapFiles(),false), solids = new Solids(city);
-  const b = city.buildings[9207], ring = b.rings[0];
+  const b = canopyNear(city,-2204.2,-1767), ring = b.rings[0];
   const posts = [];
   for (const t of new Set([city.tileOf(ring[0],ring[1]),city.tileOf(ring[4],ring[5])])) {
     const tile = buildTile(city,t);
@@ -1906,7 +1913,7 @@ test('操场连廊跨地块装卸立柱，树木让出廊内通道，湖中凉�
   solids.remove(posts[0].t);
   for (const p of posts)
     assert.equal(solids.push({...p},city.ground(p.x,p.z),.1),p.t!==posts[0].t);
-  const lake = city.buildings[14630], tile = buildTile(city,city.tileOf(lake.cx,lake.cz));
+  const lake = canopyNear(city,-2963.2,-4050), tile = buildTile(city,city.tileOf(lake.cx,lake.cz));
   const ox = city.bounds[0]+tile.t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(tile.t/city.nx)*city.tile;
   let piles = 0;
   for (let i=0; i<tile.posts.length; i+=4) {
@@ -1931,7 +1938,7 @@ test('雨丝与地面共用局部遮雨图，棚内、棚外和桥面分层，�
   }
   const x = -2204.2, z = -1767, y = city.ground(x,z)+2;
   cover.update(city,{x,y,z});
-  near(top(x,z),city.buildings[9207].canopy.top(x,z),.18);
+  near(top(x,z),canopyNear(city,-2204.2,-1767).canopy.top(x,z),.18);
   assert.equal(top(x-6,z),-Infinity);
   const initial = texture.version;
   cover.update(city,{x:x-4,y,z:z+1});
@@ -1947,7 +1954,7 @@ test('雨丝与地面共用局部遮雨图，棚内、棚外和桥面分层，�
   assert.equal(texture.version,old);
   cover.update(city,{x,y,z});
   assert.ok(texture.version > old);
-  near(top(x,z),city.buildings[9207].canopy.top(x,z),.18);
+  near(top(x,z),canopyNear(city,-2204.2,-1767).canopy.top(x,z),.18);
 });
 
 test('遮雨图取叠桥最高面，街区切换后不留前一座桥的遮挡', async () => {
@@ -2013,10 +2020,25 @@ test('按出站后的步行路线选站，指定出口优先，预算用完不�
   const a = pick(office);
   assert.deepEqual([a.trip.station.name,a.exit.ref,a.trip.fare,a.trip.min],['深大南','A',3,22]);
   near(a.exit.distance,378,2);
-  near(a.walk,670,3);
+  // 海科路从裙楼下穿，步行不必再绕过整栋楼。
+  near(a.walk,645,3);
   const start = arriveAt(gates.find(g=>g.name==='深大南' && g.ref==='A'));
   near(start.x,-353.62,.02);
   near(start.z,181.01,.02);
+  const walk = (from,to) => {
+    const path = nav.route(from.x,from.z,to.x,to.z,'foot');
+    assert.ok(!path.direct);
+    for (let i=1; i<path.pts.length; i++) {
+      const [ax,az] = path.pts[i-1], [bx,bz] = path.pts[i];
+      const n = Math.ceil(Math.hypot(bx-ax,bz-az));
+      for (let j=1; j<=n; j++) {
+        const x = ax+(bx-ax)*j/n, z = az+(bz-az)*j/n;
+        assert.ok(!city.resolve({x,z},city.ground(x,z)+.15,.3,1.7),`步行路径穿墙 ${x},${z}`);
+      }
+    }
+    return path.len;
+  };
+  near(walk(start,office),a.walk,.01);
   const q = pick({x:1000,z:1040});
   assert.deepEqual([q.trip.station.name,q.exit.ref],['后海','H']);
   assert.ok(q.walk < 800);
@@ -2029,9 +2051,13 @@ test('按出站后的步行路线选站，指定出口优先，预算用完不�
   }};
   assert.equal(pick(office,slow).walk,undefined);
   assert.equal(nav.route(start.x,start.z,office.x,office.z,'foot',{remaining:0}).direct,true);
-  const port = pick({x:560,z:3350});
-  assert.equal(port.trip.station.name,'深圳湾口岸');
-  assert.equal(port.exit.ref,'C');
+  const dest = {x:560,z:3350}, port = pick(dest);
+  // 海月站东侧通道恢复后走路距离更短。用实际路线核对推荐，不能拿站口的直线距离代替。
+  const via = (name,ref)=>walk(arriveAt(gates.find(g=>g.name===name && g.ref===ref)),dest);
+  const haiyue = via('海月','A'), bay = via('深圳湾口岸','C');
+  assert.ok(haiyue<bay && bay<1600);
+  assert.deepEqual([port.trip.station.name,port.exit.ref],['海月','A']);
+  near(port.walk,haiyue,.01);
 });
 
 test('孤立的小路会重新接入主路网，原本相通的短路不会绕远', async () => {
@@ -3890,5 +3916,199 @@ test('撞击当步只校正压溃后仍重叠的距离，抵住细柱也不会�
     near(p.pos.z,8-.14-2.38+.395,.001);
     near(p.yaw,0,1e-6);
     near(p.speed,0,.001);
+  }
+});
+
+// 路面用实际输出的三角形复核，避免高度查询和网格生成共用同一个错误。
+function surfacesAt(mesh,x,z) {
+  const hits = [];
+  if (!mesh) return hits;
+  const {pos:p,idx} = mesh;
+  for (let i=0; i<idx.length; i+=3) {
+    const a = idx[i]*3, b = idx[i+1]*3, c = idx[i+2]*3;
+    const dx = x-p[a], dz = z-p[a+2], ux = p[b]-p[a], uz = p[b+2]-p[a+2];
+    const vx = p[c]-p[a], vz = p[c+2]-p[a+2], det = ux*vz-uz*vx;
+    if (Math.abs(det)<1e-7) continue;
+    const u = (dx*vz-dz*vx)/det, v = (ux*dz-uz*dx)/det;
+    if (u>=-1e-5 && v>=-1e-5 && u+v<=1.00001)
+      hits.push({surf:mesh.surf?.[idx[i]],y:p[a+1]+u*(p[b+1]-p[a+1])+v*(p[c+1]-p[a+1])});
+  }
+  return hits;
+}
+
+test('反向记录的两段弯道共享完整横断面，取高不会延伸到桥头以外', async () => {
+  const {prepareRoads,deckSegment,deckHeight} = await load('world/roadShape');
+  const road = (id,p) => ({id,p,w:8,kind:2,y:[9,10],n:[1,27]});
+  const a = road(1,[-30,0,0,0]), b = road(2,[0,30,0,0]);
+  prepareRoads([a,b],15);
+  const u = deckSegment(flatCity(),a,0,4), v = deckSegment(flatCity(),b,0,4);
+  assert.deepEqual(u.b0,v.b1);
+  assert.deepEqual(u.b1,v.b0);
+  near(Math.abs(u.b1[0]),4,1e-5);
+  near(Math.abs(u.b1[2]),4,1e-5);
+  near(deckHeight(u,u.b1[0],u.b1[2]),10.02,.0001);
+  assert.equal(deckHeight(u,-30.08,0),null);
+  assert.equal(deckHeight(v,0,30.08),null);
+});
+
+test('瓦片压缩后的反折轮廓不会把千平方米的草地三角形画到路上', async () => {
+  const {surfacePolygons} = await import('../tools/surface-polygons.mjs');
+  const {ShapeUtils,Vector2} = await import('three');
+  const ring = [128.6375,207.75,93.3,203.5375,179.5,269.7875,166.325,238.025,180.2,271.4625,91.825,203.3625];
+  let total = 0;
+  for (const part of surfacePolygons([ring],0,0)) {
+    const contours = part.map(p=>Array.from({length:p.length/2},(_,i)=>new Vector2(p[i*2],p[i*2+1])));
+    const faces = ShapeUtils.triangulateShape(contours[0],contours.slice(1)), p = contours.flat();
+    for (const f of faces) total += Math.abs(ShapeUtils.area(f.map(i=>p[i])));
+  }
+  near(total,91.56,.12);
+  const square = [0,0,0,12,12,12,12,0], hole = [4,4,8,4,8,8,4,8];
+  assert.deepEqual(surfacePolygons([square,hole],0,0),[[square,hole]]);
+});
+
+test('临海大道和海秀路桥头接回沥青，后海大桥保留水面和两侧护栏', async () => {
+  const {Nav} = await load('world/nav'), {deckMesh} = await load('world/tilegen');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  for (const [x,z] of [[-4659.86,-15.88],[-4691.8,-2030.7]]) {
+    const t = city.tileOf(x,z), tile = buildTile(city,t);
+    const u = x-city.bounds[0]-t%city.nx*city.tile, v = z-city.bounds[1]-Math.floor(t/city.nx)*city.tile;
+    const faces = surfacesAt(tile.ground,u,v);
+    assert.ok(faces.length>0 && faces.every(f=>f.surf===Surf.Road));
+    near(faces[0].y,city.ground(x,z),.001);
+    for (let i=0; i<tile.marks.pos.length; i+=3) {
+      const [x,y,z] = tile.marks.pos.subarray(i,i+3);
+      assert.ok(x>=-.001 && z>=-.001 && x<=city.tile+.001 && z<=city.tile+.001 && Number.isFinite(y));
+    }
+  }
+  const r = city.roads[10714], q = nav.pose(r,124,1,0,{});
+  const tile = buildTile(city,city.tileOf(q.x,q.z));
+  city.raster.set(tile.t,tile.raster);
+  assert.ok(city.wet(q.x,q.z));
+  near(city.heightAt(q.x,q.z,q.y),q.y,.001);
+  const solids = new Solids(city), ids = city.decks.flatMap((d,i)=>d.road===r.id ? [i] : []);
+  solids.addBarriers(deckMesh(city,ids,0,0).barriers);
+  for (const side of [-1,1]) {
+    const edge = nav.pose(r,124,1,side*(r.w/2+.29),{});
+    assert.ok(solids.push(edge,edge.y,.2));
+    assert.ok(!solids.push({...q},q.y,1));
+  }
+});
+
+test('上层道路保持净空，匝道汇入口让出边线，导航高度与桥面三角形一致', async () => {
+  const {Nav} = await load('world/nav'), {deckMesh} = await load('world/tilegen');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  for (const [a,b,x,z] of [
+    [1812,1813,-3611,5230],[14677,14696,2516,-3183],
+    [25669,25692,7805,-7019],[25669,25691,7797.1,-7019.6],
+  ]) {
+    const level = id=>city.nearestRoad(x,z,1,r=>r.id===id).y;
+    assert.ok(level(a)-level(b)>5.45);
+  }
+  const r = city.roads[1546], ids = city.decks.flatMap((d,i)=>d.road===r.id ? [i] : []);
+  const {deck,marks} = deckMesh(city,ids,-6144,1536);
+  for (const at of [180,280,315,342,430]) {
+    const q = nav.pose(r,at,1,r.w/2-.32,{}), x = q.x+6144, z = q.z-1536;
+    const lane = surfacesAt(deck,x,z).find(f=>f.surf===Surf.Road);
+    near(lane.y,q.y,.001);
+    const lines = surfacesAt(marks,x,z);
+    if (at===315) assert.equal(lines.length,0);
+    else near(lines[0].y,lane.y+.012,.001);
+  }
+  for (let s=335; s<370; s+=2) {
+    const q = nav.pose(city.roads[2305],s,1,0,{});
+    near(city.heightAt(q.x,q.z,q.y),q.y,.11);
+  }
+  // 龙苑路经过山谷的地面段不能跟着远处的桥整体升高。
+  const g = city.nearestRoad(5229.9,-3681.4,2,r=>r.name==='龙苑路');
+  near(g.y,city.ground(g.x,g.z),.01);
+});
+
+test('站房和洗车棚可下穿，收费站连接两端，车辆段上盖车道不会穿楼', async () => {
+  const {Nav} = await load('world/nav');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  const toll = city.nearestRoad(-924.2,-3977,1).r;
+  assert.ok(toll.n.length>=4 && nav.at(toll.n[1]).length>=2 && nav.at(toll.n.at(-1)).length>=2);
+  for (const [id,from,to] of [[26106,16,126],[26484,544,625],[10593,315,352],[809,72,83],[toll.id,2,13]]) {
+    for (let at=from; at<=to; at++) {
+      const {x,z} = nav.pose(city.roads[id],at,1,0,{}), y = city.ground(x,z);
+      const clearance = city.ceilingAt(x,z,y)-y;
+      assert.ok(clearance>4 && clearance<10,`${id} 的 ${at} 米处净高 ${clearance}`);
+      assert.ok(!city.resolve({x,z},y,1.1,2.6));
+    }
+  }
+  const q = nav.pose(city.roads[6015],1,1,0,{}), base = city.insideBuilding(q.x,q.z);
+  assert.equal(base.name,'深圳地铁前海车辆段');
+  assert.ok(q.y>base.base+base.h);
+  assert.ok(!city.resolve({...q},q.y,1.1,2.6));
+});
+
+test('道路、地表和底图使用同一分区版本，开发环境仍能直接读原文件', async () => {
+  const { mapAssetPath } = await load('world/mapPacking');
+  const folder = 'areas-536e4c230abd/';
+  for (const file of ['city.json','cover.png','terrain.bin','tiles.bin']) {
+    const path = 'map/'+file;
+    assert.equal(mapAssetPath(path),path);
+    assert.equal(mapAssetPath(path,folder),path+'?v=areas-536e4c230abd');
+  }
+  const tile = 'map/'+folder+'3-7.bin';
+  assert.equal(mapAssetPath(tile,folder),tile);
+});
+
+test('平行高架、辅路和宽度变化的接缝给整辆轿车留出空间', async () => {
+  const { Nav } = await load('world/nav'), { deckMesh } = await load('world/tilegen');
+  const { VehicleBody } = await load('world/vehiclePhysics'), { Traffic } = await load('world/traffic');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), solids = new Solids(city);
+  const sections = [
+    [1546,1548,3950,4200],[1823,1821,10,265],[24474,24475,0,50],
+    [20661,20766,410,435],[7644,7658,0,907],[11469,11466,0,440],
+    [11566,11554,0,13],[11566,11570,13,26],[3769,4094,0,10],[5532,258,0,10],
+  ];
+  const roads = new Set(sections.flatMap(([a,b])=>[a,b]));
+  const ids = city.decks.flatMap((d,i)=>roads.has(d.road) ? [i] : []);
+  const walls = deckMesh(city,ids,0,0).barriers;
+  assert.ok(walls.length>0 && walls.every(Number.isFinite));
+  solids.addBarriers(walls);
+  const driver = Traffic.prototype, car = new VehicleBody(), hit = new Contact();
+  for (const [id,,start,end] of sections) {
+    const r = city.roads[id];
+    for (const dir of r.oneway ? [1] : [1,-1]) for (let lane=0; lane<driver.lanes(r); lane++) {
+      const offset = driver.laneOff(r,lane,false);
+      for (let at=start+.5; at<=end; at++) {
+        const q = nav.pose(r,at,dir,offset,{});
+        if (!Number.isFinite(q.y)) q.y = city.ground(q.x,q.z);
+        car.set('sedan',q,Math.atan2(q.ux,q.uz),0);
+        assert.equal(solids.vehicleContact(car,hit),undefined,`道路 ${id} 第 ${lane+1} 车道 ${at} 米处与护栏碰撞`);
+      }
+    }
+  }
+});
+
+test('广深沿江高速渐宽段连续设防，中山园路辅路的白线处没有桥板横切', async () => {
+  const { Nav } = await load('world/nav'), { deckMesh } = await load('world/tilegen');
+  const { deckHeight, lineOffset } = await load('world/roadShape');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  const a = city.roads[258], b = city.roads[5532], from = a.spans.at(-1), to = b.spans[0];
+  const ids = city.decks.flatMap((d,i)=>d.road===a.id || d.road===b.id ? [i] : []);
+  const solids = new Solids(city);
+  solids.addBarriers(deckMesh(city,ids,0,0).barriers);
+  for (const sign of [-1,1]) {
+    const u = sign>0 ? from.b1 : from.b0, v = sign>0 ? to.a1 : to.a0;
+    near(Math.hypot(u[0]-v[0],u[1]-v[1],u[2]-v[2]),0,.001);
+    const edge = (r,i,s) => nav.pose(r,s,1,lineOffset(r,i,sign*(r.w/2-.32)),{});
+    const lhs = edge(a,a.p.length/2-1,a.len), rhs = edge(b,0,0);
+    near(Math.hypot(lhs.x-rhs.x,lhs.z-rhs.z),0,.001);
+    const len = Math.hypot(v[0]-to.a[0],v[2]-to.a[2]);
+    for (let dx=-2; dx<=2; dx+=.5) {
+      const x = v[0]+dx*(to.b[0]-to.a[0])/to.L-.16*(v[0]-to.a[0])/len;
+      const z = v[2]+dx*(to.b[2]-to.a[2])/to.L-.16*(v[2]-to.a[2])/len;
+      assert.ok(solids.push({x,z},v[1],.3));
+    }
+  }
+  const main = city.roads[20101].spans.at(-1), ramp = city.roads[20206];
+  for (let s=344; s<=354; s++) {
+    const q = nav.pose(ramp,s,1,-2.18,{});
+    const y = deckHeight(main,q.x,q.z);
+    assert.notEqual(y,null);
+    near(y,q.y,.12);
   }
 });
