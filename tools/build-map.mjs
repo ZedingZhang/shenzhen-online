@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import { surfacePolygons } from './surface-polygons.mjs';
 import { gradeRoads, gradeTerrain } from './road-profile.mjs';
+import { assignLanes, taggedLanes } from './road-lanes.mjs';
 import { lineOffset, prepareRoads } from '../src/world/roadShape.ts';
 import { clearStreetFronts, openStreetPassages, sidewalkWidth } from './street-fronts.mjs';
 import { proj, TILE, CELL, X0, Z0, X1, Z1, NX, NZ, GW, GH, readPng, writePng, fillRings, toC, fromC, inter, diff, union, evenOdd, offsetLines, offsetPolys, toPolys, area, centroid, inRing, bbox, simplify, simplifyRing, Grid, hash } from './lib.mjs';
@@ -139,7 +140,6 @@ const hAt = (x, z) => { const u = Math.max(0, Math.min(RW - 1.001, (x - X0) / CE
 // ================================================================ 道路
 const KINDS = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street', 'service', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'busway', 'pedestrian', 'footway', 'path', 'cycleway', 'steps', 'track'];
 const CAR = 15; // 前 15 种走汽车
-const DEF_LANES = { motorway: 3, trunk: 3, primary: 3, secondary: 2, tertiary: 1, residential: 1, unclassified: 1, living_street: 1, service: 1, motorway_link: 1, trunk_link: 1, primary_link: 1, secondary_link: 1, tertiary_link: 1, busway: 1 };
 const roads = [], nodeUse = new Map();
 // 棚下通道单独追加，保持既有道路编号。仅恢复两端接入路网且车道净空足够的地面通道。
 const obstacles = new Grid(64);
@@ -166,16 +166,16 @@ const ways = raw('roads.json').sort((a,b)=>Number(a.tags.covered==='yes')-Number
 for (const w of ways) {
   const t = w.tags, kind = KINDS.indexOf(t.highway); if (kind < 0 || t.tunnel || Number(t.layer) < 0 || t.indoor === 'yes' || t.level?.startsWith('-')) continue; if (t.area === 'yes') { const r = ringsOf(w); if (r.length) feats.push({ c: C.plaza, b: bbox(r), paths: evenOdd(r.map(toC)), t, a: 0 }); continue; }
   const p = w.geometry.map((g) => proj(g.lon, g.lat)); let i0 = 0, i1 = p.length - 1; const In = ([x, z]) => x > X0 + 6 && x < X1 - 6 && z > Z0 + 6 && z < Z1 - 6; while (i0 <= i1 && !In(p[i0])) i0++; while (i1 >= i0 && !In(p[i1])) i1--; if (i1 - i0 < 1) continue;
-  const car = kind < CAR, oneway = t.oneway === 'yes' || t.oneway === '1' || t.junction === 'roundabout' || (t.highway === 'motorway' && t.oneway !== 'no') || (/_link$/.test(t.highway) && t.oneway !== 'no'), rev = t.oneway === '-1';
-  // 口岸的 lanes 有时统计整片查验区的通道数。模型只画这条支线，避免拓宽后把邻道吞掉。
-  const measured = Math.round(parseFloat(t.lanes)) || 0;
-  let lanes = measured>10 && kind===1 ? 0 : Math.min(7,measured), width;
-  if (car) { if (!lanes) lanes = DEF_LANES[t.highway] * (oneway || rev || kind >= 8 ? 1 : 2); const lw = kind < 4 ? 3.5 : 3.3; width = t.highway === 'service' ? (lanes > 1 ? 6.2 : 4.6) : Math.max(oneway || rev ? 5 : 7, lanes * lw + (kind < 4 ? 1 : 0.6)); } else { lanes = 0; const q = parseFloat(t.width); width = q > 0.8 && q < 14 ? q : { pedestrian: 6, footway: 2.6, path: 1.6, cycleway: 2.6, steps: 2.8, track: 3 }[t.highway]; }
-  const r = { id: w.id, kind, car, name: zh(t), lanes, width, oneway: oneway || rev, bridge: !!t.bridge, layer: Math.max(t.bridge ? 1 : 0, Number(t.layer) || 0), steps: t.highway === 'steps', crossing: t.footway === 'crossing' || t.path === 'crossing' || t.cycleway === 'crossing', sidewalk: t.footway === 'sidewalk', n: w.nodes.slice(i0, i1 + 1), p: p.slice(i0, i1 + 1) };
+  const car = kind < CAR, single = t.oneway === 'yes' || t.oneway === '1' || t.junction === 'roundabout' || (t.highway === 'motorway' && t.oneway !== 'no') || (/_link$/.test(t.highway) && t.oneway !== 'no'), rev = t.oneway === '-1';
+  // 机动车道路的车道数和宽度要参照相邻路段，等全部道路读完再定。
+  let lanes = 0, ahead = 0, oneway = single || rev, width = 0;
+  if (car) ({ lanes, ahead, oneway = oneway } = taggedLanes(t, t.highway, oneway));
+  else { const q = parseFloat(t.width); width = q > 0.8 && q < 14 ? q : { pedestrian: 6, footway: 2.6, path: 1.6, cycleway: 2.6, steps: 2.8, track: 3 }[t.highway]; }
+  const r = { id: w.id, kind, highway: t.highway, car, name: zh(t), lanes, ahead, width, oneway, bridge: !!t.bridge, layer: Math.max(t.bridge ? 1 : 0, Number(t.layer) || 0), steps: t.highway === 'steps', crossing: t.footway === 'crossing' || t.path === 'crossing' || t.cycleway === 'crossing', sidewalk: t.footway === 'sidewalk', n: w.nodes.slice(i0, i1 + 1), p: p.slice(i0, i1 + 1) };
   if (t.covered==='yes' && !throughShelter(r)) continue;
   if (rev) { r.n.reverse(); r.p.reverse(); } roads.push(r); for (const n of new Set(r.n)) nodeUse.set(n, (nodeUse.get(n) ?? 0) + 1); nodeUse.set(r.n[0], nodeUse.get(r.n[0]) + 1); nodeUse.set(r.n[r.n.length - 1], nodeUse.get(r.n[r.n.length - 1]) + 1);
 }
-log('道路', roads.length);
+log('道路', roads.length, '车道', assignLanes(roads.filter(r => r.car)));
 // 海岸线独立于内陆水系，整坡时也要锁定海面上的地形格。
 const waterCells = cellMask(f => f.c===C.water);
 fillRings(seaC.map(fromC),X0-CELL/2,Z0-CELL/2,CELL,RW,RH,(i,j)=>{waterCells[j*RW+i]=1;});
@@ -415,7 +415,7 @@ log('地点', pois.length, '区域名', places.length);
 const border = (() => { const r = ringsOf(raw('boundary.json')[0]); let b = r[0]; for (const q of r) if (Math.abs(area(q)) > Math.abs(area(b))) b = q; return simplifyRing(b, 6).map((v) => Math.round(v)); })();
 
 // 路网输出
-const outR = roads.map((r) => { const pts = []; let px = 0, pz = 0; for (const [x, z] of r.p) { const a = Math.round(x * 10), b = Math.round(z * 10); pts.push(a - px, b - pz); px = a; pz = b; } return [r.kind, str(r.name), r.lanes, Math.round(r.width * 10), (r.oneway ? 1 : 0) | (r.crossing ? 2 : 0) | (r.hi || r.flat ? 4 : 0) | (r.sidewalk ? 8 : 0), roadNodes.get(r), pts, r.hi || r.flat ? r.y.map((v) => Math.round(v * 10)) : 0]; });
+const outR = roads.map((r) => { const pts = []; let px = 0, pz = 0; for (const [x, z] of r.p) { const a = Math.round(x * 10), b = Math.round(z * 10); pts.push(a - px, b - pz); px = a; pz = b; } return [r.kind, str(r.name), r.lanes, Math.round(r.width * 10), (r.oneway ? 1 : 0) | (r.crossing ? 2 : 0) | (r.hi || r.flat ? 4 : 0) | (r.sidewalk ? 8 : 0) | (!r.oneway && r.lanes > 1 && r.ahead * 2 !== r.lanes ? r.ahead << 4 : 0), roadNodes.get(r), pts, r.hi || r.flat ? r.y.map((v) => Math.round(v * 10)) : 0]; });
 const roadIdx = new Map(roads.map((r, i) => [r, i]));
 // 跨河的平桥几乎贴着高程网格，不能用离地高差判断是否需要护栏。
 // 桥面先于地表瓦片生成，把桥下确有水面的区段写入地图。

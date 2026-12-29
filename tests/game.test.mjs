@@ -1127,7 +1127,8 @@ test('南海大道同一坐标区分桥上和地面，旧档缺失高度仍能�
   near(old.x,x,.01);
   near(old.y,street,.01);
   remove();
-  const edge = {x:x+Math.cos(yaw)*5.24,z:z-Math.sin(yaw)*5.24};
+  const off = C.roads[C.deckAt(x,z,deck).road].w/2-.51;
+  const edge = {x:x+Math.cos(yaw)*off,z:z-Math.sin(yaw)*off};
   park(edge);
   const side = solids.arrival(edge.x,edge.z,yaw,deck);
   near(side.y,deck,.12);
@@ -4189,11 +4190,11 @@ test('广深沿江高速渐宽段连续设防，中山园路辅路的白线处�
       assert.ok(solids.push({x,z},v[1],.3));
     }
   }
-  const main = city.roads[20101].spans.at(-1), ramp = city.roads[20206];
+  const main = city.roads[20101].spans, ramp = city.roads[20206];
   for (let s=344; s<=354; s++) {
     const q = nav.pose(ramp,s,1,-2.18,{});
-    const y = deckHeight(main,q.x,q.z);
-    assert.notEqual(y,null);
+    const y = main.map(d=>deckHeight(d,q.x,q.z)).find(v=>v!==null);
+    assert.ok(y!==undefined);
     near(y,q.y,.12);
   }
 });
@@ -4225,4 +4226,79 @@ test('低桥下的岸墙和路缘不冒出车道，桥外石岸仍接到人行�
     }
     if (river) assert.ok(below>0 && outside>0);
   }
+});
+
+test('未标注的车道数沿同一条路推断，已有标注和分方向车道不被改写', async () => {
+  const { assignLanes, taggedLanes, roadWidth } = await import('../tools/road-lanes.mjs');
+  let x = 0, node = 0;
+  const road = (lanes,length=200,o={}) => {
+    const r = {highway:'primary',name:'甲路',oneway:true,n:[node,node+1],p:[[x,0],[x+length,0]],lanes,...o};
+    x += length; node++;
+    return r;
+  };
+  const chain = [road(4),road(0),road(0),road(2)];
+  x += 500; node += 5;
+  const alone = [
+    road(0,200,{name:'乙路',highway:'tertiary'}),road(0,200,{name:'丙路',highway:'secondary',oneway:false}),
+    road(0,200,{name:'',highway:'service',oneway:false}),
+  ];
+  assignLanes([...chain,...alone]);
+  // 展宽位置未知时取窄的一侧。
+  assert.deepEqual(chain.map(r=>r.lanes),[4,2,2,2]);
+  assert.deepEqual(alone.map(r=>r.lanes),[2,2,1]);
+  for (const r of [...chain,...alone]) near(r.width,roadWidth(r),1e-9);
+
+  // 两条对向单行线只隔 7 米：不减车道，只压缩推断路段的宽度。
+  const a = {highway:'primary',name:'丁路',oneway:true,n:[90,91],p:[[0,900],[300,900]],lanes:0};
+  const b = {...a,n:[92,93],p:[[300,907],[0,907]]};
+  assignLanes([a,b]);
+  assert.equal(a.lanes,3);
+  assert.ok(a.width>=9.6 && a.width<roadWidth(a));
+
+  assert.deepEqual(taggedLanes({lanes:'3','lanes:forward':'1','lanes:backward':'2'},'residential',false),
+    {lanes:3,ahead:1,oneway:false});
+  // 两个方向之和与总数相符时，单行是误标；不符时只采信总数。
+  assert.equal(taggedLanes({lanes:'5','lanes:forward':'3','lanes:backward':'2'},'secondary',true).oneway,false);
+  assert.deepEqual(taggedLanes({lanes:'1','lanes:forward':'1','lanes:backward':'1'},'service',false),{lanes:1,ahead:0});
+  assert.deepEqual(taggedLanes({lanes:'32'},'trunk',true),{lanes:3,ahead:3});
+});
+
+test('车流、中线和停止线使用同一份分方向车道数', async () => {
+  const { Traffic } = await load('world/traffic'), { laneLines } = await load('world/tilegen');
+  const { laneCount } = await load('world/roadShape');
+  const driver = Traffic.prototype;
+  for (const [lanes,ahead,oneway,want] of [[3,1,false,[1,2]],[3,2,false,[2,1]],[3,undefined,false,[2,1]],
+    [5,3,false,[3,2]],[2,undefined,false,[1,1]],[4,undefined,false,[2,2]],[1,undefined,false,[1,1]],[3,undefined,true,[3,0]]]) {
+    const r = {kind:4,w:lanes*3.3+.6,lanes,ahead,oneway};
+    assert.deepEqual([laneCount(r,1),laneCount(r,-1)],want);
+    const lines = laneLines(r), middle = lines.filter(([s,,c])=>c[2]<100 && Math.abs(s)<r.w/2-.4).map(q=>q[0]);
+    if (oneway || lanes<2) assert.equal(middle.length,0);
+    else assert.ok(middle.length>0);
+    const centers = [];
+    for (const dir of oneway ? [1] : [1,-1]) for (let i=0; i<driver.lanes(r,dir); i++) {
+      const at = dir*driver.laneOff(r,i,false,dir);
+      for (const s of middle) assert.ok((at-s)*dir>.9,`${lanes} 车道的 ${dir} 方向越过中线`);
+      if (lanes>1) for (const [s] of lines) assert.ok(Math.abs(at-s)>.9,'车辆骑线行驶');
+      centers.push(at);
+    }
+    centers.sort((a,b)=>a-b);
+    for (let i=1; i<centers.length && lanes>1; i++) near(centers[i]-centers[i-1],(r.w-.8)/lanes,1e-6);
+  }
+});
+
+test('地图中的车道数与路宽相符，分方向车道保留到运行时', () => {
+  const city = City.from(...mapFiles(),false);
+  const drive = city.roads.filter(r=>r.kind<15 && r.kind!==8);
+  for (const r of drive) {
+    assert.ok(r.lanes>=1 && r.lanes<=7);
+    assert.ok((r.w-.6)/r.lanes>=2.95,`道路 ${r.id} 的车道过窄`);
+    if (r.ahead) assert.ok(!r.oneway && r.ahead<r.lanes);
+  }
+  const split = drive.filter(r=>r.name==='红木街' && r.lanes===3).map(r=>r.ahead).sort();
+  assert.deepEqual(split,[1,2]);
+  const joint = drive.find(r=>r.name==='打石二路' && r.lanes===5);
+  assert.ok(joint && !joint.oneway && joint.ahead===3);
+  // 单行的三级道路以两车道为主，不能退回到一条车道的默认值。
+  const length = n => drive.filter(r=>r.kind===4 && r.oneway && r.lanes===n).reduce((s,r)=>s+r.len,0);
+  assert.ok(length(2)>length(1)*5);
 });

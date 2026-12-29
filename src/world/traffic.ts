@@ -1,7 +1,7 @@
 // 车流：在玩家周围的道路上生成车辆，按车道行驶、跟车、等红灯、在路口随机转向。
 import * as THREE from 'three';
 import { K, type City, type Road } from './city';
-import { deckHeight } from './roadShape';
+import { deckHeight, laneCount, laneEdges } from './roadShape';
 import { longVehicle, TurnSweep } from './trafficTurns';
 import { carSpeed, type At, type Edge, type Nav } from './nav';
 import { CAR_SIZE, CarPool, PAINTS, type CarType } from './vehicles';
@@ -16,11 +16,13 @@ import { FootPath } from './footPath';
 import { signal } from './props';
 import { clamp, damp, dampAngle, wrapPi } from '../util/math';
 
+/** 长车为急弯换道所需的距离 */
+const LANE_CHANGE = 40;
 export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: number; lane: number; off: number; s: number; x: number; z: number; y: number; yaw: number; pitch: number; v: number; cap: number; stuck: number; seed: number; hs: number; pedal: number; honk: number; braking: boolean; scan: number; shift: number; aim: number; body?: VehicleBody;
   damage?: Damage; rider?: Walker; fallen?: FallenBike; pickup?: number; path?: [number,number][];
   next?: Turn;
 }
-interface Turn { e: Edge; dir: number; dot: number; weight: number }
+interface Turn { e: Edge; dir: number; dot: number; /** 大于 0 为右转 */ cross?: number; weight: number }
 /** 其他会挡路的对象：玩家、行人 */
 export interface Block extends Walker { car?: Car; me?: boolean; walker?: boolean }
 const HL = (t: CarType) => CAR_SIZE[t][0], HW = (t: CarType) => CAR_SIZE[t][1];
@@ -43,8 +45,12 @@ export class Traffic {
     this.candT = 0; this.grid.clear(); this.pool.group.children.forEach(o => { o.visible = false; });
   }
   /** 某方向的车道中心离路中线的距离（右为正） */
-  private laneOff(r: Road, lane: number, sc: boolean) { if (r.oneway) { const n = Math.max(1, r.lanes); return sc ? r.w / 2 - 1 : -r.w / 2 + 0.4 + ((r.w - 0.8) * (Math.min(lane, n - 1) + 0.5)) / n; } const n = Math.max(1, Math.floor(r.lanes / 2)); return sc ? r.w / 2 - 0.9 : ((r.w / 2 - 0.4) * (Math.min(lane, n - 1) + 0.5)) / n; }
-  private lanes(r: Road) { return r.oneway ? Math.max(1, r.lanes) : Math.max(1, Math.floor(r.lanes / 2)); }
+  private laneOff(r: Road, lane: number, sc: boolean, dir = 1) {
+    if (sc) return r.w/2-(r.oneway ? 1 : .9);
+    const [left,right] = laneEdges(r,dir,Math.min(lane,this.lanes(r,dir)-1));
+    return (left+right)/2;
+  }
+  private lanes(r: Road, dir = 1) { return Math.max(1,laneCount(r,dir)); }
   private usable(r: Road, t: CarType) { return r.kind <= 7 || (r.kind >= 9 && r.kind <= 13) ? !(t === 'scooter' && (r.kind === 0 || r.kind === 9)) && !(t === 'bus' && r.kind > 4) : false; }
   private yAt(q: At, x: number, z: number) { return Number.isNaN(q.y) ? this.city.ground(x, z) : q.y; }
 
@@ -54,7 +60,7 @@ export class Traffic {
     const e = this.cand[Math.floor(Math.random()*this.cand.length)], r = e.r;
     if (!this.usable(r,c.type) || r.len<25) return;
     const dir = r.oneway || Math.random()<.5 ? 1 : -1, s = e.s0+Math.random()*e.len;
-    const lane = Math.floor(Math.random()*this.lanes(r)), off = this.laneOff(r,lane,c.type==='scooter');
+    const lane = Math.floor(Math.random()*this.lanes(r,dir)), off = this.laneOff(r,lane,c.type==='scooter',dir);
     const q = this.nav.pose(r,s,dir,off,this.q,longVehicle(c.type)), d = Math.hypot(q.x-px,q.z-pz);
     if (d > 250 || d < (near ? 22 : 70)) return; const y = this.yAt(q, q.x, q.z); this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 170 && this.fr.intersectsSphere(this.sp) && Math.random() < 0.9) return; void cam; for (const b of this.around(q.x, q.z, 1)) if (Math.hypot(b.x - q.x, b.z - q.z) < 11) return;
     if (this.solids && !this.clearance(q.x,y,q.z,q.ux,q.uz,c.type,0)) return;
@@ -88,20 +94,20 @@ export class Traffic {
       }
       const ds = Math.min(4,e.len/2);
       const q = this.nav.pose(e.r,d>0 ? e.s0+ds : e.s1-ds,d,0,this.preview);
-      const dot = q.ux*hx+q.uz*hz;
+      const dot = q.ux*hx+q.uz*hz, cross = hx*q.uz-hz*q.ux;
       // 急转超过约 110° 的出口，长车没有足够的转弯半径。
       if (dot<(long ? -.33 : -.75)) continue;
       if (!allowed) {
-        if (!connector || dot>connector.dot) connector = {e,dir:d,dot,weight:0};
+        if (!connector || dot>connector.dot) connector = {e,dir:d,dot,cross,weight:0};
         continue;
       }
       // 多车道优先从靠近出口的车道转弯，避免从最左侧横穿所有车道右转。
-      if (long && dot<.7 && (hx*q.uz-hz*q.ux>0 ? c.lane<this.lanes(from.r)-1 : c.lane>0)) {
-        if (!across || dot>across.dot) across = {e,dir:d,dot,weight:0};
+      if (long && dot<.7 && (cross>0 ? c.lane<this.lanes(from.r,dir)-1 : c.lane>0)) {
+        if (!across || dot>across.dot) across = {e,dir:d,dot,cross,weight:0};
         continue;
       }
       const weight = (dot>.85 ? 5 : dot>.3 ? 1.6 : 1)*(e.r.kind<=4 ? 2 : e.r.kind<=6 ? .8 : e.r.kind===7 ? .15 : 1)*(e.r===from.r ? 1.6 : 1);
-      turns.push({e,dir:d,dot,weight});
+      turns.push({e,dir:d,dot,cross,weight});
       total += weight;
     }
     if (!turns.length) {
@@ -113,10 +119,10 @@ export class Traffic {
     return turns.find(o=>(k-=o.weight)<=0) ?? turns.at(-1);
   }
 
-  private closestLane(r: Road, offset: number) {
+  private closestLane(r: Road, offset: number, dir: number) {
     let lane = 0;
-    for (let i=1;i<this.lanes(r);i++) {
-      if (Math.abs(this.laneOff(r,i,false)-offset)<Math.abs(this.laneOff(r,lane,false)-offset)) lane=i;
+    for (let i=1;i<this.lanes(r,dir);i++) {
+      if (Math.abs(this.laneOff(r,i,false,dir)-offset)<Math.abs(this.laneOff(r,lane,false,dir)-offset)) lane=i;
     }
     return lane;
   }
@@ -125,10 +131,12 @@ export class Traffic {
     const next = c.next ?? this.nextTurn(c);
     c.next = undefined;
     if (!next) return false;
-    const {e,dir} = next, n = this.lanes(e.r), long = longVehicle(c.type);
+    const {e,dir} = next, n = this.lanes(e.r,dir), long = longVehicle(c.type);
+    const changed = c.type!=='scooter' && n!==this.lanes(c.e.r,c.dir);
     c.e = e; c.dir = dir; c.s = dir>0 ? e.s0 : e.s1;
     c.lane = Math.min(c.lane,n-1);
-    if (long && next.dot>.7) c.lane = this.closestLane(e.r,c.off);
+    // 车道增减处按横向位置接到最近的车道，不沿用编号，否则会横跨到路的另一侧。
+    if ((long || changed) && next.dot>.7) c.lane = this.closestLane(e.r,c.off,dir);
     else if (!long && Math.random()<.15) c.lane = Math.floor(Math.random()*n);
     return true;
   }
@@ -138,11 +146,14 @@ export class Traffic {
   private merge(c: Car, q: At) {
     const {e,dir} = c, remain = dir>0 ? e.s1-c.s : c.s-e.s0;
     const distance = Math.max(12,c.v*1.8);
-    if (remain>=distance) return;
+    if (remain>=Math.max(distance,LANE_CHANGE)) return;
     const next = c.next ??= this.nextTurn(c);
-    if (!next || next.dot<.9 || next.e.r===e.r) return;
+    if (!next || next.e.r===e.r) return;
+    // 左转的连接道比车身还短时，长车提前换到外侧车道，否则内侧护栏会挡住车尾。
+    if (next.dot<.7 && (next.cross ?? 0)<0 && next.e.len<2*HL(c.type)) c.lane = this.lanes(e.r,dir)-1;
+    if (remain>=distance || next.dot<.9) return;
     // 宽路并入窄路时提前靠向保留的车道。外扩的新车道在通过接缝后再进入。
-    const r = next.e.r, off = this.laneOff(r,this.closestLane(r,c.off),false);
+    const r = next.e.r, off = this.laneOff(r,this.closestLane(r,c.off,next.dir),false,next.dir);
     const space = e.r.w/2-HW(c.type)-.25;
     const t = 1-remain/distance, delta = (clamp(off,-space,space)-c.off)*t*t*(3-2*t);
     q.x -= q.uz*delta;
@@ -336,14 +347,14 @@ export class Traffic {
     let v = top; const A = 3.4; if (gap < 60) v = Math.min(v, Math.sqrt(2 * A * Math.max(0, gap - 0.6))); if (lead < 60) v = Math.min(v, lv + Math.sqrt(2 * A * Math.max(0, lead - 1.9)) * (lv > 0.5 ? 0.75 : 1)); if (lead < 1.2) v = 0;
     // 沿车道追一个前方目标点
     let q = this.nav.pose(r,c.s,c.dir,c.off,this.q,long), guard = 0;
-    const tgt = this.laneOff(r,c.lane,sc);
+    const tgt = this.laneOff(r,c.lane,sc,c.dir);
     c.off = damp(c.off,tgt,1.6,dt);
     while (Math.hypot(q.x-c.x,q.z-c.z)<look && guard++<24) {
       c.s += c.dir*.8;
       if (c.dir>0 ? c.s>=c.e.s1 : c.s<=c.e.s0) {
         const old = c.e.r;
         if (!this.turn(c)) { c.on = false; return; }
-        if (c.e.r!==old) c.off = this.laneOff(c.e.r,c.lane,sc);
+        if (c.e.r!==old) c.off = this.laneOff(c.e.r,c.lane,sc,c.dir);
       }
       q = this.nav.pose(c.e.r,c.s,c.dir,c.off,this.q,long);
     }

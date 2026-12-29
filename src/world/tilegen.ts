@@ -2,7 +2,7 @@
 import { CAR_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, parkedPose } from './vehicleSize';
 import { ShapeUtils, Vector2 } from 'three';
 import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Deck, type Road } from './city';
-import { deckHeight, deckPlane, lineOffset, type DeckSeg, type Point } from './roadShape';
+import { deckHeight, deckPlane, laneCount, laneEdges, lineOffset, type DeckSeg, type Point } from './roadShape';
 import { lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
 import { clamp, hash2, makeRng } from '../util/math';
 
@@ -369,8 +369,8 @@ class Marks {
 const WHT: [number, number, number] = [232, 232, 226], YEL: [number, number, number] = [236, 178, 44];
 /** 车道线：返回一条路各条线的横向位置（右为正）、是否虚线、颜色 */
 export function laneLines(r: Road): [number, boolean, [number, number, number]][] {
-  if (r.kind === K.service || r.kind === K.living || r.lanes < 1) return []; const o: [number, boolean, [number, number, number]][] = [], n = r.lanes, lw = (r.w - 0.8) / n;
-  for (let i = 1; i < n; i++) { const s = -r.w / 2 + 0.4 + i * lw; if (!r.oneway && Math.abs(i - n / 2) < 0.1) { if (n >= 4) o.push([s - 0.14, false, YEL], [s + 0.14, false, YEL]); else o.push([s, r.kind > 4, YEL]); } else o.push([s, true, WHT]); }
+  if (r.kind === K.service || r.kind === K.living || r.lanes < 1) return []; const o: [number, boolean, [number, number, number]][] = [], n = r.lanes, back = n > 1 ? laneCount(r, -1) : 0, lw = (r.w - 0.8) / n;
+  for (let i = 1; i < n; i++) { const s = -r.w / 2 + 0.4 + i * lw; if (i === back) { if (n >= 4) o.push([s - 0.14, false, YEL], [s + 0.14, false, YEL]); else o.push([s, n === 2 && r.kind > 4, YEL]); } else o.push([s, true, WHT]); }
   if (r.kind <= 4 || r.kind >= 9) o.push([-r.w / 2 + 0.32, false, r.oneway && r.kind <= 4 ? YEL : WHT], [r.w / 2 - 0.32, false, WHT]); return o;
 }
 type Approach = { r: Road; i: number };
@@ -469,7 +469,8 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
       for (const dir of [1,-1]) {
         const at = dir>0 ? a-.4 : b+.4;
         if ((dir<0 && r.oneway) || at<3 || at>r.len-3 || at+.2<=start || at-.2>=station) continue;
-        const width = r.oneway ? r.w-.8 : r.w/2-.5, offset = r.oneway ? 0 : dir*r.w/4;
+        const left = laneEdges(r,dir,0)[0]+(r.oneway ? 0 : .25), right = r.w/2-(r.oneway ? .4 : .25);
+        const width = right-left, offset = dir*(left+right)/2;
         paint(Math.max(0,(at-.2-start)/L),Math.min(1,(at+.2-start)/L),offset-width/2,offset+width/2,WHT,true);
       }
     }

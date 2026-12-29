@@ -6,6 +6,20 @@ import { CAR_SIZE } from './vehicleSize.ts';
 export const K = { motorway: 0, trunk: 1, primary: 2, secondary: 3, tertiary: 4, residential: 5, unclassified: 6, living: 7, service: 8, motorwayLink: 9, trunkLink: 10, primaryLink: 11, secondaryLink: 12, tertiaryLink: 13, busway: 14, pedestrian: 15, footway: 16, path: 17, cycleway: 18, steps: 19, track: 20 } as const;
 
 export type Point = [number, number, number];
+
+type Lanes = Pick<Road,'lanes' | 'ahead' | 'oneway' | 'w'>;
+/** 某方向的车道数。只标一条车道的双向路由两个方向各占半幅。 */
+export function laneCount(r: Lanes, dir: number) {
+  if (r.oneway) return dir>0 ? Math.max(1,r.lanes) : 0;
+  const n = Math.max(2,r.lanes), ahead = r.ahead && r.ahead<n ? r.ahead : Math.ceil(n/2);
+  return dir>0 ? ahead : n-ahead;
+}
+/** 某方向第 lane 条车道（从左数）的左边线和右边线，偏移以行驶方向的右侧为正。 */
+export function laneEdges(r: Lanes, dir: number, lane: number): [number, number] {
+  const other = laneCount(r,-dir), width = (r.w-.8)/(laneCount(r,dir)+other);
+  const left = -r.w/2+.4+(other+lane)*width;
+  return [left,left+width];
+}
 export interface DeckSeg {
   road: number;
   a: Point; b: Point;
@@ -81,11 +95,12 @@ function bend(a: Arm, b: Arm, through=true) {
     const {r,i,sign,x,z} = arm;
     if (other.r.kind===K.service || !r.deck?.[sign>0 ? i : i-1]) return;
     const outside = -Math.sign(x*other.z-z*other.x)*sign;
-    const lanes = r.oneway ? Math.max(1,r.lanes) : 2*Math.max(1,Math.floor(r.lanes/2));
+    const lanes = laneCount(r,1)+laneCount(r,-1);
     const offset = (r.w-.8)*.5*(1-1/lanes);
     const swing = hl*sin+hw*Math.abs(cos)+offset*(through ? 1 : Math.abs(cos));
     const margin = other.length<hl || (through && r.w!==other.r.w) ? .95 : .35;
-    const extra = Math.min(hl*.58,swing+margin-(r.w/2+.13));
+    // 多车道的外侧车道离转角更近，车头要多一点余量。
+    const extra = Math.min(hl*(lanes>1 ? .62 : .58),swing+margin-(r.w/2+.13));
     // 弯后车尾仍在转，直角弯保持一个车长再按 1:8 收窄。岔口已有横向路面可利用。
     shoulder(arm,outside,extra,through ? hl*(1+sin) : 0);
     if (!through) shoulder(arm,-outside,Math.min(1.65,extra),hl+1);
@@ -120,7 +135,7 @@ export function prepareRoads(roads: Road[], cars: number) {
   }
   // 地图经常把同一弯道拆成两条不同方向的线。只给连续的道路拼接横断面。
   const widening = new Map<Road, [number,number]>();
-  const seams: [Arm,Arm][] = [];
+  const seams: [Arm,Arm][] = [], corners: [Arm,Arm][] = [];
   const branches: [Arm,Arm][] = [];
   const endpoint = (a: Arm) => a.i===0 || a.i===a.r.p.length/2-1;
   for (const ends of nodes.values()) {
@@ -154,7 +169,7 @@ export function prepareRoads(roads: Road[], cars: number) {
     if (a.r.deck && b.r.deck && endpoint(a) && endpoint(b) && a.x*b.x+a.z*b.z<-.95) {
       if (a.r.w!==b.r.w && ends.length>2) bend(a,b);
       seams.push([a,b]);
-    }
+    } else if (ends.length===2 && a.r.w!==b.r.w && a.r.deck && b.r.deck && endpoint(a) && endpoint(b)) corners.push([a,b]);
     const [narrow,wide] = a.r.w<b.r.w ? [a,b] : [b,a];
     const {r,i,sign} = narrow, extra = (wide.r.w-r.w)/2;
     if (!extra || r.kind>=cars || !r.deck?.[sign===1 ? i : i-1] || !endpoint(narrow) ||
@@ -193,6 +208,17 @@ export function prepareRoads(roads: Road[], cars: number) {
       shoulder(narrow,side,width,CAR_SIZE.bus[0]);
       shoulder({...narrow,sign:-narrow.sign},side,width,0);
     }
+  }
+  // 宽窄两座桥在转角相接时，把窄桥的外侧补到与宽桥同一个角点，护栏才能连续绕过桥头。
+  for (const [a,b] of corners) {
+    const [narrow,wide] = a.r.w<b.r.w ? [a,b] : [b,a];
+    const side = Math.sign(narrow.x*wide.z-narrow.z*wide.x)*-narrow.sign;
+    if (!side) continue;
+    const other = -wide.sign*narrow.sign*side, extra = (wide.r.w-narrow.r.w)/2;
+    const at = (q: Arm,s: number) => q.r.shoulder?.[q.i*2+Number(s>0)] ?? 0;
+    const need = extra+at(wide,other), have = at(narrow,side);
+    if (need>have) shoulder(narrow,side,need,0);
+    else if (have>need) shoulder(wide,other,have-extra,0);
   }
   // 弯后第一小段若比渐变区短，在下一段接着收窄，保持护栏两端同宽。
   for (const [a,b] of seams) for (const sign of [-1,1]) {

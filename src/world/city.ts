@@ -17,7 +17,7 @@ export const WATER_DROP = 1.0;
 export const BRES = 384; // 每块瓦片的地表类别栅格边长，1 米一格
 
 export interface Building { canopy?: Canopy; part?: BuildingPart; id: number; style: Style; h: number; min: number; base: number; seed: number; name: string; rings: Float32Array[]; box: [number, number, number, number]; cx: number; cz: number; area: number }
-export interface Road { id: number; kind: number; name: string; lanes: number; w: number; oneway: boolean; crossing: boolean; raised: boolean; sidewalk: boolean; /** 折线 x,z */ p: Float32Array; /** 含高架的道路在每个顶点都有标高，只有 deck 标记的线段才有桥面。 */ y: Float32Array | null; deck?: Uint8Array; /** 顶点横向单位偏移与各段桥面 */ side?: Float32Array; /** 拓宽断面保持边线和护栏定宽的系数 */ inset?: Float32Array; /** 弯道额外的桥面净宽（每侧米数） */ shoulder?: Float32Array; spans?: (DeckSeg | undefined)[]; /** [顶点序号, 节点号] 交替 */ n: number[]; len: number }
+export interface Road { id: number; kind: number; name: string; lanes: number; /** 双向道路沿折线方向的车道数 */ ahead?: number; w: number; oneway: boolean; crossing: boolean; raised: boolean; sidewalk: boolean; /** 折线 x,z */ p: Float32Array; /** 含高架的道路在每个顶点都有标高，只有 deck 标记的线段才有桥面。 */ y: Float32Array | null; deck?: Uint8Array; /** 顶点横向单位偏移与各段桥面 */ side?: Float32Array; /** 拓宽断面保持边线和护栏定宽的系数 */ inset?: Float32Array; /** 弯道额外的桥面净宽（每侧米数） */ shoulder?: Float32Array; spans?: (DeckSeg | undefined)[]; /** [顶点序号, 节点号] 交替 */ n: number[]; len: number }
 export interface Station { name: string; x: number; z: number; ent: [number, number, string][]; lines: number[] }
 export interface Line { name: string; color: string; stops: string[] }
 export interface Poi { id: number; kind: string; name: string; x: number; z: number; /** 门口位置与朝外的法线 */ dx: number; dz: number; nx: number; nz: number; b: number }
@@ -114,7 +114,7 @@ export class City {
     });
     j.roads.forEach((r, id) => {
       const p = un(r[6]); let len = 0; for (let i = 2; i < p.length; i += 2) { const ax = p[i - 2], az = p[i - 1], bx = p[i], bz = p[i + 1], e = r[3] / 20 + 1; len += Math.hypot(bx - ax, bz - az); if (r[0] < 20) this.rGrid.add([Math.min(ax, bx) - e, Math.min(az, bz) - e, Math.max(ax, bx) + e, Math.max(az, bz) + e], id); }
-      this.roads.push({ id, kind: r[0], name: S(r[1]), lanes: r[2], w: r[3] / 10, oneway: !!(r[4] & 1), crossing: !!(r[4] & 2), raised: !!(r[4] & 4), sidewalk: !!(r[4] & 8), n: r[5], p, y: r[7] ? Float32Array.from(r[7], (v) => v / 10) : null, len });
+      this.roads.push({ id, kind: r[0], name: S(r[1]), lanes: r[2], ahead: r[4] >> 4 || undefined, w: r[3] / 10, oneway: !!(r[4] & 1), crossing: !!(r[4] & 2), raised: !!(r[4] & 4), sidewalk: !!(r[4] & 8), n: r[5], p, y: r[7] ? Float32Array.from(r[7], (v) => v / 10) : null, len });
     });
     this.decks = j.decks.map(([road, a, b, water]) => ({ road, a, b, water }));
     for (const d of this.decks) {
