@@ -124,6 +124,7 @@ async function boot() {
       installDebug(world,g,input,v => { manual = v; last = performance.now(); });
     }
     ui.loaded();
+    void g.warm();
     addEventListener('beforeunload', () => { if (g.running && !g.busy) g.save(); });
     await title(g);
   } catch (e) { console.error(e); ui.fail(`没能打开：${e instanceof Error ? e.message : String(e)}`); }

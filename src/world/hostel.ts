@@ -171,12 +171,16 @@ function entrance() {
 /** 只在这栋楼附近创建细节。换地图后按实际墙面收窄招牌。 */
 export class Hostel {
   private detail?: THREE.Group;
+  private placed = false;
+  /** 模型可以提前建好编译，走近时才量墙面、放进场景。 */
+  get model() { return this.detail ??= entrance(); }
   constructor(private d: Site, private sign: THREE.Mesh) {}
   update(scene: THREE.Scene, city: City, cam: THREE.Vector3) {
     const d = this.d;
     const near = (cam.x-d.x)**2 + (cam.z-d.z)**2 < 130**2;
-    if (near && !this.detail) {
-      const m = this.detail = entrance();
+    if (near && !this.placed) {
+      this.placed = true;
+      const m = this.model;
       const x = d.x-.9*d.nx, z = d.z-.9*d.nz;
       m.position.set(x,city.heightAt(x,z,city.ground(x,z)+.35),z);
       m.rotation.y = Math.atan2(d.nx,d.nz);
@@ -187,7 +191,7 @@ export class Hostel {
       m.updateMatrixWorld(true);
       m.traverse(c => { c.matrixAutoUpdate = false; });
     }
-    if (this.detail) this.detail.visible = near;
+    if (this.detail && this.placed) this.detail.visible = near;
     this.sign.visible = !near;
   }
 }

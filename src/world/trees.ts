@@ -72,7 +72,7 @@ export class Trees {
   private clip = new THREE.Matrix4();
   constructor() {
     this.mat = this.material(); this.depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: this.mat.map, alphaTest: 0.42, side: THREE.DoubleSide }); this.geos = [0, 1, 2, 3, 4, 5].map((k) => [treeGeo(k, 0), treeGeo(k, 1), treeGeo(k, 2)]);
-    this.distant = this.geos.map(lods => new InstanceBatch(this.group, lods[2], this.mat, false, 256));
+    this.distant = this.geos.map(lods => new InstanceBatch(this.group, lods[2], this.mat, false, 256, true));
   }
   /** 装入一块瓦片的树：data 每 6 个数一棵（x,y,z,缩放,朝向,树种），坐标相对 parent */
   add(tile: number, data: Float32Array, parent: THREE.Object3D, ox: number, oz: number) {

@@ -137,6 +137,13 @@ export class Sky {
     f.shadow.map?.dispose(); f.shadow.map = null;
     if (far) { f.shadow.mapSize.set(far, far); this.farPos.x = 1e9; }
   }
+  /** 按指定的远处阴影开关执行一次操作，随后还原。灯光数量写在着色器里，换画质前据此提前编译。 */
+  withFarShadow<T>(on: boolean, run: () => T): T {
+    const l = this.sunFar, old = l.visible;
+    l.visible = l.castShadow = on;
+    try { return run(); }
+    finally { l.visible = l.castShadow = old; }
+  }
   /** 阴影相机按纹素对齐，避免移动时边缘闪动 */
   private aim(L: THREE.DirectionalLight, dir: THREE.Vector3, focus: THREE.Vector3, back: number) {
     const sh = L.shadow.camera, texel = (sh.right - sh.left) / L.shadow.mapSize.x, m = new THREE.Matrix4().lookAt(dir, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)), q = focus.clone().applyMatrix4(m.clone().invert());

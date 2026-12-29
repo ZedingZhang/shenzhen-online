@@ -200,12 +200,12 @@ export class Screens {
     const g = this.g, row = (n: string, e: HTMLElement) => { const r = el('div', 'setrow', `<span>${n}</span>`); r.append(e); b.append(r); }, range = (v: number, max: number, f: (v: number) => void) => { const i = el('input'); i.type = 'range'; i.min = '0'; i.max = String(max); i.step = '0.05'; i.value = String(v); i.oninput = () => { f(Number(i.value)); this.keep(); }; return i; }, seg = el('div', 'seg'); const choices: [Quality | 'auto', string][] = [['auto','自动'], ['low','流畅'], ['medium','均衡'], ['high','精细']];
     const label = () => g.autoQuality ? '画质 · ' + QUALITY[g.engine.quality].label : '画质';
     for (const [q, text] of choices) {
-      const active = g.autoQuality ? q === 'auto' : g.engine.quality === q;
+      const active = g.autoQuality ? q === 'auto' : g.quality === q;
       const k = el('button', active ? 'on' : '', text);
       k.setAttribute('aria-pressed', String(active));
       k.onclick = () => {
         g.autoQuality = q === 'auto';
-        g.setQuality(q === 'auto' ? g.engine.quality : q);
+        void g.changeQuality(q === 'auto' ? g.engine.quality : q);
         seg.querySelectorAll('button').forEach(x => {
           x.classList.toggle('on',x === k);
           x.setAttribute('aria-pressed',String(x === k));
@@ -218,7 +218,7 @@ export class Screens {
     row(label(), seg);
     row('音量', range(g.audio.vol, 1, (v) => g.audio.setVolume(v, g.audio.music))); row('音乐', range(g.audio.music, 1, (v) => g.audio.setVolume(g.audio.vol, v))); row('鼠标灵敏度', range(g.input.sensitivity, 2.5, (v) => { g.input.sensitivity = Math.max(0.1, v); }));
   }
-  private keep() { const g = this.g; try { localStorage.setItem('laishen-set', JSON.stringify({ q: g.autoQuality ? undefined : g.engine.quality, v: g.audio.vol, m: g.audio.music, s: g.input.sensitivity })); } catch { /* 存不了就用默认值 */ } }
+  private keep() { const g = this.g; try { localStorage.setItem('laishen-set', JSON.stringify({ q: g.autoQuality ? undefined : g.quality, v: g.audio.vol, m: g.audio.music, s: g.input.sensitivity })); } catch { /* 存不了就用默认值 */ } }
   static prefs(): Preferences {
     try { return readPreferences(localStorage.getItem('laishen-set')); } catch { return {}; }
   }

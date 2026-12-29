@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BoxGeometry, Color, Group, Matrix4, MeshBasicMaterial, PerspectiveCamera, Vector3 } from 'three';
+import { BoxGeometry, Color, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PerspectiveCamera, Vector3 } from 'three';
 import { createServer } from 'vite';
 
 // 使用项目本身的 TypeScript 加载方式，测试不需要浏览器、网络或额外依赖。
@@ -13,6 +13,7 @@ after(() => vite.close());
 const load = path => vite.ssrLoadModule('/src/' + path + '.ts');
 const { Player, Ride } = await load('actors/player');
 const { AutoQuality, readPreferences } = await load('engine/quality');
+const { Engine } = await load('engine/renderer');
 const { MotionFx } = await load('world/motionFx');
 const { InstanceBatch } = await load('world/instanceBatch');
 const { bikeGeometry } = await load('actors/bike');
@@ -682,6 +683,51 @@ test('静态街景扩容后保留旧实例、颜色和变换，清空时不提�
   for (const g of [bikeGeometry(), umbrellaGeometry(true), umbrellaGeometry(false)]) {
     for (const a of Object.values(g.attributes)) assert.ok(a.array.every(Number.isFinite));
   }
+});
+
+test('会上色的街景批次一开始就带实例颜色，扩容前后着色器不变', () => {
+  const g = new Group(), batch = new InstanceBatch(g,new BoxGeometry(),new MeshBasicMaterial(),false,2,true);
+  assert.ok(g.children[0].instanceColor);
+  batch.begin();
+  for (let i = 0; i < 5; i++) batch.add(i,0,0,0,0xff0000);
+  batch.end();
+  assert.equal(g.children[0].instanceColor.count,8);
+});
+
+test('后台编译着色器时限制同时提交的数量，同类物体只编一次，灯光和渲染目标都会还原', async () => {
+  const scene = new Group(), rare = new Group(), geo = new BoxGeometry(), shared = new MeshBasicMaterial();
+  const parent = new Mesh(geo,shared);
+  parent.add(new Mesh(geo,new MeshBasicMaterial()));
+  scene.add(parent,new Mesh(geo,shared),new InstancedMesh(geo,shared,1));
+  for (let i = 0; i < 4; i++) rare.add(new Mesh(geo,new MeshBasicMaterial()));
+  const programs = [], compiled = [];
+  let target = 'screen', lights = 'high', peak = 0;
+  const engine = Object.create(Engine.prototype);
+  engine.rt = 'hdr';
+  engine.renderer = {
+    info: { programs },
+    getRenderTarget: () => target,
+    setRenderTarget: t => { target = t; },
+    compile(o, camera, from) {
+      assert.equal(target,'hdr');
+      assert.equal(lights,'low');
+      assert.equal(from,scene);
+      o.traverse(q => compiled.push([q.material.id,!!q.isInstancedMesh].join()));
+      const ready = performance.now() + 25;
+      programs.push({ usedTimes:1, isReady:() => performance.now() >= ready });
+      peak = Math.max(peak,programs.filter(p => !p.isReady()).length);
+    },
+  };
+  await engine.prepare(scene,[scene,rare],2,run => {
+    lights = 'low';
+    try { run(); } finally { lights = 'high'; }
+    assert.equal(target,'screen');
+  });
+  assert.equal(compiled.length,7);
+  assert.equal(new Set(compiled).size,7);
+  assert.equal(peak,2);
+  assert.equal(lights,'high');
+  assert.ok(programs.every(p => p.isReady()));
 });
 
 test('远景实例按树种拼接，跨地块保留坐标、形状和颜色，卸载没有残影', () => {
@@ -2283,7 +2329,7 @@ test('开路边车保留租车和导航，行驶中不能跳车，读档时坐�
   const original = new Vector3().fromBufferAttribute(parkedVan.geometry.attributes.registration,0);
   const ui = {showHud(){},toast(){},prompt(){}};
   const g = Object.assign(Object.create(Game.prototype),{
-    player:p,world:p.w,bikes:[],npcs:[],ui,cam:new FollowCam(new PerspectiveCamera()),
+    player:p,world:p.w,bikes:[],npcs:[],ui,cam:new FollowCam(new PerspectiveCamera()),drawRare:async()=>{},
     audio:{click(){},carDoor(){},motor(){}},check(){},setDest(d){this.dest=d;},
     goTo:async (x,z,yaw,y)=>{p.place(x,z,yaw,y);return true;},
   });
@@ -3494,7 +3540,7 @@ test('撞移的路边车、租车与玩家停放的汽车保留各自车损，�
   t.after(()=>{if(desc)Object.defineProperty(globalThis,'localStorage',desc);else delete globalThis.localStorage});
   const {p,solids,parked,counts}=testParking();
   const g=Object.assign(Object.create(Game.prototype),{
-    player:p,world:p.w,bikes:[],npcs:[],ui:{showHud(){},toast(){},prompt(){}},cam:new FollowCam(new PerspectiveCamera()),
+    player:p,world:p.w,bikes:[],npcs:[],ui:{showHud(){},toast(){},prompt(){}},cam:new FollowCam(new PerspectiveCamera()),drawRare:async()=>{},
     audio:{click(){},carDoor(){},motor(){}},check(){},setDest(){},questTarget(){},
     goTo:async(x,z,yaw,y)=>{p.place(x,z,yaw,y);return true},
   });

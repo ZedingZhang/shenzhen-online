@@ -33,12 +33,14 @@ import { Jobs, orderTarget } from './jobs';
 import { completed, currentQuest, officeHours } from './progress';
 import { routeLength, type Destination } from './places';
 import { Screens } from './screens';
+import { drawOnce, rareModels } from './warmup';
 import { HOMES, MENUS, PLACES, QUESTS, ROLLS, SIGHTS } from './data';
 import { WEEK, add, hhmm, isWork, points, store, tempOf, weatherOf, weekday, type Parked, type Save } from './state';
 import { clamp, makeRng } from '../util/math';
 
 export interface Npc { id: string; name: string; h: Human; stand?: Bystander; x: number; z: number; yaw: number; hello: number; on: () => boolean; talk: () => Promise<void> }
 interface Act { d: number; key: string; text: string; run: () => void | Promise<void> }
+const COMPILE_LIMIT = 2; // 画面还在播放时，同时在后台编译的着色器数量
 export const MIN_PER_SEC = 0.4; // 现实 1 分钟 = 游戏 24 分钟，一整天约一小时；睡觉和上班会快进
 
 export class Game {
@@ -78,8 +80,21 @@ export class Game {
     this.addNpcs();
   }
   private governor = new AutoQuality();
+  private nextQuality?: Quality;
+  /** 选定的画质。着色器还在后台编译时，画面仍是上一档。 */
+  get quality() { return this.nextQuality ?? this.engine.quality; }
 
+  /** 灯光配置不同的画质要换一整套着色器，先编好再切换，期间照常运行。被后来的选择取代时返回 false。 */
+  async changeQuality(q: Quality) {
+    this.nextQuality = q;
+    const shadows = (v: Quality) => QUALITY[v].farShadow > 0;
+    if (shadows(q) !== shadows(this.engine.quality)) await this.world.prepare(q,[this.rare],COMPILE_LIMIT);
+    if (this.nextQuality !== q) return false;
+    this.setQuality(q);
+    return true;
+  }
   setQuality(q: Quality) {
+    this.nextQuality = undefined;
     this.governor.reset();
     if (q === this.engine.quality) return;
     this.engine.setQuality(q);
@@ -89,11 +104,29 @@ export class Game {
     this.peds.setMax(o.crowd, o.rigs);
   }
   watchFps(dt: number) {
-    if (!this.autoQuality || !this.running || document.hidden || this.ui.busy || this.busy || this.shotMode) return;
+    if (!this.autoQuality || !this.running || this.nextQuality || document.hidden || this.ui.busy || this.busy || this.shotMode) return;
     const next = this.governor.sample(dt, this.engine.quality);
     if (!next) return;
-    this.setQuality(next);
-    this.ui.toast(`已自动调到“${QUALITY[next].label}”画质，可在设置里手动选择`);
+    void this.changeQuality(next).then(done => {
+      if (done && this.autoQuality) this.ui.toast(`已自动调到“${QUALITY[next].label}”画质，可在设置里手动选择`);
+    });
+  }
+
+  private rareGroup?: THREE.Group;
+  private get rare() {
+    if (!this.rareGroup) {
+      const group = this.rareGroup = rareModels(this.world.props.entrances);
+      if (this.hostel) group.add(this.hostel.model);
+      group.add(this.rolls.model);
+    }
+    return this.rareGroup;
+  }
+  /** 标题界面停留时在后台编好还没露面的物体。 */
+  warm(limit = COMPILE_LIMIT) { return this.world.prepare(this.engine.quality,[this.rare],limit); }
+  /** 开局时画面还盖着黑场。等着色器编完，再把样本画一遍，之后上车、撑伞就不会停顿。 */
+  private async drawRare() {
+    await this.warm(Infinity);
+    drawOnce(this.world.scene,this.rare,this.player.pos,() => this.world.render());
   }
   setLook(l: Look) { this.player.setLook(l); }
 
@@ -119,6 +152,7 @@ export class Game {
       this.player.mount(ride);
       this.cam.face(ride.yaw,this.player);
     }
+    await this.drawRare();
     this.running = true;
     this.ui.showHud(true);
     if (s.order) this.jobs.restore(s.order);
@@ -742,7 +776,7 @@ export class Game {
     this.titleCam = { hour:18.55, a:1.1 };
     this.player.human.group.visible = false;
     this.titleFrame(0, false);
-    await this.engine.prepare(this.world.scene);
+    await this.world.prepare(this.engine.quality);
   }
   private titleFrame(dt: number, draw = true) { const t = this.titleCam!, c = this.engine.camera; t.a += dt * 0.012; const a = t.a; c.position.set(980 + Math.cos(a) * 520, 74, 1480 + Math.sin(a) * 420); c.lookAt(640, 118, 1330); c.updateMatrixWorld(); const f = new THREE.Vector3(980, 5, 1560); this.traffic.density = 0.9; this.traffic.update(dt, this.world.time, 900, 1500, c, []); this.world.update(dt, t.hour, f); if (draw) this.world.render(0); }
   resumed() { this.shown = performance.now(); }

@@ -13,7 +13,7 @@ import { Grass, Trees } from './trees';
 import { Props } from './props';
 import { Solids } from './solids';
 import { Landmarks, farScenery } from './landmarks';
-import { QUALITY, type Engine } from '../engine/renderer';
+import { QUALITY, type Engine, type Quality } from '../engine/renderer';
 import type { Cover } from './cover';
 import { smooth } from '../util/math';
 
@@ -140,6 +140,12 @@ export class World {
     });
   }
   setQuality() { const q = QUALITY[this.engine.quality]; this.near = q.near; this.trees.range = q.treeRange; this.trees.far = q.near; this.water.reflect = q.reflect; this.grass.mesh.visible = q.grass > 0; if (q.grass) this.grass.setDensity(q.grass); this.sky.setShadows(q.shadow, q.shadowRange, q.farShadow); this.sx = Infinity; }
+
+  /** 编好某一档画质要用的着色器。extra 是还没有放进场景的模型，limit 是同时编译的数量。 */
+  prepare(q: Quality, extra: THREE.Object3D[] = [], limit?: number) {
+    return this.engine.prepare(this.scene,[this.scene,...extra],limit,
+      run => this.sky.withFarShadow(QUALITY[q].farShadow > 0,run));
+  }
 
   // ---------------------------------------------------------------- 远景地面
   private installCover({width,height,surface,shore}: Cover) {
@@ -331,7 +337,7 @@ export class World {
   pumpTiles() { this.flush(4); }
   bikeNear(x: number, z: number, r: number) { return this.props.bikeNear(x,z,r); }
   /** 每帧最多装入 n 块，避免卡顿 */
-  private flush(n: number) { while (n-- > 0 && this.incoming.length) this.install(this.incoming.shift()!); }
+  private flush(n: number) { const some = this.incoming.length > 0; while (n-- > 0 && this.incoming.length) this.install(this.incoming.shift()!); return some; }
   private install(o: TileOut) {
     this.pending.delete(o.t);
     // 地铁传送前派发的任务可能现在才完成。丢掉过期网格，避免占用显存。
@@ -364,7 +370,7 @@ export class World {
     if (Math.hypot(focus.x - this.sx, focus.z - this.sz) > 40 || (this.retryStreamAt && this.time >= this.retryStreamAt)) {
       this.stream(focus.x, focus.z);
     }
-    this.flush(1);
+    const installed = this.flush(1);
     this.sky.update(hour, dt, this.time, focus);
     if (this.sky.rain > .03 || this.sky.wet.uWet.value > .01) this.rainCover.update(this.city,cam.position);
     const n = this.sky.night;
@@ -380,7 +386,7 @@ export class World {
     env.uTime.value = this.time; env.uNight.value = n; env.uRain.value = this.sky.rain; env.uWet.value = this.sky.wet.uWet.value;
     const late = hour < 5 ? smooth(1.5, 0, hour) : 1; env.uLit.value.set(hour > 17 || hour < 5 ? 0.07 + 0.36 * late * (1 - smooth(21.5, 24, hour) * 0.6) : 0.35, hour > 17 || hour < 5 ? 0.06 + 0.44 * smooth(17.5, 20, hour > 12 ? hour : 24) * (hour < 5 ? late : 1 - smooth(22.8, 24, hour) * 0.45) : 0.12, hour > 8 || hour < 1 ? 0.86 : 0.22); env.uShow.value = hour > 18.6 && hour < 23 ? Math.min(smooth(18.6, 19.3, hour), 1 - smooth(22.6, 23, hour)) : hour >= 23 || hour < 5 ? 0.08 : 0;
     this.grass.mesh.visible = QUALITY[this.engine.quality].grass > 0 && cam.position.distanceToSquared(focus) < 60 ** 2;
-    if (this.grass.mesh.visible) this.grass.update(focus, this.time); this.props.update(n, this.time, cam.position); this.landmarks.update(this.time, cam.position); this.updateMetro(focus);
+    if (this.grass.mesh.visible) this.grass.update(focus, this.time); /* 装街区的这一帧已经够忙，路灯和街具推迟到没有新街区时再重算 */ if (!installed) this.props.update(n, this.time, cam.position); this.landmarks.update(this.time, cam.position); this.updateMetro(focus);
     const u = this.water.mat.uniforms, s = this.sky.mat.uniforms; u.uSun.value.copy(this.sky.lightDir); u.uSunCol.value.copy(this.sky.sun.color).multiplyScalar(this.sky.sun.intensity * 0.3); u.uSky.value.copy(s.uHor.value); u.uTop.value.copy(s.uTop.value); u.uRain.value = this.sky.rain; this.water.mesh.position.set(Math.round(cam.position.x / 200) * 200, 0, Math.round(cam.position.z / 200) * 200); this.water.mesh.updateMatrixWorld();
     this.updateLights(focus, n, dt);
   }

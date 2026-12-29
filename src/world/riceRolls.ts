@@ -194,8 +194,7 @@ function steam() {
   return cloud;
 }
 
-function build(site: Stall, city: City) {
-  const { group,mat } = shop();
+function build(site: Stall, city: City, { group,mat }: ReturnType<typeof shop>) {
   const look = { ...randomLook(makeRng(450)), skin:0xe8b089, hair:0x312221, hairStyle:4 as const,
     top:'shirt' as const, topCol:0xf1e8cf, botCol:GREEN, glasses:false, height:.97, bag:null };
   const seller = new Human(buildHumanGeometry(look), look.height);
@@ -210,6 +209,9 @@ function build(site: Stall, city: City) {
 
 export class RiceRollShop {
   private detail?: ReturnType<typeof build>;
+  private parts?: ReturnType<typeof shop>;
+  /** 店面可以提前建好编译，走近时再加上老板并放进场景。 */
+  get model() { return (this.parts ??= shop()).group; }
   constructor(readonly site: Stall) {}
   get counter() { return this.site.counter; }
   update(scene: THREE.Scene, city: City, eye: THREE.Vector3, dt: number, height: number) {
@@ -219,7 +221,7 @@ export class RiceRollShop {
       return;
     }
     if (!this.detail) {
-      this.detail = build(q,city);
+      this.detail = build(q,city,this.parts ??= shop());
       scene.add(this.detail.group);
     }
     const { group,mat,seller,cloud } = this.detail;

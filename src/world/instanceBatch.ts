@@ -9,7 +9,7 @@ export class InstanceBatch {
   private color = new THREE.Color();
 
   constructor(private parent: THREE.Group, private geo: THREE.BufferGeometry, private mat: THREE.Material,
-      private shadow = true, capacity = 64) {
+      private shadow = true, capacity = 64, private tinted = false) {
     this.mesh = this.create(capacity);
   }
   private create(n: number) {
@@ -18,8 +18,16 @@ export class InstanceBatch {
     m.castShadow = m.receiveShadow = this.shadow;
     m.matrixAutoUpdate = m.frustumCulled = m.visible = false;
     m.count = 0;
+    if (this.tinted) this.tint(m);
     this.parent.add(m);
     return m;
+  }
+  /** 有没有实例颜色对应两套着色器。会上色的批次创建时就分配，免得第一次上色时重新编译。 */
+  private tint(m: THREE.InstancedMesh) {
+    if (m.instanceColor) return;
+    this.tinted = true;
+    m.setColorAt(0, this.color);
+    m.instanceColor!.setUsage(THREE.DynamicDrawUsage);
   }
   private grow(required = 0) {
     const old = this.mesh;
@@ -28,11 +36,7 @@ export class InstanceBatch {
     const m = this.create(next);
     m.count = old.count;
     m.instanceMatrix.array.set(old.instanceMatrix.array);
-    if (old.instanceColor) {
-      m.setColorAt(0, this.color);
-      m.instanceColor!.setUsage(THREE.DynamicDrawUsage);
-      m.instanceColor!.array.set(old.instanceColor.array);
-    }
+    if (old.instanceColor) m.instanceColor!.array.set(old.instanceColor.array);
     old.removeFromParent();
     old.dispose();
     this.mesh = m;
@@ -42,7 +46,9 @@ export class InstanceBatch {
     if (this.mesh.count === this.mesh.instanceMatrix.count) this.grow();
     const m = this.mesh, i = m.count++, a = Math.sin(yaw) * scale, b = Math.cos(yaw) * scale;
     m.setMatrixAt(i, this.matrix.set(b,0,a,x, 0,1,0,y, -a,0,b,z, 0,0,0,1));
-    if (color !== undefined) m.setColorAt(i, this.color.setHex(color));
+    if (color === undefined) return;
+    this.tint(m);
+    m.setColorAt(i, this.color.setHex(color));
   }
   /** 成组复制有实例颜色的地块，保留非等比缩放。父组只有水平平移。 */
   append(source: THREE.InstancedMesh, ox: number, oz: number) {
@@ -50,10 +56,7 @@ export class InstanceBatch {
     const end = this.mesh.count + source.count;
     if (end > this.mesh.instanceMatrix.count) this.grow(end);
     const m = this.mesh, a = m.instanceMatrix.array;
-    if (!m.instanceColor) {
-      m.setColorAt(0, this.color);
-      m.instanceColor!.setUsage(THREE.DynamicDrawUsage);
-    }
+    this.tint(m);
     const matrices = source.instanceMatrix.array, colors = source.instanceColor!.array;
     a.set(source.count === source.instanceMatrix.count ? matrices : matrices.subarray(0,source.count*16), m.count*16);
     m.instanceColor!.array.set(source.count === source.instanceColor!.count ? colors : colors.subarray(0,source.count*3), m.count*3);

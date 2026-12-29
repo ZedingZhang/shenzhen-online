@@ -89,8 +89,8 @@ export class Props {
   private last = new THREE.Vector3(Infinity, 0, 0);
   private contacts = new ContactShadows(96);
   private checkedOut = new Set<string>();
-  private batch = (parts: G[], shadow = true) => new InstanceBatch(this.group, mergeGeometries(parts)!, this.mat, shadow);
-  private street = Object.fromEntries(STREET.map(k => [k, this.batch(GEO[k]())])) as Record<StreetKind, InstanceBatch>;
+  private batch = (parts: G[], shadow = true, tinted = false) => new InstanceBatch(this.group, mergeGeometries(parts)!, this.mat, shadow, 64, tinted);
+  private street = Object.fromEntries(STREET.map(k => [k, this.batch(GEO[k](), true, k === 'light')])) as Record<StreetKind, InstanceBatch>;
   private posters = (() => {
     const { geometry, material } = busPanels();
     return new InstanceBatch(this.group, geometry, material, false);
@@ -99,8 +99,8 @@ export class Props {
   private low = this.batch(lampLow());
   private far = this.batch(lampFar(), false);
   private bikeMat = bikeMaterial();
-  private bike = new InstanceBatch(this.group, bikeGeometry(), this.bikeMat);
-  private bikeFar = new InstanceBatch(this.group, bikeLodGeometry(), this.bikeMat, false);
+  private bike = new InstanceBatch(this.group, bikeGeometry(), this.bikeMat, true, 64, true);
+  private bikeFar = new InstanceBatch(this.group, bikeLodGeometry(), this.bikeMat, false, 64, true);
   private batches = [...Object.values(this.street), this.posters, this.tall, this.low, this.far, this.bike, this.bikeFar];
 
   /** 各瓦片里高杆路灯的世界坐标，供近处点光源挑选 */

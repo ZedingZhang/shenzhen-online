@@ -150,7 +150,7 @@ export class Engine {
   constructor(canvas: HTMLCanvasElement, quality: Quality = 'high') {
     this.quality = quality;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
-    const r = this.renderer; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.toneMapping = THREE.ACESFilmicToneMapping; r.info.autoReset = false; setAnisotropy(Math.min(16, r.capabilities.getMaxAnisotropy()));
+    const r = this.renderer; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.toneMapping = THREE.ACESFilmicToneMapping; r.info.autoReset = false; r.debug.checkShaderErrors = import.meta.env.DEV; setAnisotropy(Math.min(16, r.capabilities.getMaxAnisotropy()));
     this.build(); addEventListener('resize', () => this.resize());
   }
   private releaseTargets() {
@@ -181,16 +181,40 @@ export class Engine {
     const W = Math.max(8, Math.floor(w * d)), H = Math.max(8, Math.floor(h * d)); this.rt.setSize(W, H); this.hdr.setSize(W, H); this.shaft.setSize(W >> 2, H >> 2); this.bloom.setSize(W, H); this.px.set(1 / W, 1 / H);
     const aw = Math.ceil(W * q.ao), ah = Math.ceil(H * q.ao); for (const t of this.ao) t.setSize(aw, ah); this.aoPx.set(1 / Math.max(1, aw), 1 / Math.max(1, ah)); this.onResize(w * d, h * d);
   }
-  /** 提交与主画面相同的 HDR 着色器变体。编译期间无需生成阴影图。 */
-  async prepare(scene: THREE.Scene) {
-    const r = this.renderer, prev = r.getRenderTarget(), auto = r.shadowMap.autoUpdate;
-    try {
-      r.setRenderTarget(this.rt);
-      r.shadowMap.autoUpdate = false;
-      await r.compileAsync(scene, this.camera);
-    } finally {
-      r.shadowMap.autoUpdate = auto;
-      r.setRenderTarget(prev);
+  /** 提交与主画面相同的 HDR 着色器变体，等驱动在后台编完，期间可以照常渲染。scene 提供灯光和雾。
+   * 一次提交太多会堵住 GPU 进程，正在播放的画面跟着停住，所以同时最多编 limit 个。
+   * setup 在每次提交前后切换灯光配置。 */
+  async prepare(scene: THREE.Scene, roots: THREE.Object3D[], limit = Infinity, setup = (run: () => void) => run()) {
+    const r = this.renderer, samples = new Map<string, THREE.Mesh>();
+    for (const root of roots) root.traverse(o => {
+      const m = o as THREE.Mesh, inst = o as THREE.InstancedMesh;
+      if (!m.material) return;
+      const a = m.geometry.attributes, list = Array.isArray(m.material) ? m.material : [m.material];
+      // 同一材质只在这些条件不同时才需要另一套着色器。
+      const key = [...list.map(q => q.id),inst.isInstancedMesh,!!inst.instanceColor,(o as THREE.SkinnedMesh).isSkinnedMesh,a.color?.itemSize].join();
+      if (!samples.has(key)) samples.set(key,m);
+    });
+    const queue = [...samples.values()], deadline = performance.now() + 20000;
+    // compileAsync 只看材质当前的程序，渲染途中换回旧灯光配置就会提前返回。这里逐个等程序本身。
+    const busy = () => (r.info.programs as unknown as { usedTimes: number; isReady(): boolean }[])
+      .filter(p => p.usedTimes > 0 && !p.isReady()).length;
+    while (performance.now() < deadline) {
+      let room = queue.length ? limit - busy() : 0;
+      if (room > 0) setup(() => {
+        const prev = r.getRenderTarget();
+        r.setRenderTarget(this.rt);
+        try {
+          for (; room > 0 && queue.length; room--) {
+            // 只编译这一个物体，先摘下子物体。用它作原型另建对象会让引擎放弃对网格的优化，之后每帧都变慢。
+            const o = queue.shift()!, children = o.children;
+            o.children = [];
+            try { r.compile(o,this.camera,scene); }
+            finally { o.children = children; }
+          }
+        } finally { r.setRenderTarget(prev); }
+      });
+      if (!queue.length && !busy()) return;
+      await new Promise(done => setTimeout(done,16));
     }
   }
   private pass(m: THREE.ShaderMaterial, to: THREE.WebGLRenderTarget | null) { this.renderer.setRenderTarget(to); this.fsq.material = m; this.fsq.render(this.renderer); }
