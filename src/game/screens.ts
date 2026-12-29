@@ -154,16 +154,18 @@ export class Screens {
     if (g.s.money < fare) { g.ui.toast('余额不足','bad'); return; }
     g.busy = true;
     let arrived = false;
+    const { x,z } = arriveAt(entrance);
+    // 画面变黑的同时就下载目的地。失败了由 goTo 重试并提示。
+    g.world.prepareArrival(x,z)?.catch(() => {});
     try {
       await g.ui.fade(`${from}  →  ${to} · ${exit.ref} 口`, async () => {
-        const { x,z } = arriveAt(entrance);
         arrived = await g.goTo(x,z,entrance.yaw);
         if (!arrived) return;
         g.pay(fare, `地铁 ${from} → ${to}`);
         g.audio.metro();
         g.pass(min);
         g.s.metro++;
-      }, 900, g.settled);
+      }, 250, g.settled);
     } finally { g.busy = false; }
     if (!arrived) {
       g.ui.toast('目的地地图未能加载，仍在原站，未扣费。请联网后重试','bad');

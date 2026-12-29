@@ -1694,11 +1694,16 @@ test('导航到自己停在路边的车，只需走到车旁，不必绕到车�
 test('地铁在目的地就绪后才扣费，未能到达时不改时间、次数或存档', async () => {
   const {Screens} = await load('game/screens');
   const to = {station:{name:'终点'},fare:3,min:18,exit:{x:1,z:2,ref:'C'}};
-  let ready = false, msg = '', saved = 0;
+  let ready = false, msg = '', saved = 0, early = 0;
   const g = {
     s:{money:8,metro:0,hour:9}, busy:false,
-    ui:{fade:(_,mid)=>mid(),banner(){},toast:t=>{msg=t;}},
-    world:{metroAt:[{x:1,z:2,yaw:0,name:'终点'}]},
+    // 变黑之前就开始下载，提前下载失败不影响后面的流程。
+    ui:{fade:(_,mid)=>{assert.equal(early,1);early=0;return mid();},banner(){},toast:t=>{msg=t;}},
+    world:{metroAt:[{x:1,z:2,yaw:0,name:'终点'}],prepareArrival(x,z){
+      assert.deepEqual([x,z],[1,7]);
+      early++;
+      return Promise.reject(Error('断网'));
+    }},
     pay:fee=>{g.s.money-=fee;return true;},pass:min=>{g.s.hour+=min/60;},
     audio:{metro(){}},save(){saved++;},check(){},
     async goTo(x,z) {
