@@ -284,7 +284,7 @@ export class Traffic {
         const tip = b ? b.tip*clamp(1-(c.pickup ?? 0)/.65) : 0;
         const bank = b ? b.bank+tip : r ? -.68*r.side*r.tilt : 0;
         const x = .52*Math.sin(tip), y = b ? b.lift+Math.max(0,.32*Math.abs(Math.sin(tip))-1.02*Math.cos(tip)) : 0;
-        this.pool.add(c.type,c.x+x*Math.cos(c.yaw),c.y+y,c.z-x*Math.sin(c.yaw),c.yaw,c.pitch,bank,c.color,!b,c.braking,c.seed+1,c.damage);
+        this.pool.add(c.type,c.x+x*Math.cos(c.yaw),c.y+y,c.z-x*Math.sin(c.yaw),c.yaw,c.pitch,bank,c.color,!b,c.braking,c.seed+1,c.damage,c.pedal);
       }
     }
     this.sp.radius = 4;

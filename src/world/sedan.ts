@@ -1,246 +1,338 @@
-// 玩家用的四门溜背轿车。截面从车尾向车头排列，轮轴位置与物理模型共用。
+// 乘用车车身。+Z 向前，轮胎、车灯和车窗与车流共用造型，驾驶时再补齐舱内结构。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { plateParts } from './plates';
-import { TYRE_RADIUS, WHEELBASE } from '../actors/dynamics';
-import { boxG, loft, tag, type G } from './geometry';
+import { CAR_AXLES, CAR_SIZE } from './vehicleSize';
+import { boxG, loft, surface, tag, type G } from './geometry';
+import { across, sparseAcross, carEnd, contour, JOIN, tailTip } from './carEnds';
+import { profiles, type Passenger, type Point as P } from './carDesign';
+import { fixedWheels, simpleWheels } from './carWheels';
+export { alloyWheel } from './carWheels';
 
-const CHROME = 0xb3bdc4, TRIM = 0x171c25, GLASS = 0x1c2a36, WHITE = 0xffffff, RIM = 0x424e5b;
-const AXLE = WHEELBASE / 2;
-type P = [number, number, number];
-
-/** 由有序截线生成连续曲面，可在折边处拆开以获得硬法线。 */
-export function surface(rows: P[][], flip = false) {
-  const n = rows[0].length, indices: number[] = [];
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(rows.flat(2), 3));
-  for (let j = 1; j < rows.length; j++) for (let i = 1; i < n; i++) {
-    const a = (j - 1) * n + i - 1, b = a + 1, c = a + n, d = c + 1;
-    if (flip) indices.push(a, c, b, b, c, d);
-    else indices.push(a, b, c, b, d, c);
-  }
-  g.setIndex(indices);
-  g.computeVertexNormals();
-  return g;
-}
-function strip(points: P[], r: number) {
-  const path = new THREE.CatmullRomCurve3(points.map(p => new THREE.Vector3(...p)));
-  return new THREE.TubeGeometry(path, Math.max(2, (points.length - 1) * 2), r, 5, false);
-}
-
-// z、腰线半宽、肩高
-const SECTIONS: P[] = [
-  [-2.36, .755, .947], [-2.33, .833, .95], [-2.22, .89, .945], [-2, .925, .941],
-  [-1.82, .934, .937], [-1.42, .935, .927], [-1, .93, .915], [-.2, .924, .888],
-  [.68, .923, .862], [1.18, .927, .848], [1.42, .93, .845], [1.89, .913, .795],
-  [2.09, .895, .765], [2.26, .856, .734], [2.34, .805, .706], [2.36, .727, .686],
-];
-function belt(z: number) {
-  let i = 1;
-  while (i < SECTIONS.length - 1 && SECTIONS[i][0] < z) i++;
-  const [z0, w, h] = SECTIONS[i - 1], [z1, w1, h1] = SECTIONS[i], t = (z - z0) / (z1 - z0);
-  return { w: w + (w1 - w) * t, h: h + (h1 - h) * t };
-}
-// z、车顶半宽、车顶边缘高度
-const FASTBACK: P[] = [
-  [-1.82, .85, .937], [-1.61, .75, 1.016], [-1.27, .695, 1.187], [-.92, .68, 1.333],
-  [-.75, .674, 1.377], [-.53, .677, 1.402], [-.18, .684, 1.416], [.075, .692, 1.402],
-  [.27, .698, 1.353], [.6, .715, 1.183], [.97, .755, .964], [1.18, .84, .848],
-];
-
-const SUV: P[] = [
-  [-2.22,.85,.945], [-2.08,.78,1.166], [-1.87,.736,1.494], [-1.58,.728,1.604],
-  [-1.26,.73,1.628], [-.87,.732,1.64], [-.18,.736,1.646], [.16,.738,1.628],
-  [.35,.738,1.578], [.73,.748,1.286], [1.048,.772,.99], [1.18,.84,.848],
-];
-
+const CHROME=0xb3bdc4, TRIM=0x141b23, GLASS=0x1d2d3c, WHITE=0xffffff, SEAM=0x38434c;
+const AXLE=CAR_AXLES.front, R=.389;
+const mix=(a:number,b:number,t:number)=>a+(b-a)*t;
 export type Shell = [paint:G,trim:G,windows:G];
-const shells = new Map<boolean, Shell>();
-export function sedan(suv = false): Shell {
-  const cached = shells.get(suv);
-  if (cached) return cached;
-  const CABIN = suv ? SUV : FASTBACK;
-  const paint: G[] = [], trim: G[] = [], windows: G[] = [];
-  const pane = (g: G, rear = false) => windows.push(tag(g,GLASS,rear ? 9 : 8));
-  const metal = (g: G) => paint.push(tag(g, WHITE));
-  const part = (g: G, color = TRIM, lamp = 0) => trim.push(tag(g, color, lamp));
-  const box = (w: number, h: number, d: number, x: number, y: number, z: number, c = TRIM, lamp = 0) => part(boxG(w, h, d, x, y, z), c, lamp);
-  const zs = new Set(SECTIONS.map(p => p[0]));
-  for (const a of [-AXLE, AXLE]) {
-    for (let i = 0; i <= 18; i++) zs.add(a + .389 * Math.cos(i * Math.PI / 18));
-    for (const s of [-1, 1]) zs.add(a + s * .404);
-  }
-  const cuts = [...zs].sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > .0001);
-  const cap = (z: number) => {
-    const { w, h } = belt(z);
-    return [-1, -.92, -.67, 0, .67, .92, 1].map((u): P => [u * (w - .054), h + .046 * (1 - u * u), z]);
-  };
-  metal(surface(cuts.filter(z => z <= CABIN[0][0]).map(cap), true));
-  metal(surface(cuts.filter(z => z >= 1.18).map(cap), true));
-  box(1.42, .12, 4.32, 0, .21, 0);
+const shells=new Map<Passenger,Shell>();
+const fleet=new Map<Passenger,[G,G]>(), simplified=new Map<Passenger,[G,G]>();
 
-  for (const s of [-1, 1]) {
-    const rows = cuts.map((z): P[] => {
-      const { w, h } = belt(z), d = Math.abs(Math.abs(z) - AXLE);
-      const low = d > .3891 ? .163 : .335 + Math.sqrt(Math.max(0, .389 ** 2 - d * d));
-      const arch = THREE.MathUtils.smoothstep(low, .17, .49);
-      const side = (inset: number, fraction: number): P => [s * (w - inset), low + (h - low) * fraction, z];
-      return [side(.064 - arch * .059, 0), side(.038 - arch * .035, .09), side(.028 - arch * .026, .22),
-        side(.014, .58), side(.002, .8), side(0, .884), side(.012, .955), side(.054, 1)];
-    });
-    metal(surface(rows, s < 0));
-    // 轮拱向内翻边，急转时也能看到暗色内衬。
-    for (const a of [-AXLE, AXLE]) {
-      const lip = rows.filter(r => Math.abs(r[0][2] - a) <= .405).map(r => r[0]);
-      // 弧面朝下，内侧板沿整个轮拱封到车底，低机位不能透过轮舱看见另一侧。
-      part(surface(lip.map(([x, y, z]): P[] => [[x, y, z], [.638 * s, y, z]]), s > 0), 0x12151a);
-      part(surface(lip.map(([, y, z]): P[] => [[.638 * s, .15, z], [.638 * s, y, z]]), s < 0), 0x0e1116);
-      part(strip(lip, .009), RIM);
-    }
-    const edge = (i: number, k: number, offset = 0): P => {
-      const [z, width, y] = CABIN[i], { w, h } = belt(z);
-      return [s * ((w - .054) * (1 - k) + width * k + offset), h * (1 - k) + y * k, z];
-    };
-    const range = (i: number, j: number, k: number, offset = 0) => CABIN.slice(i, j + 1).map((_, p) => edge(i + p, k, offset));
-    const panel = (i: number, j: number) => surface(CABIN.slice(i, j + 1).map((_, p) => [edge(i + p, 0), edge(i + p, 1)]), s < 0);
-    metal(panel(0, 2));
-    pane(panel(2,6),true);
-    pane(panel(6,10));
-    // 从驾驶位和对面车窗能看到的门内板与三角柱。
-    part(surface(CABIN.map(([z],i) => [[.842*s,.252,z],edge(i,0)]),s>0));
-    for (const [a,b] of [[0,2],[10,11]]) {
-      part(surface(CABIN.slice(a,b+1).map((_,i) => [edge(i+a,0),edge(i+a,1)]),s>0));
-    }
-    metal(panel(10, 11));
-    // 门框、B 柱、三角窗、齐平门把手、后视镜。
-    part(strip(range(2, 10, 0, .002), .018));
-    part(strip(range(2, 10, .012, .016), .006), CHROME);
-    metal(strip(range(1, 11, .982), .028));
-    part(strip(range(2, 10, .94, .006), .013));
-    for (const i of [2, 6, 10]) part(strip([edge(i, .02, .006), edge(i, .98, .006)], i === 6 ? .032 : .016));
-    if (suv) {
-      part(strip([edge(3,.02,.006),edge(3,.98,.006)],.026));
-      metal(strip([edge(4,.94),edge(2,.02)],.036));
-      part(strip([[-.565*s,1.674,-1.57],[-.565*s,1.733,-1.27],[-.565*s,1.73,-.105],[-.565*s,1.647,.23]],.019),RIM);
-      box(.038,.094,1.962,.904*s,.234,0);
-    }
-    for (const z of [-1.21, -.18, .933]) {
-      const { w, h } = belt(z);
-      const path: P[] = [[(w - .053) * s, h, z], [w * s, h - .066, z], [(w - .012) * s, .627, z + .02]];
-      if (z < -1) path.push([.909 * s, .48, -.995], [.879 * s, .23, -.917]);
-      else path.push([.901 * s, .416, z - .014], [.884 * s, .234, z - .035]);
-      part(strip(path, .007), RIM);
-    }
-    for (const z of [-.946, .022]) {
-      const { w, h } = belt(z);
-      box(.014, .029, .175, (w - .002) * s, h - .106, z, RIM);
-      metal(boxG(.016, .018, .152, (w + .002) * s, h - .103, z));
-    }
-    box(.058, .076, 2.036, .871 * s, .181, 0);
-    box(.018, .014, 1.927, .9 * s, .216, 0, CHROME);
-    part(strip([[.859 * s, .879, .755], [.925 * s, .923, .712], [.998 * s, .958, .722]], .029));
-    metal(loft([[.638, .102, .933, 1.022], [.693, .122, .928, 1.034], [.81, .085, .94, .991]], .58, 16).translate(.989 * s, 0, 0));
-    box(.181, .065, .013, .993 * s, .975, .633, 0x53616c, 8);
-    box(.15, .012, .014, 1.003 * s, .965, .806, 0xf3ede4);
-    // 发动机盖折线
-    metal(strip([[.708 * s, .871, 1.19], [.643 * s, .856, 1.49], [.56 * s, .797, 1.99], [.501 * s, .736, 2.295]], .009));
-  }
+export function sedan(suv=false): Shell {
+  return driverShell(suv ? 'suv' : 'sedan');
+}
 
-  // 后挡风、天幕和前挡风具有连续的双曲率。
-  const roof = CABIN.map(([z, w, y], i) => [-1, -.92, -.67, 0, .67, .92, 1].map((u): P => {
-    const width = i === 0 || i === CABIN.length - 1 ? belt(z).w - .054 : w;
-    return [width * u, y + (1 - u * u) * (i > 2 && i < 9 ? .056 : .046), z];
-  }));
-  pane(surface(roof.slice(0,5),true),true);
-  part(surface(roof.slice(4,9)));
-  // 挡风玻璃底部接到仪表台和行李厢盖，补齐仅从车内才能看到的面。
-  for (const front of [false,true]) {
-    const edge = front ? roof.at(-1)! : roof[0];
-    const row = (y:number,z:number) => edge.map(([x]): P => [x,y,z]);
-    const top = front ? (suv ? .994 : .838) : .89;
-    const end = front ? .804 : -1.053;
-    part(surface([edge,row(top,end),row(.239,end)],!front));
-  }
-  metal(surface(roof.slice(4, 6), true));
-  part(surface(roof.slice(5, 8), true), 0x19252e, 8);
-  metal(surface(roof.slice(7, 9), true));
-  pane(surface(roof.slice(8), true));
-  if (suv) {
-    metal(loft([[-1.955,.641,1.617,1.66],[-1.62,.698,1.582,1.689],[-1.239,.65,1.60,1.68]],.36));
-    box(.56,.027,.045,0,1.624,-1.946,0x550807,5);
-  } else {
-    box(.52, .021, .036, 0, 1.41, -.877, 0x550807, 5);
-    metal(loft([[-.68, .016, 1.435, 1.509], [-.615, .032, 1.436, 1.501], [-.476, .015, 1.44, 1.455]], .55, 10));
-  }
-
-  for (const s of [-1, 1]) {
-    const z = s * 2.36, { w, h } = belt(z);
-    const face = (y: number, width: number, offset: number) => [-1, -.92, -.67, 0, .67, .92, 1].map((u): P => [u * width, y, z + s * offset * (1 - u * u)]);
-    const edge = (t: number) => .163 + (h - .163) * t;
-    metal(surface([face(.163, w - .064, -.075), face(edge(.09), w - .038, 0), face(edge(.22), w - .028, .014),
-      face(edge(.58), w - .014, -.016), face(edge(.8), w - .002, 0), face(edge(.884), w, .006),
-      face(edge(.955), w - .012, .003), cap(z)], s < 0));
-  }
-
-  // 贯穿尾灯、双层灯带、倒车灯、扩散器。
-  box(1.505, .113, .049, 0, .803, -2.36, 0x341825);
-  box(1.468, .025, .024, 0, .824, -2.382, 0xb20811, 2);
-  box(1.49, .104, .082, 0, .238, -2.333, TRIM);
-  box(1.27, .02, .018, 0, .295, -2.38, RIM);
-  for (const x of [-.42, -.21, 0, .21, .42]) box(.024, .084, .13, x, .212, -2.333);
-  for (const s of [-1, 1]) {
-    const light: P[] = [[.39 * s, .76, -2.39], [.682 * s, .76, -2.39], [.759 * s, .777, -2.38], [.843 * s, .807, -2.331], [.898 * s, .838, -2.198]];
-    part(strip(light, .024), 0xbd0915, 2);
-    part(strip([[.717 * s, .824, -2.396], [.836 * s, .842, -2.35], [.902 * s, .858, -2.157]], .016), 0xe0141b, 2);
-    box(.123, .019, .021, .36 * s, .79, -2.382, 0xd8dce1, 4);
-    box(.218, .029, .031, .602 * s, .369, -2.371, 0x8c131e);
-    part(strip([[.09 * s, .757, -2.397], [0, .715, -2.391]], .01), CHROME);
-    // 前灯与日行灯，转角处的黑色进风口。
-    box(.403, .076, .058, .522 * s, .604, 2.354, TRIM);
-    box(.261, .032, .022, .546 * s, .603, 2.385, 0xe6f2fe, 1);
-    part(strip([[.285 * s, .646, 2.38], [.649 * s, .647, 2.388], [.795 * s, .66, 2.353], [.867 * s, .698, 2.24]], .013), WHITE, 6);
-    box(.14, .139, .04, .632 * s, .37, 2.365);
-    box(.013, .115, .016, .694 * s, .377, 2.388, RIM);
-  }
-  box(1.014, .122, .045, 0, .286, 2.362);
-  for (let i = 0; i < 3; i++) box(.953, .008, .016, 0, .247 + i * .034, 2.384, RIM);
-  box(1.51, .047, .17, 0, .172, 2.297);
-  trim.push(...plateParts(suv ? 'suv' : 'sedan',true));
-  const shell: Shell = [mergeGeometries(paint)!, mergeGeometries(trim)!, mergeGeometries(windows)!];
-  shells.set(suv,shell);
+export function driverShell(model: Passenger): Shell {
+  let shell=shells.get(model);
+  if (!shell) shells.set(model,shell=build(model,'driver'));
   return shell;
 }
 
-let wheel: G | undefined;
-/** 外侧朝 +X。旋转胎肩截面得到胎壁和胎沟，轮辐随轮胎一起转。 */
-export function alloyWheel() {
-  if (wheel) return wheel;
-  const p: G[] = [], R = TYRE_RADIUS;
-  const disk = (x: number, r: number, width: number, color: number) =>
-    p.push(tag(new THREE.CylinderGeometry(r, r, width, 28).rotateZ(Math.PI / 2).translate(x, 0, 0), color));
-  const ring = (x: number, r: number, tube: number, color: number) =>
-    p.push(tag(new THREE.TorusGeometry(r, tube, 6, 32).rotateY(Math.PI / 2).translate(x, 0, 0), color));
-  const section = [[-.113, .203], [-.117, .294], [-.095, R - .01], [-.075, R], [-.047, R],
-    [-.044, R - .007], [-.038, R - .007], [-.035, R], [.035, R], [.038, R - .007], [.044, R - .007],
-    [.047, R], [.075, R], [.095, R - .01], [.117, .294], [.12, .245], [.113, .216]];
-  const tyre = section.map(([x, r]) => Array.from({ length: 37 }, (_, i): P =>
-    [x, r * Math.cos(i * Math.PI / 18), r * Math.sin(i * Math.PI / 18)]));
-  p.push(tag(surface(tyre), 0x1a1c20));
-  disk(-.034, .226, .151, 0x1d252d);
-  disk(.045, .181, .022, 0x64696b);
-  ring(.113, .217, .009, CHROME);
-  ring(.117, .267, .002, 0x343638);
-  ring(.107, .198, .012, RIM);
-  for (let i = 0; i < 5; i++) {
-    const a = i * Math.PI * .4;
-    for (const s of [-1, 1]) {
-      const spoke = boxG(.03, .18, .028, .092, .13, .029 * s).rotateX(a + .11 * s);
-      const edge = boxG(.009, .163, .012, .11, .13, .023 * s).rotateX(a + .11 * s);
-      p.push(tag(spoke, RIM), tag(edge, 0xd8dfe3));
+export function streetShell(model: Passenger, medium=false): [G,G] {
+  const cache=medium ? simplified : fleet;
+  let shell=cache.get(model);
+  if (!shell) {
+    const [paint,trim,panes]=build(model,medium ? 'medium' : 'near');
+    const tyres=medium ? simpleWheels : fixedWheels;
+    shell=[paint,mergeGeometries([trim,panes,...tyres(profiles[model].wheel)])!];
+    cache.set(model,shell);
+  }
+  return shell;
+}
+
+function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
+  const driving=level==='driver', detail=level!=='medium';
+  const US=detail ? across : sparseAcross;
+  const shape=profiles[model], suv=shape.type==='suv', taxi=model==='taxi';
+  const tall=model==='suv' || taxi, sport=model==='sport' || model==='coupe';
+  const satin=model==='sedan' || tall, sill=suv ? .198 : .163;
+  const paint: G[]=[], trim: G[]=[], windows: G[]=[];
+  const metal=(g:G)=>paint.push(tag(g,WHITE));
+  const part=(g:G,c=TRIM,lamp=0)=>trim.push(tag(g,c,lamp));
+  // 车流在玻璃标记的小数位保留座舱相对高度，用于在车窗里投影头枕和靠背。
+  const lift=driving ? 0 : suv ? .27 : taxi ? .21 : .1;
+  const pane=(g:G,rear=false)=>windows.push(tag(g,GLASS,(rear ? 9 : 8)+lift));
+  const box=(w:number,h:number,d:number,x:number,y:number,z:number,c=TRIM,lamp=0)=>part(boxG(w,h,d,x,y,z),c,lamp);
+  const [rearH,hip,mid,fin,frontH]=shape.shoulder, width=CAR_SIZE[shape.type][1];
+  const sections: P[]=[
+    [-JOIN,width-.03,rearH],[-1.89,width-.004,mix(rearH,hip,.61)],[-AXLE,width,hip],
+    [-.92,width-(sport ? .026 : .014),mix(hip,mid,.46)],[-.18,width-(sport ? .035 : .017),mid],
+    [.73,width-.019,mix(mid,fin,.69)],[1.14,width-.008,mix(mid,fin,.91)],[AXLE,width-.004,fin],
+    [1.871,width-.013,mix(fin,frontH,.56)],[JOIN,width-.037,frontH],
+  ];
+  function belt(z:number) {
+    let i=1;
+    while (i<sections.length-1 && sections[i][0]<z) i++;
+    const [z0,w0,h0]=sections[i-1], [z1,w1,h1]=sections[i], t=(z-z0)/(z1-z0);
+    return {w:mix(w0,w1,t),h:mix(h0,h1,t)};
+  }
+  const end=(z:number): P=>[z,belt(z).w-.054,belt(z).h];
+  const cab=[end(shape.rear),...shape.roof,end(shape.front)];
+  const crown=(w:number,h:number,z:number,r:number)=>US.map((u):P=>[w*u,h+r*(1-u*u),z]);
+  const cap=(z:number)=>{
+    const {w,h}=belt(z);
+    return crown(w-.054,h,z,.046);
+  };
+  const roof=cab.map(([z,w,h],i)=>crown(w,h,z,i>2 && i<9 ? .056 : .046));
+  const cuts=new Set([...sections.map(p=>p[0]),shape.front,shape.rear]);
+  const steps=driving ? 22 : detail ? 14 : 6;
+  for (const a of [-AXLE,AXLE]) {
+    for (let i=0;i<=steps;i++) cuts.add(a+R*Math.cos(i*Math.PI/steps));
+    for (const sign of [-1,1]) cuts.add(a+sign*.404);
+  }
+  const zs=[...cuts].sort((a,b)=>a-b).filter((v,i,all)=>!i || v-all[i-1]>.0001);
+  const ends=[false,true].map(front=>{
+    const z=front ? JOIN : -JOIN, {w,h}=belt(z);
+    const deck=sections.map(p=>p[0]).filter(z=>front ? z>shape.front : z<shape.rear);
+    if (front) deck.unshift(shape.front); else deck.push(shape.rear);
+    const corner=carEnd(model,front,w,h,sill,deck.map(cap),paint,trim,detail);
+    // 两条冲压筋沿引擎盖收向车头。
+    if (front && detail) for (const side of [-1,1]) {
+      const ridge=deck.map(z=>{
+        const {w,h}=belt(z), t=(z-shape.front)/(JOIN-shape.front), u=side*mix(.855,.61,t);
+        return [-.025,0,.04].map((du):P=>[(w-.054)*(u+du),h+.046*(1-(u+du)**2)+(du ? .001 : .011),z]);
+      });
+      metal(surface(ridge,true));
+    }
+    return corner;
+  });
+  box(1.43,.105,4.29,0,sill+.032,0);
+  for (const s of [-1,1]) {
+    function side(z:number): P[] {
+      const {w,h}=belt(z), d=Math.abs(Math.abs(z)-AXLE);
+      const low=d>R+.00001 ? sill : .335+Math.sqrt(Math.max(0,R*R-d*d));
+      const arch=THREE.MathUtils.smoothstep(low,sill,.43);
+      return contour.map(([inset,t],i)=>{
+        const flare=i<4 ? mix(inset,i===1 ? -.005 : .002,arch) : inset;
+        return [(w-flare)*s,mix(low,h,t),z];
+      });
+    }
+    const rows=zs.map(side);
+    const flank=[...ends[0](s),...rows,...ends[1](s).reverse()];
+    metal(surface(detail ? flank : flank.map(r=>[r[0],r[2],r[5],r[7]]),s<0));
+    for (const a of [-AXLE,AXLE]) {
+      const edge=rows.filter(r=>Math.abs(r[0][2]-a)<.405);
+      // 折回的轮眉、上方的弧形内衬和内侧封板，低机位或转向时也看不到穿透车厢的空隙。
+      part(surface(edge.map(([[x,y,z]]):P[]=>[[x,y,z],[.638*s,y,z]]),s>0),0x12151a);
+      part(surface(edge.map(([[,y,z]]):P[]=>[[.638*s,.15,z],[.638*s,y,z]]),s<0),0x0e1116);
+      if (detail) part(surface(edge.map(([[x,y,z],[x1,y1]]):P[]=>[
+        [x+.002*s,y,z],[x1+.002*s,Math.min(y+(suv ? .038 : .013),y1),z]]),s<0),suv ? TRIM : SEAM);
+    }
+    // 门窗下缘和车顶边缘之间做连续的侧玻璃，D 柱和前风挡边框盖住切口。
+    const edge=(i:number,k:number,offset=0): P=>{
+      const [z,width,y]=cab[i], {w,h}=belt(z);
+      return [s*(mix(w-.054,width,k)+offset),mix(h,y,k),z];
+    };
+    const panel=(i:number,j:number,a=0,b=1,off=0,inside=false)=>surface(cab.slice(i,j+1).map(
+      (_,p)=>[edge(i+p,a,off),edge(i+p,b,off)]),(s<0)!==inside);
+    metal(panel(0,2));
+    pane(panel(2,6),true);
+    pane(panel(6,10));
+    metal(panel(10,11));
+    if (driving) {
+      part(surface(cab.map(([z],i)=>[[.838*s,.252,z],edge(i,0)]),s>0));
+      part(panel(0,2,0,1,0,true));
+      part(panel(10,11,0,1,0,true));
+    }
+    if (detail) {
+      part(panel(2,10,0,.087,.006));
+      part(panel(2,10,.906,1,.008));
+      if (satin) part(panel(2,10,.008,.036,.009),CHROME);
+    }
+    const frame=cab.map((_,i):P[]=>{
+      const [x,y,z]=edge(i,1);
+      return [[x+.01*s,y-.022,z], [x+.008*s,y+.006,z], [x-.043*s,y+.01,z]];
+    });
+    metal(surface(detail ? frame : frame.map(r=>[r[0],r[2]]),s<0));
+    if (driving) {
+      // 外侧门框背面会被剔除。驾驶位可见的顶衬和 A 柱沿同一条玻璃边界向舱内折回。
+      const lining=cab.map(([z,w,h]):P[]=>[
+        [s*(w+.004),h-.014,z],[s*(w-.017),h-.043,z],[s*(w-.054),h-.022,z],
+        [s*(w-.062),h+.003,z],[s*w,h+.004,z],[s*(w+.004),h-.014,z],
+      ]);
+      part(surface(lining,s>0),0x292d34);
+      part(surface(lining.slice(7).map(row=>row.slice(1,3)),s>0).translate(-s*.002,-.002,-.002),0x55585f);
+      part(panel(9,10,0,.18,-.008,true));
+    }
+    for (const i of tall ? [2,3,6,10] : [2,6,10]) {
+      const breadth=i===6 ? .055 : .027;
+      const column=[-breadth,breadth].map(dz=>[0,1].map((k):P=>{
+        const [x,y,z]=edge(i,k,.013);
+        return [x,y,z+dz];
+      }));
+      part(surface(column,s<0));
+      if (driving) part(surface(column,s>0));
+    }
+    if (tall) {
+      const pillar=[[-.016,.064],[.056,.145]].map(([lower,upper]):P[]=>{
+        const a=edge(3,0,.017),b=edge(3,1,.017);
+        return [[a[0],a[1],a[2]+lower],[b[0],b[1],b[2]+upper]];
+      });
+      metal(surface(pillar,s<0));
+    }
+
+    if (taxi) {
+      // 蓝色车腰下的白色大门板，随车身收分，不盖住轮拱开口。
+      const livery=rows.filter(r=>Math.abs(r[0][2])<1.03);
+      const white=detail ? [1,2,3,4] : [0,2,5];
+      part(surface(livery.map(r=>white.map(i=>{
+        const [x,y,z]=r[i];
+        return [x+s*.004,y,z] as P;
+      })),s<0),0xf4f6f8);
+      if (detail) part(surface(livery.map(r=>[r[4],r[5]].map(([x,y,z]):P=>[x+s*.004,y,z])),s<0),0x219dc2);
+    }
+    if (!detail) {
+      metal(boxG(.224,.09,.154,(width+.067)*s,belt(.734).h+.085,.738));
+      box(.048,.062,2,(width-.041)*s,sill+.022,0);
+      for (const z of [-.945,cab[6][0]+.174]) {
+        const {w,h}=belt(z);
+        part(surface([z-.086,z+.086].map(v=>[[s*(w+.008),h-.119,v],[s*(w+.008),h-.088,v]]),s<0),SEAM);
+      }
+      continue;
+    }
+    // 充电口或油箱盖沿后翼子板铺设，避开后门和轮拱。
+    if (s===(sport ? 1 : -1) && !taxi) {
+      const port=[-1.84,-1.827,-1.692,-1.676].map((z,i)=>{
+        const {w,h}=belt(z), d=i===0 || i===3 ? .032 : .059;
+        return [[s*(w+.007),h-.105-d,z],[s*(w+.007),h-.105+d,z]] as P[];
+      });
+      part(surface(port,s<0),SEAM);
+      metal(surface(port.map(([a,b],i)=>{
+        const dz=i===0 ? .006 : i===3 ? -.006 : 0;
+        return [[a[0]+s*.002,a[1]+.006,a[2]+dz],[b[0]+s*.002,b[1]-.006,b[2]+dz]];
+      }),s<0));
+    }
+    // 门板切缝逐段落在实际侧面上，后门沿着轮拱上缘收进。把手下沿有窄阴影。
+    for (const z of [-1.155,cab[6][0],.937]) {
+      const seam=[-.006,.006].map(dz=>[1,2,3,4,5,6,7].map((i):P=>{
+        const t=contour[i][1], w=z+dz+(z<-1 ? Math.max(0,.848-t)*.302 : -.04*(1-t));
+        const [x,y]=side(w)[i];
+        return [x+s*.009,y,w];
+      }));
+      part(surface(seam,s<0),SEAM);
+    }
+    for (const z of [-.945,cab[6][0]+.174]) {
+      const {w,h}=belt(z);
+      box(.015,.033,.186,(w+.002)*s,h-.096,z,TRIM);
+      const handle=boxG(.018,.019,.153,(w+.009)*s,h-.091,z);
+      if (satin) part(handle,CHROME); else metal(handle);
+    }
+    // 侧裙、外后视镜的底座、镜壳、镜片和转向灯。
+    box(.06,suv ? .102 : .054,2.043,(width-.049)*s,sill+.018,0);
+    box(.016,.012,1.975,(width-.017)*s,sill+(suv ? .071 : .046),0,satin ? CHROME : SEAM);
+    const my=belt(.734).h+.105, mx=width+.068;
+    // 支臂从门上的三角座斜向伸入镜壳，镜面向驾驶位内收。
+    part(new THREE.CylinderGeometry(.027,.046,.226,8).rotateZ(-s*.94).translate((width-.029)*s,my-.078,.725));
+    const mirror=(g:G)=>g.rotateY(s*.387).translate(mx*s,my,.72);
+    const n=driving ? 20 : 10;
+    part(mirror(loft([[-.079,.116,-.061,.043],[-.043,.129,-.066,.044],[.052,.114,-.055,.024]],.63,n)));
+    const shell=mirror(loft([[-.055,.126,-.032,.05],[.012,.137,-.037,.062],[.081,.103,-.029,.041],
+      [.106,.067,-.018,.013]],.68,n));
+    if (model==='coupe' || model==='crossover') part(shell); else metal(shell);
+    part(mirror(loft([[-.082,.104,-.051,.035],[-.078,.108,-.052,.036]],.54,n)),0x8196a6,8);
+    part(mirror(boxG(.151,.011,.017,0,-.011,.101)),0xd9e5ea);
+    if (sport) {
+      // 前轮后方的侧导流口。
+      part(surface([.791,.874,.936].map((z,i)=>{
+        const {w,h}=belt(z), k=[.045,.116,.18][i];
+        return [[(w+.003)*s,h-.173-k,z],[(w+.007)*s,h-.149,z]];
+      }),s<0));
+    }
+    // 尾灯在后翼子板的延伸段也参与刹车。
+    const [,lo,hi]=tailTip(model);
+    const tail=[-JOIN,-2.01,-1.895,-1.812].map((z,i)=>{
+      const {w,h}=belt(z), y=mix(sill,h,(lo+hi)*.5+.016*i);
+      const r=[(hi-lo)*(h-sill)/2,.023,.014,.002][i];
+      const inset=contour[4][0]*(1-((lo+hi)*.5-contour[4][1])/(contour[5][1]-contour[4][1]));
+      const x=s*(w+(i ? .009 : .017-inset));
+      return [[x,y-r,z],[x,y+r,z]] as P[];
+    });
+    part(surface(tail,s<0),0xcd1321,2);
+    if (model==='suv') {
+      const rail=[[-1.723,1.605],[-1.489,1.676],[-.132,1.698],[.293,1.603]];
+      part(surface(rail.map(([z,y])=>[[s*.61,y-.03,z],[s*.61,y,z]]),s<0),CHROME);
+      part(surface(rail.map(([z,y])=>[[s*.584,y,z],[s*.61,y,z]]),s>0),SEAM);
     }
   }
-  disk(.104, .057, .026, CHROME);
-  disk(.12, .034, .013, TRIM);
-  wheel = mergeGeometries(p)!;
-  return wheel;
+  // 前后玻璃、车顶和高位制动灯共用截线。封好从司机座位能看到的内表面。
+  const rearTop=tall ? 3 : 4;
+  pane(surface(roof.slice(0,rearTop+1),true),true);
+  pane(surface(roof.slice(8),true));
+  if (model==='sedan' || taxi) metal(surface(roof.slice(rearTop,9),true));
+  else {
+    metal(surface(roof.slice(rearTop,6),true));
+    part(surface(roof.slice(5,8),true),0x182730,8);
+    metal(surface(roof.slice(7,9),true));
+  }
+  if (driving) {
+    part(surface(roof.slice(rearTop,9)));
+    for (const front of [false,true]) {
+      const edge=front ? roof.at(-1)! : roof[0];
+      const row=(y:number,z:number)=>edge.map(([x]):P=>[x,y,z]);
+      const top=front ? (suv ? .994 : .838) : .89, z=front ? .804 : -1.053;
+      part(surface([edge,row(top,z),row(.239,z)],!front));
+    }
+  }
+  const [z,w,h]=cab[rearTop];
+  // 挡风玻璃边缘的黑色陶瓷带、雨刷与高位制动灯沿玻璃弧度铺设。
+  const onGlass=(i:number,t:number,u:number,off:number): P=>{
+    const at=(j:number)=>{
+      const row=roof[j];
+      let k=1;
+      while (k<US.length-1 && US[k]<u) k++;
+      const f=(u-US[k-1])/(US[k]-US[k-1]);
+      return row[k].map((v,a)=>mix(row[k-1][a],v,f));
+    };
+    const a=at(i), b=at(i+1);
+    return [mix(a[0],b[0],t),mix(a[1],b[1],t)+off,mix(a[2],b[2],t)+(i<5 ? -off : off)];
+  };
+  const band=(i:number,t0:number,t1:number,us:number[],off:number,c=TRIM,lamp=0)=>
+    part(surface([t0,t1].map(t=>us.map(u=>onGlass(i,t,u,off))),true),c,lamp);
+  if (detail) {
+    band(10,.81,1,US,.004);
+    band(8,0,.1,US,.003);
+    band(rearTop-1,.77,1,US,.005);
+  }
+  if (detail) for (const side of [-1,1]) {
+    const blade=[0,.38,.74,1].map(t=>{
+      const u=(side<0 ? -.895 : -.015)+t*.794;
+      return [onGlass(10,.837-.126*t,u,.011),onGlass(10,.898-.126*t,u,.011)];
+    });
+    part(surface(blade));
+  }
+  if (tall || model==='coupe') {
+    const depth=tall ? .292 : .175;
+    if (!detail) box(1.23,.045,depth,0,h+.042,z-depth/2,0x202630);
+    else metal(loft([[z-depth,w-.121,h+.017,h+.063],[z,w-.065,h+.024,h+.082],
+      [z+.157,w-.092,h+.038,h+.064]],.4,12));
+    box(.523,.024,.021,0,h+.042,z-depth,0x710615,5);
+  } else {
+    band(rearTop-1,.784,.937,[-.353,0,.353],.009,0x760c12,5);
+  }
+  const top=cab[6][2]+.056;
+  if (taxi && detail) roofSign(trim,top);
+  else if (taxi) box(.58,.151,.265,0,top+.061,-.2,0xe8f1ff,3);
+  else if (detail && (satin || sport)) {
+    const [finZ,,finY]=cab[5];
+    metal(loft([[finZ-.205,.019,finY+.035,finY+.113],[finZ-.142,.031,finY+.039,finY+.092],
+      [finZ-.02,.012,finY+.042,finY+.058]],.59,8));
+  }
+  trim.push(...plateParts(shape.type,driving));
+  return [mergeGeometries(paint)!,mergeGeometries(trim)!,mergeGeometries(windows)!];
+}
+
+// 车顶灯箱的前后两面用同一组笔画拼出 TAXI，背面也能正读。
+function roofSign(parts:G[],y:number) {
+  parts.push(tag(loft([[-.336,.256,y-.022,y+.122],[-.293,.309,y-.027,y+.147],
+    [-.111,.309,y-.027,y+.147],[-.066,.256,y-.022,y+.122]],.26,12),0xe4ebed));
+  for (const s of [-1,1]) {
+    const face=-.201+s*.139;
+    parts.push(tag(boxG(.491,.119,.02,0,y+.061,face),0x102025));
+    const stroke=(x:number,bottom:number,w:number,h:number,slant=0)=>{
+      const row=(t:number):P[]=>[-1,1].map(k=>[s*(x+k*w/2+slant*t),y+bottom+h*t,face+s*.012]);
+      parts.push(tag(surface([row(0),row(1)]),0xc5fbe8,3));
+    };
+    stroke(-.153,.086,.083,.018); stroke(-.153,.016,.018,.073);
+    stroke(-.087,.016,.018,.088,.03); stroke(-.028,.016,.018,.088,-.03); stroke(-.057,.042,.05,.016);
+    stroke(.019,.016,.022,.088,.061); stroke(.08,.016,.022,.088,-.061);
+    stroke(.148,.016,.022,.088); stroke(.148,.016,.068,.014); stroke(.148,.09,.068,.014);
+  }
 }

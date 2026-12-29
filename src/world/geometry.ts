@@ -31,3 +31,18 @@ export function loft(st: [number, number, number, number][], round = 0.42, seg =
   const z0 = st[0][0], z1 = st[st.length - 1][0]; if (z0 > z1) { const q = g.index!.array as Uint16Array; for (let i = 0; i < q.length; i += 3) { const t = q[i]; q[i] = q[i + 1]; q[i + 1] = t; } } g.computeVertexNormals(); return g;
 }
 export const boxG = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+
+/** 由有序截线生成连续曲面，可在折边处拆开以获得硬法线。 */
+export function surface(rows: [number,number,number][][], flip = false) {
+  const n = rows[0].length, indices: number[] = [];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(rows.flat(2), 3));
+  for (let j = 1; j < rows.length; j++) for (let i = 1; i < n; i++) {
+    const a = (j - 1) * n + i - 1, b = a + 1, c = a + n, d = c + 1;
+    if (flip) indices.push(a, c, b, b, c, d);
+    else indices.push(a, b, c, b, d, c);
+  }
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  return g;
+}

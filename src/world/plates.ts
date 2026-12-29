@@ -1,7 +1,7 @@
 // 车牌和车灯一样合入饰件网格。车辆实例只带三个数，整个车队共用一张字形图。
 import * as THREE from 'three';
 import { boxG, loft, tag, type G } from './geometry';
-import type { CarType } from './vehicleSize';
+import { CAR_SIZE, type CarType } from './vehicleSize';
 
 export const GLYPHS = '0123456789ABCDEFGHJKLMNPRSTUVWXZ';
 
@@ -40,18 +40,17 @@ export function plateParts(type: CarType, detailed = false) {
     else if (type==='van') {
       y = front ? (detailed ? .39 : .55) : .626;
       z = detailed ? (front ? 2.748 : 2.713) : 2.718;
-    } else if (detailed) { y = front ? .427 : .516; z = 2.389; }
-    else {
-      const lift = type==='suv' ? .16 : type==='taxi' ? .1 : 0;
-      y = (front ? .50 : .62)+lift;
-      z = (front ? 2.403 : 2.398)*(type==='taxi' ? .97 : 1);
+    } else {
+      const lift = type==='suv' ? .105 : type==='taxi' ? .047 : 0;
+      y = (front ? .427 : .516) + lift;
+      z = CAR_SIZE[type][0] + .016;
     }
     // 底托和牌面在顶点着色器里一起适配蓝牌的窄宽度。
     const holder = loft([
       [s*(z-.026),.25,y-.079,y+.079],
       [s*(z-.005),.25,y-.079,y+.079],
       [s*(z-.002),.247,y-.076,y+.076],
-    ],.093,16);
+    ],.093,detailed ? 16 : 8);
     parts.push(tag(holder,0x21242a,12));
     if (!front && detailed) for (const x of [-.123,.123])
       parts.push(tag(boxG(.064,.008,.016,x,y+.08,-z),0xc6cbc3,7));

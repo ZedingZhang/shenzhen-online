@@ -16,11 +16,13 @@ export class GlassView {
   private highest = new Float32Array(N);
   private last = new THREE.Vector3(Infinity, 0, 0);
 
+  constructor(private spacing = 1.4) {}
+
   update(city: City, p: THREE.Vector3, eye: THREE.Vector3, horizon: THREE.Color, top: THREE.Color) {
     if (eye.distanceToSquared(p) > 38**2) return;
     this.horizon.copy(horizon);
     this.zenith.copy(top);
-    if (p.distanceToSquared(this.last) < 1.4**2) return;
+    if (p.distanceToSquared(this.last) < this.spacing**2) return;
     this.last.copy(p);
     this.data.fill(0);
     this.nearest.fill(radius);
@@ -67,8 +69,11 @@ export class GlassView {
   }
 }
 
+// 车流和路边车共用镜头附近的楼宇轮廓，按街区内的移动距离分摊查询。
+export const fleetGlass = new GlassView(5);
+
 export const GLASS = /* glsl */ `
-#if defined(LOCAL_GLASS) && !defined(USE_INSTANCING)
+#if defined(LOCAL_GLASS) || defined(FLEET) || defined(BODY_PAINT)
 uniform sampler2D uWalls;
 uniform vec3 uHorizon, uZenith;
 vec3 streetGlass(vec3 d, vec3 p) {
@@ -98,4 +103,45 @@ vec3 streetGlass(vec3 d, vec3 p) {
   }
   return env;
 }
+
+// 漆面只取低强度的环境倒影，掠射角更明显。远处仍走原来的天空环境贴图。
+#if defined(FLEET) || defined(BODY_PAINT)
+vec3 coatReflection(vec3 view, vec3 n) {
+  float range = 1.-smoothstep(12.,29.,length(view));
+  if (range <= .001) return vec3(0.);
+  vec3 eye = normalize(view);
+  vec3 d = inverseTransformDirection(reflect(-eye,n),viewMatrix);
+  vec3 p = cameraPosition-(vec4(view,0.)*viewMatrix).xyz;
+  float edge = pow(1.-clamp(dot(n,eye),0.,1.),3.);
+  return streetGlass(d,p)*range*(.039+.116*edge);
+}
+#endif
+#endif
+#ifdef FLEET
+  varying vec3 vWindowRay;
+  // 在车窗内投影两排座椅。车流的玻璃保持不透明，不需要按车辆排序或另画一遍内饰。
+  float cushion(vec3 p, vec3 d, vec3 radius) {
+    vec3 o = p/radius, ray = d/radius;
+    vec3 q = o + ray * clamp(-dot(o,ray)/dot(ray,ray),0.,3.);
+    return 1.-smoothstep(.48,1.37,dot(q*q,q*q));
+  }
+  float seatShadow(vec3 p, vec3 d, float z) {
+    // 选取视线在椅背深度处经过的那侧，分开头枕与带收肩的椅背。
+    float t = clamp((z-p.z)*d.z/max(d.z*d.z,.0001),0.,2.7);
+    float x = p.x+d.x*t < 0. ? -.395 : .395;
+    float head = cushion(p-vec3(x,1.092,z),d,vec3(.139,.107,.058));
+    float back = cushion(p-vec3(x,.734,z+.042),d,vec3(.23,.254,.096));
+    return max(head,back);
+  }
+  vec3 cabinTint(vec3 p, float occupied) {
+    vec3 d = normalize(vWindowRay);
+    float seat = max(seatShadow(p,d,-.15),seatShadow(p,d,-1.097));
+    if (occupied > .5) {
+      float driver = cushion(p-vec3(.395,1.187,.054),d,vec3(.104,.144,.118));
+      float shoulders = cushion(p-vec3(.395,.925,.075),d,vec3(.212,.164,.14));
+      seat = max(seat,max(shoulders,driver));
+    }
+    float light = smoothstep(.858,1.,p.y+d.y*1.34)*(1.-smoothstep(1.19,1.48,p.y+d.y*1.55));
+    return mix(vec3(.015,.021,.029),vec3(.074,.104,.127),light*(1.-.88*seat));
+  }
 #endif`;

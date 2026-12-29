@@ -9,6 +9,7 @@ import { staticBounds } from './geometry';
 import { Water, WATER_Y } from './water';
 import { RainCover } from './rainCover';
 import { Sky } from './sky';
+import { fleetGlass } from './glass';
 import { Grass, Trees } from './trees';
 import { Props } from './props';
 import { Solids } from './solids';
@@ -377,6 +378,8 @@ export class World {
     }
     const installed = this.flush(1);
     this.sky.update(hour, dt, this.time, focus);
+    const sky = this.sky.mat.uniforms;
+    fleetGlass.update(this.city,focus,cam.position,sky.uHor.value,sky.uTop.value);
     if (this.sky.rain > .03 || this.sky.wet.uWet.value > .01) this.rainCover.update(this.city,cam.position);
     const n = this.sky.night;
     // 雾已完全盖住的远景不再传给 GPU，保留主城天际线和山顶远眺。

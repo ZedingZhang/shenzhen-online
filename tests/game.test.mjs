@@ -505,6 +505,146 @@ test('近远车共用实例池，切换细节不重复绘制，无非法几何�
   }
 });
 
+test('按车辆身份选择七种车身，挪车、换色、读档和切换远近都不会串款或重复绘制', async () => {
+  const { CarMesh } = await load('world/vehicles');
+  const { modelFor, profiles } = await load('world/carDesign');
+  const { registration } = await load('world/plates');
+  const { slotAt } = await load('world/parking');
+  const { driverShell } = await load('world/sedan');
+  const pool=new CarPool(['sedan','suv','taxi'],8), seen=new Set(), eye=new Vector3();
+  for (const type of ['sedan','suv','taxi']) {
+    for (let i=0;i<100;i++) {
+      const slot=slotAt(-2187.98-i*6.2,-1668.53);
+      const plate=registration(type,slot), style=modelFor(type,plate);
+      if (seen.has(style)) continue;
+      seen.add(style);
+      assert.equal(profiles[style].type,type);
+      const car=new CarMesh(type,0x468fa2,JSON.parse(JSON.stringify(slot)));
+      car.setColor(0x222233);
+      assert.equal(car.model,style);
+      assert.ok(car.registration.equals(plate));
+      if (type!=='taxi') {
+        const [paint]=driverShell(style);
+        assert.ok(car.group.getObjectByProperty('geometry',paint));
+        assert.ok(car.group.getObjectByProperty('geometry',alloyWheel(profiles[style].wheel)));
+      }
+      car.dispose();
+      const samples=[];
+      for (const z of [3,44,109,7]) {
+        pool.begin(eye);
+        pool.add(type,0,0,z,0,0,0,z===3 ? 0x222233 : 0x468fa2,true,false,slot);
+        pool.end();
+        const active=pool.group.children.filter(m=>m.visible);
+        assert.equal(active.length,1);
+        const [mesh]=active, {position,glow,registration:reg}=mesh.geometry.attributes;
+        assert.equal(mesh.count,1);
+        if (z<72) assert.ok(new Vector3().fromBufferAttribute(reg,0).equals(plate));
+        for (const lamp of [1,2]) assert.ok(glow.array.includes(lamp));
+        if (z<72) for (const id of [5,10,11]) assert.ok(glow.array.includes(id));
+        assert.ok(position.array.every(Number.isFinite));
+        samples.push(mesh);
+      }
+      const [near,medium,far,back]=samples;
+      assert.equal(near,back);
+      const tris=mesh=>mesh.geometry.attributes.position.count/3;
+      assert.ok(tris(near)>tris(medium)*2 && tris(medium)>tris(far)*3);
+      assert.ok(tris(near)<6500 && tris(medium)<1800 && tris(far)<300);
+    }
+  }
+  assert.deepEqual([...seen].sort(),Object.keys(profiles).sort());
+  assert.equal(seen.size,7);
+  assert.equal(pool.group.children.length,3*seen.size);
+});
+
+test('各款车的车轮落在同一平面，车灯和牌照朝外，车壳与物理尺寸相符', async () => {
+  const { profiles } = await load('world/carDesign');
+  const { streetShell, driverShell } = await load('world/sedan');
+  const { CAR_SIZE, CAR_AXLES } = await load('world/vehicleSize');
+  const { Raycaster } = await import('three');
+  for (const [model,shape] of Object.entries(profiles)) {
+    const [hl,hw,height]=CAR_SIZE[shape.type];
+    for (const shell of [streetShell(model),streetShell(model,true),driverShell(model)]) {
+      const [paint,trim]=shell;
+      const {position,glow}=trim.attributes;
+      if (shell.length===2) {
+        const feet=new Set();
+        for (let i=0;i<position.count;i++) {
+          const y=position.getY(i);
+          assert.ok(y>=-1e-6);
+          if (y>1e-6) continue;
+          const x=position.getX(i), z=position.getZ(i);
+          near(Math.abs(x),CAR_AXLES.halfTrack,.122);
+          near(Math.abs(z),CAR_AXLES.front,.001);
+          feet.add(Math.sign(x)*2+Math.sign(z));
+        }
+        assert.equal(feet.size,4);
+      }
+      const p=paint.attributes.position;
+      for (let i=0;i<p.count;i++) {
+        assert.ok(Math.abs(p.getZ(i))<=hl+.01 && Math.abs(p.getX(i))<=hw+.225);
+        assert.ok(p.getY(i)<=height+.066);
+      }
+      // 牌中心向内发射射线，先碰到牌面，再碰到格栅和车身。
+      const meshes=[paint,trim].map(g=>new Mesh(g,new MeshBasicMaterial()));
+      for (const s of [-1,1]) {
+        const plate=s===1 ? 10 : 11, y=position.getY(glow.array.indexOf(plate));
+        const ray=new Raycaster(new Vector3(0,y,s*(hl+1)),new Vector3(0,0,-s));
+        const hit=ray.intersectObjects(meshes)[0];
+        assert.equal(hit.object,meshes[1]);
+        assert.equal(glow.getX(hit.face.a),plate);
+      }
+    }
+  }
+});
+
+test('同批车各自按行驶距离转动轮辐，停车和车损不改变别车的轮圈、刹车或车牌', async () => {
+  const { TYRE_RADIUS } = await load('actors/dynamics');
+  const { HUB_TAG } = await load('world/carWheels');
+  const { CAR_AXLES } = await load('world/vehicleSize');
+  const pool=new CarPool(['sedan'],4);
+  pool.begin(new Vector3());
+  for (const [i,dist] of [0,.45,-.3].entries())
+    pool.add('sedan',0,0,i*5,0,0,0,0xaaaaaa,i!==0,i===2,1,undefined,dist);
+  pool.add('sedan',5,0,0,0,0,0,0xbbbbbb,true,false,1,crushed(),.2);
+  pool.end();
+  const intact=pool.group.children.find(m=>m.count===3);
+  const {lamp,glow,registration}=intact.geometry.attributes;
+  for (const [i,d] of [0,.45,-.3].entries()) {
+    near(lamp.getZ(i),d/TYRE_RADIUS,1e-5);
+    assert.equal(lamp.getY(i),i===2 ? 1 : 0);
+    assert.equal(registration.getZ(i),registration.getZ(0));
+  }
+  for (const z of [CAR_AXLES.front,CAR_AXLES.rear])
+    assert.ok(glow.array.some(tag=>Math.abs(tag-HUB_TAG-z)<1e-5));
+  const dent=pool.group.children.find(m=>m.geometry.attributes.crush);
+  assert.equal(dent.count,1);
+  near(dent.geometry.attributes.lamp.getZ(0),.2/TYRE_RADIUS,1e-5);
+});
+
+test('运动轮圈转动时卡钳固定在转向节上，随前轮转向和悬架运动', async () => {
+  const { CarMesh } = await load('world/vehicles');
+  const car=new CarMesh('sedan',0x777777,1), state=new Chassis();
+  const read=mesh=>Array.from({length:4},(_,i)=>{
+    const m=new Matrix4();
+    mesh.getMatrixAt(i,m);
+    return m;
+  });
+  const start=read(car.calipers);
+  state.steer=.35;
+  const city={raster:new Set([0]),tileOf:()=>0,heightAt:x=>x*.03};
+  car.animate(.36,6,state,false,0,city);
+  const brakes=read(car.calipers), tyres=read(car.wheels);
+  car.animate(.42,7,state,false,0,city);
+  assert.deepEqual(read(car.calipers),brakes);
+  assert.notDeepEqual(read(car.wheels),tyres);
+  for (let i=0;i<4;i++) {
+    assert.deepEqual(brakes[i].elements.slice(12),tyres[i].elements.slice(12));
+    assert.notEqual(brakes[i].elements[13],start[i].elements[13]);
+    assert.equal(brakes[i].elements[0]!==start[i].elements[0],i>=2);
+  }
+  car.dispose();
+});
+
 test('平地和斜坡车位按各车型轮距落地，过陡或四轮无法同时落地的位置不设车位', async () => {
   const { CAR_AXLES, VAN_AXLES, parkedPose } = await load('world/vehicleSize');
   const { carGeometry } = await load('world/vehicles');
@@ -3965,7 +4105,11 @@ test('车流只给近处受损车细分车壳，同款完好车和远车保留�
   const pool = new CarPool(['sedan'],4), eye = new Vector3();
   const add = (z,damage) => pool.add('sedan',0,0,z,0,0,0,0xbbbbbb,true,false,112,damage);
   pool.begin(eye); add(0); add(4,crushed()); add(98,crushed()); pool.end();
-  const [near,far,damaged] = pool.group.children;
+  // 批次在第一次遇到对应车型与距离时创建，加载顺序不影响分组。
+  assert.equal(pool.group.children.length,3);
+  const near = pool.group.children.find(m=>m.castShadow && !m.geometry.attributes.crush);
+  const far = pool.group.children.find(m=>!m.castShadow);
+  const damaged = pool.group.children.find(m=>m.geometry.attributes.crush);
   assert.ok([near,far,damaged].every(m=>m.visible && m.count===1));
   assert.ok(!near.geometry.attributes.crush && !far.geometry.attributes.crush);
   assert.ok(damaged.geometry.index.count>near.geometry.attributes.position.count);

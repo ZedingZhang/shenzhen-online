@@ -1,8 +1,8 @@
 // 可驾驶的小面包车。货厢和驾驶室分开，轮拱与车门留下实际的开口。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { boxG, loft, tag, type G } from './geometry';
-import { surface, type Shell } from './sedan';
+import { boxG, loft, surface, tag, type G } from './geometry';
+import type { Shell } from './sedan';
 import { plateParts } from './plates';
 import { VAN_AXLES } from './vehicleSize';
 
