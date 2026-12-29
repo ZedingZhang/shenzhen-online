@@ -4,8 +4,8 @@ import { clamp } from '../util/math';
 import { boxContact, circleContact, Contact, type Box } from './collision';
 import { followSaddle, unbalance } from './riderPhysics';
 import { advanceWalker, hitWalker, separateRider, walkerContact, type Walker } from './pedestrianPhysics';
-import { CAR_AXLES, CAR_MASS, CAR_SIZE, parkedType, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
-import type { StreetCar } from './parking';
+import { BUS_AXLES, CAR_AXLES, CAR_MASS, CAR_SIZE, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
+import { streetType, type StreetCar } from './parking';
 import { inRing, outsideMap, Style, type Building, type City } from './city';
 import type { Solids } from './solids';
 
@@ -145,12 +145,12 @@ export class SlidingBody extends VehicleBody {
 class DisplacedCar extends SlidingBody {
   constructor(readonly car: StreetCar) {
     super();
-    this.set(parkedType(car.code),car,car.yaw,0);
+    this.set(streetType(car),car,car.yaw,0);
     this.damage = car.damage;
   }
   park(city: City) {
     const { x,y,z,yaw,car } = this;
-    const axles = parkedType(car.code)==='van' ? VAN_AXLES : CAR_AXLES;
+    const axles = this.type==='bus' ? BUS_AXLES : this.type==='van' ? VAN_AXLES : CAR_AXLES;
     const pose = wheelPlane(this.ux,this.uz,axles,(dx,dz) => {
       const h = city.heightAt(x+dx,z+dz,y+.35);
       return Math.abs(h-y)>1.1 ? y : h;
@@ -310,7 +310,7 @@ export class VehicleContacts {
             const owner = obstacle.owner ?? obstacle.car;
             if (owner && into>0) {
               // 两边的车损先一起生效，再由同一次求解决定还需退多少。车位索引只读。
-              const type = 'code' in owner ? parkedType(owner.code) : owner.type;
+              const type = 'slot' in owner ? streetType(owner) : owner.type;
               collide(a,q,{...obstacle,absorb(impulse) {
                 const damage = dent(obstacle,q,owner.damage,into,impulse/CAR_MASS[type]);
                 if (damage && damage!==owner.damage) {

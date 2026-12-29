@@ -6,13 +6,15 @@ import { QUALITY, type Quality } from '../engine/renderer';
 import type { World } from '../world/world';
 import { Nav, type Mode } from '../world/nav';
 import { FootPath } from '../world/footPath';
-import { Traffic, type Block } from '../world/traffic';
+import { Traffic, type Block, type Car } from '../world/traffic';
 import { Peds, type PedModel } from '../world/peds';
 import { Cells, type Poi } from '../world/city';
 import { textPlane } from '../world/props';
-import { carReach, type StreetCar } from '../world/parking';
-import { parkedType } from '../world/vehicleSize';
-import { streetColor } from '../world/vehicles';
+import { carReach, streetKey, streetType, type StreetCar } from '../world/parking';
+import { streetPaint } from '../world/vehicles';
+import type { AutoType } from '../world/vehicleSize';
+import { Takeover } from '../actors/takeover';
+import { B } from '../actors/figure';
 import { aimLights } from '../world/roadLights';
 import { Hostel } from '../world/hostel';
 import { RiceRollShop } from '../world/riceRolls';
@@ -36,11 +38,12 @@ import { Screens } from './screens';
 import { drawOnce, rareModels } from './warmup';
 import { HOMES, MENUS, PLACES, QUESTS, ROLLS, SIGHTS } from './data';
 import { WEEK, add, hhmm, isWork, points, store, tempOf, weatherOf, weekday, type Parked, type Save } from './state';
-import { clamp, makeRng } from '../util/math';
+import { clamp, smooth, makeRng } from '../util/math';
 
 export interface Npc { id: string; name: string; h: Human; stand?: Bystander; x: number; z: number; yaw: number; hello: number; on: () => boolean; talk: () => Promise<void> }
 interface Act { d: number; key: string; text: string; run: () => void | Promise<void> }
 const COMPILE_LIMIT = 2; // 画面还在播放时，同时在后台编译的着色器数量
+const AUTO_NAMES = {sedan:'轿车',suv:'SUV',van:'面包车',taxi:'出租车',bus:'公交车'};
 export const MIN_PER_SEC = 0.4; // 现实 1 分钟 = 游戏 24 分钟，一整天约一小时；睡觉和上班会快进
 
 export class Game {
@@ -49,6 +52,8 @@ export class Game {
   private hostel?: Hostel;
   private effects: MotionFx;
   streetCar: Ride | null = null;
+  private taking?: Takeover;
+  private wave=0;
   private footPath: FootPath;
   private routeX = Infinity;
   private routeZ = Infinity;
@@ -57,7 +62,7 @@ export class Game {
   s!: Save; nav: Nav; traffic: Traffic; peds: Peds; player: Player; cam: FollowCam; map: CityMap; guide: Guide; jobs: Jobs; screens: Screens; running = false; busy = false; dest: Destination | null = null; route: [number, number][] = []; private routeT = 0; private stale = false; private lost = 0; private routeMode: Mode = 'foot'; private act: Act | null = null; private actT = 0; private pois = new Cells<Poi>(24); npcs: Npc[] = []; homeDoor: Map<string, Door>; officeDoor: Door; hallDoor: Door; private shops: ShopSigns; scooter: Ride | null = null; car: Ride | null = null; private bikes: Ride[] = []; private labelT = 0; private label = ''; private saveT = 0; private hudT = 0; private marks: MapMark[] = []; titleCam: { hour: number; a: number } | null = null; shotMode = false; private blocks: Block[] = []; private crashT = 0; private outT = 0; private shown = 0; private fadeV = 0; time = 0;
   readonly rolls: RiceRollShop;
   constructor(readonly engine: Engine, readonly world: World, readonly input: Input, readonly audio: Audio, readonly ui: UI, look: Look, sites: Sites, people: PedModel[], public autoQuality = true) {
-    const C = world.city; this.nav = new Nav(C); this.traffic = new Traffic(C,this.nav,160,world.solids); this.peds = new Peds(C, this.nav, people, 190, 12, world.solids); this.player = new Player(world, this.traffic, look); this.cam = new FollowCam(engine.camera); this.map = new CityMap(world); this.guide = new Guide(C); this.jobs = new Jobs(this); this.screens = new Screens(this); ui.setMap(this.map); world.scene.add(this.player.human.group, this.traffic.pool.group, this.peds.group, this.guide.group);
+    const C = world.city; this.nav = new Nav(C); this.traffic = new Traffic(C,this.nav,160,world.solids,people); this.peds = new Peds(C, this.nav, people, 190, 12, world.solids); this.player = new Player(world, this.traffic, look); this.cam = new FollowCam(engine.camera); this.map = new CityMap(world); this.guide = new Guide(C); this.jobs = new Jobs(this); this.screens = new Screens(this); ui.setMap(this.map); world.scene.add(this.player.human.group, this.traffic.group, this.peds.group, this.guide.group);
     for (const p of C.pois) this.pois.add([p.dx, p.dz, p.dx, p.dz], p);
     for (const q of sites.signs) { const w = 0.62 * q.text.length + 0.8, m = textPlane(q.text, w, 0.86, q.bg, '#ffffff'), d = q.d; m.position.set(d.x - d.nx * 0.7, C.ground(d.x, d.z) + 3.25, d.z - d.nz * 0.7); m.rotation.y = Math.atan2(d.nx, d.nz); world.scene.add(m); if (d === sites.homes.get('hostel')) this.hostel = new Hostel(d,m); }
     this.rolls = new RiceRollShop(sites.rolls);
@@ -73,7 +78,7 @@ export class Game {
     this.player.onLand = () => { audio.land(); this.effects.step(this.player, this.player.groundWet(), true); };
     this.player.onPedestrianHit = speed => audio.bump(speed);
     this.player.onUnseated = ride => this.releaseRide(ride);
-    this.player.onWater = () => ui.toast('前面是水，过不去'); this.player.onCrash = (v, car) => this.crash(v, car); this.traffic.onHonk = (c) => { const d = Math.hypot(c.x - this.player.pos.x, c.z - this.player.pos.z); if (d < 40) audio.horn(1 - d / 45); }; input.onLockLost = () => { if (this.running && !ui.busy && !this.busy && !this.shotMode && performance.now() - this.shown > 900) this.screens.pause(); }; ui.onModal = open => { if (open) audio.motor(null); else this.shown = performance.now(); };
+    this.player.onWater = () => ui.toast('前面是水，过不去'); this.player.onCrash = (v, car) => this.crash(v, car); this.traffic.onHonk = (c) => { const d = Math.hypot(c.x - this.player.pos.x, c.z - this.player.pos.z); if (d < 40) audio.horn(1 - d / 45); }; input.onLockLost = () => { if (this.taking) return this.cancelTake(); if (this.running && !ui.busy && !this.busy && !this.shotMode && performance.now() - this.shown > 900) this.screens.pause(); }; ui.onModal = open => { if (open) audio.motor(null); else this.shown = performance.now(); };
     const o = QUALITY[engine.quality];
     this.traffic.setMax(o.cars);
     this.peds.setMax(o.crowd, o.rigs);
@@ -170,7 +175,7 @@ export class Game {
     this.bikes = [];
   }
   private makeStreetCar(car: StreetCar) {
-    const r = new Ride('car',parkedType(car.code),streetColor(car.code),undefined,car.slot);
+    const r = new Ride('car',streetType(car),streetPaint(car),undefined,streetKey(car));
     r.pos.set(car.x,car.y,car.z);
     r.yaw = car.yaw; r.pitch = car.pitch; r.bank = car.bank;
     r.damage = car.damage;
@@ -217,6 +222,8 @@ export class Game {
     this.actT = this.hudT = this.labelT = this.dataT = this.roadT = 0;
     this.player.place(x,z,yaw,w.city.spawnHeight(x,z,level));
     this.traffic.clear();
+    this.taking=undefined;
+    this.wave=0;
     this.peds.clear();
     this.blocks = [];
     for (const n of this.npcs) { n.stand = undefined; n.h.group.visible = false; }
@@ -444,25 +451,78 @@ export class Game {
     if (!this.player.reaction || v>5) this.crashT = 2.5;
   }
 
+  private hail(c:Car,take:boolean) {
+    this.traffic.stop(c,take);
+    if (take) {
+      this.taking=new Takeover(c,this.player);
+      this.wave=0;
+      this.ui.prompt('Esc','取消抢车');
+    } else {
+      this.wave=.76;
+      this.ui.toast('已招手拦车，靠近前门按 F 抢车');
+      this.audio.horn(.38);
+    }
+  }
+
+  private cancelTake() {
+    this.taking=undefined;
+    this.player.approach=undefined;
+    this.traffic.release();
+    this.ui.prompt(null);
+  }
+
+  /** 拦停期间仍走正常车流和碰撞求解。人被撞开、车被顶走、没有下车空间时放弃交接。 */
+  private takeFrame(dt:number) {
+    const grab=this.taking!, c=grab.car, p=this.player, traffic=this.traffic;
+    if (p.reaction || !p.grounded || p.ride || this.input.hit('Escape')) return this.cancelTake();
+    if (!traffic.canTake(c,p.pos)) {
+      this.cancelTake();
+      this.ui.toast('请靠近车门再试');
+      return;
+    }
+    const exit=grab.advance(dt,p,traffic);
+    if (exit===undefined) return;
+    if (!exit) {
+      this.cancelTake();
+      this.ui.toast('车门外没有下车空间');
+      return;
+    }
+    const car=traffic.take(c);
+    if (!car) return this.cancelTake();
+    this.taking=undefined;
+    this.ui.prompt(null);
+    this.peds.driverOut(c,exit,traffic.drivers.index(c));
+    this.takeStreetCar(car);
+    const mesh=this.streetCar!.mesh!;
+    mesh.follow(c.pedal,0,false);
+    mesh.closeDoor(grab.side,grab.open);
+    this.ui.caption('司机','喂！我的车！',2.3);
+  }
+
   /** F 和 E 独立。车停在店门口或取餐点时，仍可按 F 上车。 */
   private vehicleAction(allowPayment = true): Act | null {
     const p = this.player, pos = p.pos, w = this.world;
-    if (p.ride || p.reaction || !p.grounded) return null;
+    if (p.ride || p.reaction || !p.grounded || this.taking) return null;
     const candidates: Act[] = [];
     const add = (d: number, text: string, run: Act['run']) => candidates.push({ d,text,run,key:'F' });
     for (const r of [this.scooter,...this.bikes]) if (r && p.slidingRide!==r && Math.abs(pos.y-r.pos.y) < 1.8) {
       const d = Math.hypot(pos.x-r.pos.x,pos.z-r.pos.z)-.6;
       if (d < 1.6) add(d,r.kind === 'bike' ? '骑上单车' : '骑上电动车',() => this.board(r));
     }
-    const label = (type:string) => '开车 · ' + (type === 'van' ? '面包车' : type === 'suv' ? 'SUV' : '轿车');
+    const label = (type:AutoType) => '开车 · '+AUTO_NAMES[type];
     const range = 1.45;
     for (const r of [this.car,this.streetCar]) if (r) {
       const d = carReach(pos,r.pos,r.yaw,r.type,r.damage);
       if (d < range && w.city.ray(pos.x,pos.y+1,pos.z,r.pos.x,r.pos.y+1,r.pos.z) === 1)
-        add(d,r === this.car ? '开车 · 租用车辆' : label(r.type),() => this.board(r));
+        add(d,r === this.car ? '开车 · 租用车辆' : label(r.type as AutoType),() => this.board(r));
     }
     const near = w.solids.streetCarNear(pos,range);
-    if (near) add(near.distance,label(parkedType(near.car.code)),() => this.takeStreetCar(near.car));
+    if (near) add(near.distance,label(streetType(near.car)),() => this.takeStreetCar(near.car));
+    const target=this.traffic?.carNear(pos,range);
+    if (target && target.car.type!=='scooter') {
+      const {car,take,distance}=target;
+      add(distance,(take ? '抢车 · ' : '拦车 · ')+AUTO_NAMES[target.car.type],()=>this.hail(car,take));
+    }
     const bs = allowPayment && pos.y < w.city.ground(pos.x,pos.z)+2 && w.bikeNear(pos.x,pos.z,2.6);
     if (bs) add(1.4,'扫一辆共享单车  ¥1.5',() => {
       if (this.pay(1.5,'共享单车')) {
@@ -529,7 +589,8 @@ export class Game {
       return;
     }
     const s = this.s, paused = ui.busy, live = !paused && !this.busy; if (live) { this.pass(dt * MIN_PER_SEC); if (live && Math.abs(p.speed) > 4.5 && !p.ride) add(s, 'energy', -dt * 0.035); if (s.sat <= 0 || s.energy <= 0) this.faint(); }
-    p.frozen = !live || this.shotMode; p.energyFactor = clamp(Math.min(s.energy, s.sat) / 25, 0.45, 1); this.crashT -= dt; w.sky.weather = weatherOf(s.day, s.hour);
+    const taking=this.taking;
+    p.frozen = !live || this.shotMode || !!taking; p.energyFactor = clamp(Math.min(s.energy, s.sat) / 25, 0.45, 1); this.crashT -= dt; w.sky.weather = weatherOf(s.day, s.hour);
     if (!paused) {
       // 车流与主角先读同一时刻的行人位置。随后按同一小步推进附近车辆，最后行人再迈步。
       const me: Block = {
@@ -545,12 +606,27 @@ export class Game {
         bl.push({ x:r.pos.x,z:r.pos.z,y:r.pos.y,r:1.4,vx:0,vz:0 });
       this.traffic.density = this.flow();
       this.traffic.plan(dt,w.time,p.pos.x,p.pos.z,this.engine.camera,bl,p.driving && p.groundSpeed<.75 ? p.body : undefined);
+      p.approach=live ? taking?.target(p) : undefined;
       p.update(dt, I, this.cam.yaw);
+      p.ride?.mesh?.doorFrame(dt);
+      if (this.wave>0) {
+        this.wave=Math.max(0,this.wave-dt);
+        if (!p.ride && !p.reaction) {
+          const k=smooth(0,.26,this.wave)*smooth(.76,.54,this.wave);
+          const b=p.human.bones;
+          b[B.armR].rotation.set(-2.34*k,0,-.4*k);
+          b[B.foreR].rotation.set(-.58*k,0,.31*k*Math.sin(16*this.wave));
+        }
+      }
       if (this.shotMode) this.screens.shotFrame(dt);
       else if (this.cine) this.cineFrame();
-      else this.cam.update(dt, I, p);
+      else {
+        taking?.frameCamera(dt,p,this.cam,!!(I.dx || I.dy));
+        this.cam.update(dt, I, p);
+      }
       this.engine.camera.updateMatrixWorld();
-      this.traffic.finish(this.engine.camera);
+      this.traffic.finish(this.engine.camera,dt);
+      if (this.taking && live) this.takeFrame(dt);
       this.peds.density = this.crowd();
       this.peds.rain = w.sky.rain > .35;
       this.blocks = this.peds.update(dt, p.pos.x, p.pos.y, p.pos.z, this.engine.camera, this.traffic, { r:.4, v:p.speed, body:p.driving ? p.body : undefined });
@@ -565,7 +641,7 @@ export class Game {
     w.update(dt, s.hour, p.pos);
     const sheltered = p.sheltered;
     const covered = p.driving || sheltered;
-    const umbrella = !covered && !p.ride && !p.reaction && w.sky.rain > .35 && p.human.action === 'move';
+    const umbrella = !covered && !p.ride && !p.reaction && !this.taking && !this.wave && w.sky.rain > .35 && p.human.action === 'move';
     if (!p.ride) p.human.hold = umbrella ? 1 : 0;
     this.umb(umbrella);
     const box = this.scooter?.mesh?.scooter?.cargo;
@@ -579,7 +655,7 @@ export class Game {
     if (p.ride?.kind === 'bike') rides.push(p.ride);
     this.effects.update(paused ? 0 : dt, p, this.traffic, this.peds, eye, rides,
       p.groundWet(sheltered), w.sky.night, this.engine.renderer.domElement.height, this.engine.quality === 'low');
-    this.navigate(dt, live); if (live && !this.shotMode) this.keys(dt); this.hud(dt); this.ambient(dt, covered); w.render(this.fadeV); this.saveT += dt; if (this.saveT > 40 && live) { this.saveT = 0; this.save(); }
+    this.navigate(dt, live); if (live && !this.shotMode && !taking) this.keys(dt); this.hud(dt); this.ambient(dt, covered); w.render(this.fadeV); this.saveT += dt; if (this.saveT > 40 && live) { this.saveT = 0; this.save(); }
   }
   private umbrella: THREE.Mesh | null = null;
   private umb(on: boolean) {
@@ -737,10 +813,11 @@ export class Game {
       const q = currentQuest(s);
       const len = d ? routeLength(p.pos, d, this.route) : 0;
       if (this.jobs.active) this.jobs.hud(ui.dist(len));
-      const keys = p.reaction ? '<kbd>Esc</kbd>暂停'
+      const keys = this.taking ? '<kbd>Esc</kbd>取消抢车'
+        : p.reaction ? '<kbd>Esc</kbd>暂停'
         : p.driving ? '<kbd>W</kbd>油门<kbd>S</kbd>刹车/倒车<kbd>A D</kbd>转向<kbd>空格</kbd>手刹<kbd>V</kbd>视角<kbd>H</kbd>喇叭<kbd>F</kbd>下车'
         : p.ride ? (p.supportsSprint ? '<kbd>Shift</kbd>加速' : '<kbd>W</kbd>前进') + '<kbd>空格</kbd>刹车<kbd>F</kbd>下车<kbd>M</kbd>地图'
-        : '<kbd>Tab</kbd>手机<kbd>M</kbd>地图<kbd>P</kbd>拍照<kbd>F</kbd>上车<kbd>Shift</kbd>跑';
+        : '<kbd>Tab</kbd>手机<kbd>M</kbd>地图<kbd>P</kbd>拍照<kbd>F</kbd>上车/拦车<kbd>Shift</kbd>跑';
       ui.hud({ time: hhmm(s.hour), date: `第 ${s.day} 天 ${WEEK[weekday(s.day)]} · ${{ sunny: '晴', cloudy: '多云', rain: '下雨' }[this.world.sky.weather]} ${tempOf(s.day, s.hour)}℃`, next: s.sat < 20 ? { text: '肚子咕咕叫，找点吃的', hot: true } : s.energy < 18 ? { text: '困得不行了，回去睡一觉', hot: true } : null, quest: q ? { title: q.ch + ' · ' + q.title, step: q.step, dist: d && !this.jobs.active ? `${d.name} · ${ui.dist(len)}` : q.tip } : { title: '自由生活', step: '主线已完成', dist: d ? `${d.name} · ${ui.dist(len)}` : '' }, sat: s.sat, energy: s.energy, mood: s.mood, money: s.money, stamina: p.supportsSprint ? p.stamina : 1, exhausted: p.exhausted, keys });
     }
     ui.speed(p.ride ? Math.round(p.groundSpeed*3.6) : null,p.ride?.damage,p.canDismount);

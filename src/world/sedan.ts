@@ -1,5 +1,6 @@
 // 乘用车车身。+Z 向前，轮胎、车灯和车窗与车流共用造型，驾驶时再补齐舱内结构。
 import * as THREE from 'three';
+import { cabinLift } from './glass';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { plateParts } from './plates';
 import { CAR_AXLES, CAR_SIZE } from './vehicleSize';
@@ -7,6 +8,7 @@ import { boxG, loft, surface, tag, type G } from './geometry';
 import { across, sparseAcross, carEnd, contour, JOIN, tailTip } from './carEnds';
 import { profiles, type Passenger, type Point as P } from './carDesign';
 import { fixedWheels, simpleWheels } from './carWheels';
+import { doorPanel, hinge, joinPanels } from './carDoor';
 export { alloyWheel } from './carWheels';
 
 const CHROME=0xb3bdc4, TRIM=0x141b23, GLASS=0x1d2d3c, WHITE=0xffffff, SEAM=0x38434c;
@@ -48,7 +50,7 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
   const metal=(g:G)=>paint.push(tag(g,WHITE));
   const part=(g:G,c=TRIM,lamp=0)=>trim.push(tag(g,c,lamp));
   // 车流在玻璃标记的小数位保留座舱相对高度，用于在车窗里投影头枕和靠背。
-  const lift=driving ? 0 : suv ? .27 : taxi ? .21 : .1;
+  const lift=driving ? 0 : cabinLift(shape.type);
   const pane=(g:G,rear=false)=>windows.push(tag(g,GLASS,(rear ? 9 : 8)+lift));
   const box=(w:number,h:number,d:number,x:number,y:number,z:number,c=TRIM,lamp=0)=>part(boxG(w,h,d,x,y,z),c,lamp);
   const [rearH,hip,mid,fin,frontH]=shape.shoulder, width=CAR_SIZE[shape.type][1];
@@ -73,6 +75,8 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
   };
   const roof=cab.map(([z,w,h],i)=>crown(w,h,z,i>2 && i<9 ? .056 : .046));
   const cuts=new Set([...sections.map(p=>p[0]),shape.front,shape.rear]);
+  const post=cab[6][0], pivot=hinge(shape.type);
+  if (driving) { cuts.add(post); cuts.add(pivot); }
   const steps=driving ? 22 : detail ? 14 : 6;
   for (const a of [-AXLE,AXLE]) {
     for (let i=0;i<=steps;i++) cuts.add(a+R*Math.cos(i*Math.PI/steps));
@@ -96,6 +100,9 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
   });
   box(1.43,.105,4.29,0,sill+.032,0);
   for (const s of [-1,1]) {
+    const door=(list:G[],lo=-Infinity,hi=Infinity)=>{
+      if (driving) doorPanel(list.at(-1)!,s,lo,hi);
+    };
     function side(z:number): P[] {
       const {w,h}=belt(z), d=Math.abs(Math.abs(z)-AXLE);
       const low=d>R+.00001 ? sill : .335+Math.sqrt(Math.max(0,R*R-d*d));
@@ -108,6 +115,7 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     const rows=zs.map(side);
     const flank=[...ends[0](s),...rows,...ends[1](s).reverse()];
     metal(surface(detail ? flank : flank.map(r=>[r[0],r[2],r[5],r[7]]),s<0));
+    door(paint,post,pivot);
     for (const a of [-AXLE,AXLE]) {
       const edge=rows.filter(r=>Math.abs(r[0][2]-a)<.405);
       // 折回的轮眉、上方的弧形内衬和内侧封板，低机位或转向时也看不到穿透车厢的空隙。
@@ -126,16 +134,25 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     metal(panel(0,2));
     pane(panel(2,6),true);
     pane(panel(6,10));
+    door(windows);
     metal(panel(10,11));
     if (driving) {
       part(surface(cab.map(([z],i)=>[[.838*s,.252,z],edge(i,0)]),s>0));
+      door(trim,post,cab[10][0]);
+      // 开门后露出的内侧门板厚度与扶手。
+      const h=belt(post).h;
+      box(.075,h-.26,.047,(width-.066)*s,.13+h/2,post+.023);
+      door(trim);
+      box(.07,.065,.46,(width-.13)*s,h-.224,post+.35,0x383f46);
+      door(trim);
       part(panel(0,2,0,1,0,true));
       part(panel(10,11,0,1,0,true));
     }
     if (detail) {
       part(panel(2,10,0,.087,.006));
+      door(trim,post);
       part(panel(2,10,.906,1,.008));
-      if (satin) part(panel(2,10,.008,.036,.009),CHROME);
+      if (satin) { part(panel(2,10,.008,.036,.009),CHROME); door(trim,post); }
     }
     const frame=cab.map((_,i):P[]=>{
       const [x,y,z]=edge(i,1);
@@ -177,7 +194,9 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
         const [x,y,z]=r[i];
         return [x+s*.004,y,z] as P;
       })),s<0),0xf4f6f8);
+      door(trim,post,pivot);
       if (detail) part(surface(livery.map(r=>[r[4],r[5]].map(([x,y,z]):P=>[x+s*.004,y,z])),s<0),0x219dc2);
+      if (detail) door(trim,post,pivot);
     }
     if (!detail) {
       metal(boxG(.224,.09,.154,(width+.067)*s,belt(.734).h+.085,.738));
@@ -212,13 +231,16 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     for (const z of [-.945,cab[6][0]+.174]) {
       const {w,h}=belt(z);
       box(.015,.033,.186,(w+.002)*s,h-.096,z,TRIM);
+      if (z>post) door(trim);
       const handle=boxG(.018,.019,.153,(w+.009)*s,h-.091,z);
       if (satin) part(handle,CHROME); else metal(handle);
+      if (z>post) door(satin ? trim : paint);
     }
     // 侧裙、外后视镜的底座、镜壳、镜片和转向灯。
     box(.06,suv ? .102 : .054,2.043,(width-.049)*s,sill+.018,0);
     box(.016,.012,1.975,(width-.017)*s,sill+(suv ? .071 : .046),0,satin ? CHROME : SEAM);
     const my=belt(.734).h+.105, mx=width+.068;
+    const m0=trim.length, m1=paint.length;
     // 支臂从门上的三角座斜向伸入镜壳，镜面向驾驶位内收。
     part(new THREE.CylinderGeometry(.027,.046,.226,8).rotateZ(-s*.94).translate((width-.029)*s,my-.078,.725));
     const mirror=(g:G)=>g.rotateY(s*.387).translate(mx*s,my,.72);
@@ -229,6 +251,10 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     if (model==='coupe' || model==='crossover') part(shell); else metal(shell);
     part(mirror(loft([[-.082,.104,-.051,.035],[-.078,.108,-.052,.036]],.54,n)),0x8196a6,8);
     part(mirror(boxG(.151,.011,.017,0,-.011,.101)),0xd9e5ea);
+    if (driving) {
+      for (let i=m0;i<trim.length;i++) doorPanel(trim[i],s);
+      for (let i=m1;i<paint.length;i++) doorPanel(paint[i],s);
+    }
     if (sport) {
       // 前轮后方的侧导流口。
       part(surface([.791,.874,.936].map((z,i)=>{
@@ -316,6 +342,7 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
       [finZ-.02,.012,finY+.042,finY+.058]],.59,8));
   }
   trim.push(...plateParts(shape.type,driving));
+  if (driving) return [joinPanels(paint),joinPanels(trim),joinPanels(windows)];
   return [mergeGeometries(paint)!,mergeGeometries(trim)!,mergeGeometries(windows)!];
 }
 

@@ -12,6 +12,11 @@ import { walkerAt, type Walker } from './pedestrianPhysics';
 import type { Damage } from './damage';
 import { mountRider } from './riderPhysics';
 import { FallenBike } from '../actors/fallenBike';
+import { playerAxles } from '../actors/dynamics';
+import { Drivers } from './drivers';
+import type { PedModel } from './peds';
+import { carReach, trafficSlot, type StreetCar } from './parking';
+import { driverSeat } from '../actors/driving';
 import { FootPath } from './footPath';
 import { signal } from './props';
 import { clamp, damp, dampAngle, wrapPi } from '../util/math';
@@ -21,6 +26,8 @@ const LANE_CHANGE = 40;
 export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: number; lane: number; off: number; s: number; x: number; z: number; y: number; yaw: number; pitch: number; v: number; cap: number; stuck: number; seed: number; hs: number; pedal: number; honk: number; braking: boolean; scan: number; shift: number; aim: number; body?: VehicleBody;
   damage?: Damage; rider?: Walker; fallen?: FallenBike; pickup?: number; path?: [number,number][];
   next?: Turn;
+  plateKey: number;
+  steer: number;
 }
 interface Turn { e: Edge; dir: number; dot: number; /** 大于 0 为右转 */ cross?: number; weight: number }
 /** 其他会挡路的对象：玩家、行人 */
@@ -30,19 +37,101 @@ const CELL = 14, key = (x: number, z: number) => Math.floor(x / CELL) * 100003 +
 
 export class Traffic {
   readonly contacts = new VehicleContacts();
+  readonly group = new THREE.Group();
+  readonly drivers: Drivers;
+  stopped?: Car;
+  private stopT = 0;
+  private taking = false;
+  private glance = 0;
   private local: Car[] = [];
   private recoveryPaths?: FootPath;
   cars: Car[] = []; pool: CarPool; private n = 0; private grid = new Map<number, Block[]>(); private nearby: Block[] = []; private cand: Edge[] = []; private candT = 0; private q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; private spawnT = 0; density = 1; onHonk: (c: Car) => void = () => {}; private fr = new THREE.Frustum(); private pm = new THREE.Matrix4(); private sp = new THREE.Sphere(new THREE.Vector3(), 4);
-  constructor(private city: City, private nav: Nav, readonly max = 160, private solids?: Solids) {
-    const E0 = nav.edges[0]; for (let i = 0; i < max; i++) { const r = Math.sin(i * 91.7) * 1e4, k = r - Math.floor(r), type: CarType = k < 0.4 ? 'sedan' : k < 0.62 ? 'suv' : k < 0.72 ? 'taxi' : k < 0.76 ? 'bus' : k < 0.82 ? 'van' : 'scooter'; this.cars.push({ on: false, type, color: type === 'taxi' ? 0x2f86d8 : type === 'bus' ? [0x2a9d6a, 0x3a7fc4, 0xe8edf0][i % 3] : type === 'scooter' ? [0xf2c230, 0x2a8fe0, 0xf4f4f4, 0x2b2f36][i % 4] : PAINTS[(i * 7) % PAINTS.length], e: E0, dir: 1, lane: 0, off: 0, s: 0, x: 0, z: 0, y: 0, yaw: 0, pitch: 0, v: 0, cap: 0.86 + ((i * 37) % 30) / 100, stuck: 0, seed: i, hs: 0, pedal: 0, honk: 0, braking: false, scan:0, shift:0, aim:0 }); }
+  constructor(private city: City, private nav: Nav, readonly max = 160, private solids?: Solids, people:PedModel[] = []) {
+    const E0 = nav.edges[0]; for (let i = 0; i < max; i++) { const r = Math.sin(i * 91.7) * 1e4, k = r - Math.floor(r), type: CarType = k < 0.4 ? 'sedan' : k < 0.62 ? 'suv' : k < 0.72 ? 'taxi' : k < 0.76 ? 'bus' : k < 0.82 ? 'van' : 'scooter'; this.cars.push({ on: false, type, color: type === 'taxi' ? 0x2f86d8 : type === 'bus' ? [0x2a9d6a, 0x3a7fc4, 0xe8edf0][i % 3] : type === 'scooter' ? [0xf2c230, 0x2a8fe0, 0xf4f4f4, 0x2b2f36][i % 4] : PAINTS[(i * 7) % PAINTS.length], e: E0, dir: 1, lane: 0, off: 0, s: 0, x: 0, z: 0, y: 0, yaw: 0, pitch: 0, v: 0, cap: 0.86 + ((i * 37) % 30) / 100, stuck: 0, seed: i, plateKey: i+1, steer:0, hs: 0, pedal: 0, honk: 0, braking: false, scan:0, shift:0, aim:0 }); }
     this.pool = new CarPool(['sedan', 'suv', 'taxi', 'bus', 'van', 'scooter'], 90);
+    this.drivers = new Drivers(people,city);
+    this.group.add(this.pool.group,this.drivers.group);
   }
   setMax(n: number) { this.n = Math.min(n, this.max); for (let i = this.n; i < this.max; i++) this.cars[i].on = false; }
   clear() {
     this.contacts.clear(this.solids);
+    this.release();
+    this.drivers.clear();
     this.local.length = 0;
     for (const c of this.cars) { c.on = false; c.next = c.body = c.rider = c.fallen = c.path = undefined; }
     this.candT = 0; this.grid.clear(); this.pool.group.children.forEach(o => { o.visible = false; });
+  }
+
+  /** 近处慢车可直接接管。对迎面开来的车先招手拦停，车还没到身边不能上车。 */
+  carNear(p:THREE.Vector3,range:number) {
+    let nearest:{car:Car; distance:number; take:boolean} | undefined;
+    for (const c of this.cars) {
+      if (!c.on || c.type==='scooter' || Math.abs(p.y-c.y)>1.05) continue;
+      const dx=p.x-c.x, dz=p.z-c.z;
+      if (dx*dx+dz*dz>23**2) continue;
+      const ux=Math.sin(c.yaw), uz=Math.cos(c.yaw);
+      const along=dx*ux+dz*uz, side=Math.abs(dx*uz-dz*ux);
+      const d=carReach(p,c,c.yaw,c.type);
+      // 车流拥挤时司机可能提前几米停车。允许走过去，但仍要到达把手才能开门。
+      const waiting=this.stopped===c && this.stationary(c);
+      const take=(d<range || (waiting && d<3.25)) && (c.type!=='bus' || along>2.4) && this.slow(c);
+      if (!take) {
+        if (this.stopped || c.v<.7 || along<0 || side>HW(c.type)+1.85 ||
+            along+HL(c.type)<c.v*c.v/18 ||
+            along>HL(c.type)+clamp(c.v*1.7,3,16)) continue;
+      }
+      // 已拦下的车优先于路边其他车辆，避免第二次按 F 时误开另一辆。
+      const distance=take ? (waiting ? -.1 : d) : d+range;
+      if ((nearest && distance>=nearest.distance) || !this.visible(c,p)) continue;
+      nearest={car:c,distance,take};
+    }
+    return nearest;
+  }
+
+  private slow(c:Car) {
+    return Math.hypot(c.v,c.body?.lateral ?? 0)<4.3 && Math.abs(c.body?.omega ?? 0)<.55;
+  }
+  private visible(c:Car,p:THREE.Vector3) {
+    const dx=c.x-p.x,dz=c.z-p.z,dy=c.y-p.y;
+    if (this.city.ray(p.x,p.y+1,p.z,c.x,c.y+1,c.z)<1) return false;
+    if (!this.solids) return true;
+    // 低处的护栏、站台柱和停放车辆也不能隔空穿过。
+    return this.solids.ray(p.x,p.y+.65,p.z,dx,dy,dz,.07,
+      this.contacts.cars.filter(a=>a!==c.body))===1;
+  }
+  stop(c:Car,take:boolean) {
+    if (!c.on || c.type==='scooter') return;
+    this.stopped=c;
+    this.stopT=take ? 5 : 8;
+    this.taking=take;
+    c.stuck=0;
+  }
+  release() {
+    if (this.stopped) this.drivers.close(this.stopped);
+    this.stopped=undefined;
+    this.taking=false;
+    this.glance=0;
+  }
+  canTake(c:Car,p:THREE.Vector3) {
+    return this.stopped===c && c.on && c.type!=='scooter' && this.slow(c) &&
+      carReach(p,c,c.yaw,c.type)<(this.stationary(c) ? 3.5 : 1.85) && this.visible(c,p);
+  }
+  stationary(c:Car) {
+    return Math.hypot(c.v,c.body?.lateral ?? 0)<=.25 && Math.abs(c.body?.omega ?? 0)<=.18;
+  }
+  /** 在物理步之后一次性交接。原车从绘制、避让与近场碰撞中一起撤出。 */
+  take(c:Car): StreetCar | undefined {
+    if (c!==this.stopped || !c.on || c.type==='scooter' || !this.stationary(c)) return;
+    const {x,y,z,yaw,pitch,damage,type,color}=c;
+    const i=c.body ? this.contacts.cars.indexOf(c.body) : -1;
+    if (i>=0) this.contacts.cars.splice(i,1);
+    const index=this.local.indexOf(c);
+    if (index>=0) this.local.splice(index,1);
+    this.drivers.leave(c);
+    this.release();
+    c.on=false;
+    c.body=undefined;
+    return {slot:trafficSlot(c.plateKey),traffic:{type,color},x,y,z,yaw,pitch,bank:0,damage};
   }
   /** 某方向的车道中心离路中线的距离（右为正） */
   private laneOff(r: Road, lane: number, sc: boolean, dir = 1) {
@@ -69,6 +158,9 @@ export class Traffic {
       if (this.solids.vehicleContact(body,this.farHit)) return;
     }
     c.next = undefined;
+    c.steer = c.pedal = 0;
+    // 槽位循环复用，已由玩家接管的车不能带着同一块号牌再次生成。
+    while (this.solids?.parking.vacant(trafficSlot(c.plateKey))) c.plateKey+=this.max;
     Object.assign(c, { on: true, body:undefined, damage:undefined, rider:undefined, fallen:undefined, path:undefined, pickup:0, scan:0, shift:0, aim:0, braking:false, e, dir, lane, off, s, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), pitch: 0, v: carSpeed(r) * 0.5, stuck: 0, hs: s }); this.put({ x: c.x, z: c.z, y, r: 1, vx: 0, vz: 0, car: c });
   }
   private put(b: Block) { const k = key(b.x, b.z), a = this.grid.get(k); if (a) a.push(b); else this.grid.set(k, [b]); }
@@ -183,6 +275,8 @@ export class Traffic {
 
   /** 先计算车流的油门、制动与转向。玩家与近车随后使用相同的物理时间步。 */
   plan(dt: number, clock: number, px: number, pz: number, cam: THREE.Camera, blocks: Block[], stoppedCar?: VehicleBody) {
+    if (this.stopped && (!this.stopped.on || (this.stopT-=dt)<=0 ||
+        Math.hypot(px-this.stopped.x,pz-this.stopped.z)>24)) this.release();
     const { people,cars } = this.contacts;
     people.length = cars.length = this.local.length = 0;
     for (const b of blocks) if (b.walker) people.push(b);
@@ -254,10 +348,10 @@ export class Traffic {
     this.plan(dt,clock,px,pz,cam,blocks);
     const steps = Math.ceil(dt*120);
     for (let i=0;i<steps;i++) this.contacts.step(dt/steps,this.city,this.solids);
-    this.finish(cam);
+    this.finish(cam,dt);
   }
 
-  finish(cam: THREE.Camera) {
+  finish(cam: THREE.Camera, dt=0) {
     this.contacts.finish(this.city,this.solids);
     for (const c of this.local) {
       const a = c.body!;
@@ -274,17 +368,21 @@ export class Traffic {
     }
     this.fr.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse));
     this.pool.begin(cam.position);
+    this.drivers.begin(cam.position);
     for (const c of this.cars) {
       if (!c.on) continue;
       this.sp.center.set(c.x, c.y + 1, c.z);
       this.sp.radius = HL(c.type) + 1;
       // 近处即使在背后也会投下影子，远车只保留视野内的。
       if (this.sp.center.distanceToSquared(cam.position) < 85 ** 2 || this.fr.intersectsSphere(this.sp)) {
+        const focus=c===this.stopped;
+        const d2=focus && this.taking ? 0 : this.sp.center.distanceToSquared(cam.position);
+        if (this.drivers.draw(c,d2,dt,focus ? this.glance : 0)) continue;
         const b = c.fallen, r = c.rider?.reaction;
         const tip = b ? b.tip*clamp(1-(c.pickup ?? 0)/.65) : 0;
         const bank = b ? b.bank+tip : r ? -.68*r.side*r.tilt : 0;
         const x = .52*Math.sin(tip), y = b ? b.lift+Math.max(0,.32*Math.abs(Math.sin(tip))-1.02*Math.cos(tip)) : 0;
-        this.pool.add(c.type,c.x+x*Math.cos(c.yaw),c.y+y,c.z-x*Math.sin(c.yaw),c.yaw,c.pitch,bank,c.color,!b,c.braking,c.seed+1,c.damage,c.pedal);
+        this.pool.add(c.type,c.x+x*Math.cos(c.yaw),c.y+y,c.z-x*Math.sin(c.yaw),c.yaw,c.pitch,bank,c.color,!b,c.braking,c.plateKey,c.damage,c.pedal);
       }
     }
     this.sp.radius = 4;
@@ -374,14 +472,29 @@ export class Traffic {
       curve = this.sweep.steer(this.solids,c,ux,uz,curve,q.y,dt);
       v = this.cornerSpeed(c,q,curve,v);
     }
-    c.braking = v < c.v - 0.25 || (c.v < 0.3 && (gap < 3 || lead < 4));
+    if (!sc && d0<46) {
+      const axles=playerAxles(c.type);
+      c.steer=damp(c.steer,clamp(Math.atan((axles.front-axles.rear)*curve),-.6,.6),9,dt);
+    }
+    const stopping=this.stopped===c;
+    let brake=c.v>.2 && lead<3 ? 11 : 5.5;
+    if (stopping) {
+      // 玩家在车道中时留出车头余量，站在路旁则让前门尽量停在玩家身边。
+      const f=(px-c.x)*ux+(pz-c.z)*uz, side=(px-c.x)*uz-(pz-c.z)*ux;
+      const target=Math.abs(side)<hw+.56 ? hl+1 : driverSeat(c.type).z;
+      this.glance=clamp(Math.atan2(side,Math.max(.5,f-driverSeat(c.type).z)),-1,1);
+      brake=this.taking || (!me && lead<3) ? 10 : clamp(.5*c.v*c.v/Math.max(.05,f-target),1.25,9);
+      v=0;
+    }
+    c.braking = stopping || v < c.v - 0.25 || (c.v < 0.3 && (gap < 3 || lead < 4));
     // 被撞后短暂后滑，刹稳后再恢复沿车道行驶。
     if (c.v < 0) c.v = Math.min(0,c.v+8*dt);
     else if (v > c.v) c.v = Math.min(v,c.v+(sc ? 2.6 : c.type === 'bus' ? 1.2 : 2.3)*dt);
-    else c.v = Math.max(v,c.v-(c.v > .2 && lead < 3 ? 11 : 5.5)*dt);
+    else c.v = Math.max(v,c.v-brake*dt);
     c.yaw += clamp(curve*c.v,-1.6,1.6)*dt;
     c.pedal += c.v*dt;
-    if (c.v < .35) {
+    if (stopping) c.stuck=0;
+    else if (c.v < .35) {
       if (gap > 6) c.stuck += dt;
       if (me && lead < 2.5 && c.honk <= 0 && c.stuck > 1.4) {
         c.honk = 6+Math.random()*5;

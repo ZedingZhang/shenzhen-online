@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { CAR_KINDS, K, Surf, type City, type Road } from './city';
 import type { At, Edge, Nav } from './nav';
-import type { Block, Traffic } from './traffic';
+import type { Block, Car, Traffic } from './traffic';
 import { Human, buildHumanGeometry, randomLook, strideOf } from '../actors/humanoid';
 import { footGround } from '../actors/walk';
 import { impactPose } from '../actors/impactPose';
@@ -15,13 +15,14 @@ import { pushBody } from './collision';
 import type { VehicleBody } from './vehiclePhysics';
 import { skipHidden } from '../engine/sceneGraph';
 
-interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; seek: number; dodge: number; body?: Block; path: [number,number][] }
+interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; seek: number; dodge: number; body?: Block; startled?: number; path: [number,number][] }
 interface Opening { e: Edge; dir: number; side: number; t: number }
 /** 路口处从路中央的节点到街角人行道的最远距离 */
 const CORNER = 26;
 const LOOKS = 14, CAPS = 260, UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a];
 export interface PedModel {
   near: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; height: number;
+  seated?: THREE.BufferGeometry;
 }
 
 /** 利用地图线程装配街区时的空档生成行人，分批让出主线程以便刷新加载界面。 */
@@ -32,6 +33,8 @@ export async function preparePeople(): Promise<PedModel[]> {
     const look = randomLook(makeRng(i*977 + 31));
     people.push({
       near: buildHumanGeometry(look), mid: buildHumanGeometry(look,1),
+      // 司机下车后复用同一身衣服和发型，坐姿只改变握方向盘的手指。
+      seated: look.bag===null ? buildHumanGeometry(look,0,true) : undefined,
       far: buildHumanGeometry(look,2), height:look.height,
     });
   }
@@ -64,7 +67,7 @@ export class Peds {
   setMax(n: number, rigs = this.rigs.length) {
     this.n = Math.min(n, this.max);
     this.rigCount = Math.min(rigs, this.rigs.length);
-    this.list.forEach((p,i) => { if (i >= this.n) this.off(p); });
+    this.list.forEach((p,i) => { if (i >= this.n && i < this.max) this.off(p); });
     this.bindT = 0;
   }
   clear() {
@@ -74,6 +77,29 @@ export class Peds {
     this.mesh.begin(); this.mesh.end();
   }
   private off(p: Ped) { p.on = false; p.body = undefined; if (p.rig >= 0) { this.rigs[p.rig].p = null; this.rigs[p.rig].h.group.visible = false; p.rig = -1; } }
+
+  /** 保留座舱里那个人的身高和衣着。人群已满也不能挤掉镜头里的其他行人。 */
+  driverOut(c:Car, pos:THREE.Vector3, k:number) {
+    const {x,y,z}=pos, s=this.hs[k];
+    const t=clamp(c.hs,c.e.s0,c.e.s1), q=this.nav.pose(c.e.r,t,c.dir,0,this.q);
+    const side=(z-q.z)*q.ux-(x-q.x)*q.uz>=0 ? 1 : -1;
+    const sideOfCar=Math.sign((x-c.x)*Math.cos(c.yaw)-(z-c.z)*Math.sin(c.yaw));
+    const yaw=c.yaw+sideOfCar*Math.PI/2;
+    const p:Ped={
+      on:true,k,s,e:c.e,dir:c.dir,side,lat:0,t,x,y,z,yaw,v:0,pace:1.58,phase:0,
+      phone:false,umb:UMB[k%UMB.length],rig:-1,d:0,wait:0,scan:0,seek:0,dodge:0,
+      body:walkerAt(pos,yaw,s),path:[],startled:.75,
+    };
+    // 先向外退让，再接回同一侧人行道，不能从车身中间横穿过去。
+    const dx=Math.sin(yaw), dz=Math.cos(yaw);
+    const u=x+dx*.95, v=z+dz*.95;
+    if (Math.abs(this.city.heightAt(u,v,y)-y)<.45 && !this.blocked(u,v,y,.36) &&
+        !this.city.wet(u,v) && this.city.ray(x,y+.5,z,u,y+.5,v)===1) p.path.push([u,v]);
+    const i=this.list.findIndex((v,i)=>i>=this.max && !v.on);
+    if (i<0) this.list.push(p);
+    else this.list[i]=p;
+    this.bindT=0;
+  }
   private ok(r: Road) { return r.kind >= CAR_KINDS ? r.kind < 21 && r.kind !== K.steps : r.kind >= 2 && r.kind <= 7; }
   private offset(p: Ped, r: Road) { return r.kind >= CAR_KINDS ? p.lat * Math.max(0.2, r.w / 2 - 0.45) : r.kind === K.living ? p.side * (r.w / 2 - 0.5) : p.side * (r.w / 2 + (r.kind <= 3 ? 3 : r.kind === 4 ? 2.3 : 1.7) + p.lat * (r.kind <= 4 ? 0.55 : 0.25)); }
   private spawn(px: number, pz: number, near: boolean) {
@@ -282,6 +308,14 @@ export class Peds {
 
   private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number, traffic: Traffic, car?: VehicleBody) {
     const C = this.city;
+    if (p.startled) {
+      p.startled=Math.max(0,p.startled-dt);
+      if (p.startled>.36) {
+        p.yaw=dampAngle(p.yaw,Math.atan2(px-p.x,pz-p.z),10,dt);
+        p.v=0;
+        return;
+      }
+    }
     p.scan -= dt;
     p.seek -= dt;
     let q = this.target(p);
@@ -329,7 +363,7 @@ export class Peds {
     C.resolve(o,p.y,.3);
     if (this.solids.push(o,p.y,.3)) C.resolve(o,p.y,.3);
     // 车在本帧已走完，行人这一步也不得踏进车身。贴墙时退回上个合法落脚点。
-    const carHit = car && md < 5 && Math.abs(p.y-car.y)<1.5 &&
+    const carHit = car && md < car.hl+2.7 && Math.abs(p.y-car.y)<1.5 &&
       pushBody(o,.36,car);
     const other = md < 40 && traffic.cars.length && traffic.push(o,p.y,.36);
     if ((carHit || other) && (C.resolve(o,p.y,.3) || this.solids.push(o,p.y,.3) ||
@@ -419,7 +453,7 @@ export class Peds {
         M.person(p.k,p.d > 45,p.x,base,p.z,p.yaw,p.s,clip,p.phase,across,along);
       } else {
         const h = this.rigs[p.rig].h;
-        h.bracing = !!p.dodge;
+        h.bracing = !!(p.dodge || p.startled);
         h.action = p.phone && !umbrella && !h.bracing ? 'phone' : 'move';
         h.hold = umbrella ? 1 : 0;
         h.group.position.set(p.x,base,p.z);
@@ -472,8 +506,8 @@ export class Peds {
   }
   private bind() {
     // 动态姿态需要骨架。优先复用已有的近景名额，低画质下也能显示倒地和起身。
-    const active = this.list.filter(p => p.on && p.body?.reaction);
-    const near = this.list.filter(p => p.on && p.d<26 && !p.body?.reaction)
+    const active = this.list.filter(p => p.on && (p.body?.reaction || p.startled));
+    const near = this.list.filter(p => p.on && p.d<26 && !p.body?.reaction && !p.startled)
       .sort((a,b) => a.d-b.d).slice(0,Math.max(0,this.rigCount-active.length));
     const keep = new Set([...active,...near]);
     while (this.rigs.length<keep.size) this.addRig();

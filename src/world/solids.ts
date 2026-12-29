@@ -1,8 +1,8 @@
 // 路边障碍物与镜头避障。局部 +Z 为长轴，+X 为横轴，坐标单位是米。
 import type { Damage } from './damage';
 import { carOutline, outlineRay } from './carOutline';
-import { CAR_SIZE, PARKED_STRIDE, parkedType, type CarType } from './vehicleSize';
-import { carReach, slotAt, StreetParking, type StreetCar } from './parking';
+import { CAR_SIZE, PARKED_STRIDE, type CarType } from './vehicleSize';
+import { carReach, slotAt, StreetParking, streetType, type StreetCar } from './parking';
 import { Cells, type City } from './city';
 import type { TileOut } from './tilegen';
 import { boxContact, circleContact, Contact, pushBody, type Box } from './collision';
@@ -25,7 +25,7 @@ function overlapsCar(a: Solid, b: Solid) {
 }
 
 function indexCar(cells: Cells<Solid>, car: StreetCar, check?: Set<Solid>) {
-  const { x,y,z,yaw,code } = car, [hl,hw,height] = CAR_SIZE[parkedType(code)];
+  const { x,y,z,yaw } = car, [hl,hw,height] = CAR_SIZE[streetType(car)];
   const ux = Math.sin(yaw), uz = Math.cos(yaw);
   const rx = Math.abs(ux)*hl + Math.abs(uz)*hw, rz = Math.abs(uz)*hl + Math.abs(ux)*hw;
   const box = { x,y,z,ux,uz,hl,hw,height,car,damage:car.damage };
@@ -192,7 +192,7 @@ export class Solids {
     let nearest: StreetCar | null = null;
     for (const { car } of this.query(p.x-range,p.z-range,p.x+range,p.z+range)) {
       if (!car || this.parking.sliding.has(car)) continue;
-      const d = carReach(p,car,car.yaw,parkedType(car.code));
+      const d = carReach(p,car,car.yaw,streetType(car));
       if (d >= range || this.city.ray(p.x,p.y+1,p.z,car.x,car.y+1,car.z) < 1) continue;
       range = d;
       nearest = car;

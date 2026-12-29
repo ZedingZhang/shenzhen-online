@@ -72,6 +72,20 @@ function step(out: typeof left, side: number, t: number, w: number, shift: numbe
   out.pos.y = y+lift+.0015;
 }
 
+/** 从踏板收脚到站立。插值脚踝位置再反解膝盖，低座椅起身时鞋底也不会扫进路面。 */
+export function stepOutFeet(bones:THREE.Bone[],floor:FootGround,scale:number,lift:number,t:number) {
+  for (const side of sides) {
+    const out=side>0 ? left : right;
+    const k=smooth(.08,.84,t), pedal=(side>0 ? .686 : .708)/scale;
+    step(out,side,0,0,(pedal+.008)*(1-k),floor,1,0);
+    const {pos,rot}=out;
+    const x=lerp((side>0 ? .127 : -.046)/scale,pos.x,k);
+    const y=lerp((-.116-lift)/scale,pos.y,k);
+    plantFoot(bones,side,x,Math.max(y,pos.y),pos.z);
+    bones[side>0 ? B.footL : B.footR].quaternion.multiply(rot);
+  }
+}
+
 /** 用完整腿长限制骨盆高度，避免下坡时脚够不到地面。 */
 export function walkFeet(bones: THREE.Bone[], phase: number, w: number, grade: number, floor: FootGround, speed: number) {
   const stride = strideOf(speed), run = runWeight(speed);

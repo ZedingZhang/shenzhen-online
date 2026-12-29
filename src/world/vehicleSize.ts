@@ -1,5 +1,6 @@
 /** 地图生成、碰撞和模型共用，以米为单位。此文件也供地图工作线程使用。 */
 export type CarType = 'sedan' | 'suv' | 'taxi' | 'bus' | 'van' | 'scooter';
+export type AutoType = Exclude<CarType,'scooter'>;
 // 动力和碰撞使用同一份整车质量，单位为千克。
 export const CAR_MASS: Record<CarType,number> = { sedan:1490, suv:1900, van:2120, taxi:1550, bus:11600, scooter:185 };
 export const CAR_SIZE: Record<CarType,[halfLength:number,halfWidth:number,height:number]> = {
@@ -15,6 +16,7 @@ export const parkedType = (code: number) => code < 560 ? 'sedan' : code < 920 ? 
 /** 车辆局部坐标，+Z 向前，+X 向左。面包车前后轴到模型原点的距离不同。 */
 export const CAR_AXLES = { front: 1.42, rear: -1.42, halfTrack: .82 };
 export const VAN_AXLES = { front: 1.62, rear: -1.65, halfTrack: .82 };
+export const BUS_AXLES = { front: 3.2, rear: -3.3, halfTrack: 1.06 };
 export const PARKED_STRIDE = 7; // x, y, z, yaw, 变体, pitch, bank
 type Sample = (dx: number, dz: number) => number;
 

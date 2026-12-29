@@ -5,45 +5,35 @@ import { tag, boxG, loft, type G } from './geometry';
 import type { Damage } from './damage';
 import { crumple, panelGeometry, PanelState } from './damageMaterial';
 import { driverShell, streetShell } from './sedan';
-import { alloyWheel, caliper, fixedWheels, HUB_TAG } from './carWheels';
+import { caliper, fixedWheels, HUB_TAG, roadWheel } from './carWheels';
 import { distantShell } from './carDistance';
 import { modelFor, profiles, type Model } from './carDesign';
-import { registration, plateParts } from './plates';
+import { registration } from './plates';
 import { plateAtlas, PLATE_GLSL } from './plateAtlas';
 import { cabin, Instruments, steeringWheel } from './cabin';
 import { van } from './van';
+import { bus } from './bus';
+import { joinPanels } from './carDoor';
 import { DRIVER_X, driverSeat, seatLift, WHEEL, wheelTurn } from '../actors/driving';
 import { Scooter } from './scooter';
-import { playerAxles, TYRE_RADIUS, type Chassis } from '../actors/dynamics';
+import { BUS_RADIUS, playerAxles, TYRE_RADIUS, type Chassis } from '../actors/dynamics';
 import { env } from './materials';
 import { splitDepth } from '../engine/sceneGraph';
 import type { City } from './city';
-import { clamp } from '../util/math';
+import { clamp, smooth } from '../util/math';
 import { ContactShadows } from './contact';
-import { slotAt, StreetParking } from './parking';
-import { fleetGlass, GlassView, GLASS as GLASS_GLSL } from './glass';
+import { slotAt, StreetParking, streetKey, streetType, type StreetCar } from './parking';
+import { cabinLift, fleetGlass, GlassView, GLASS as GLASS_GLSL } from './glass';
 
-import { VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, type CarType } from './vehicleSize';
+import { BUS_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, type CarType } from './vehicleSize';
 export { CAR_SIZE, type CarType } from './vehicleSize';
 export const CAR_TYPES: CarType[] = ['sedan', 'suv', 'taxi', 'bus', 'van', 'scooter'];
-
-const wheels = (r: number, w: number, x: number, zs: number[]): G[] => {
-  // 轮胎底部是正十八边形的一条边，用内切半径让这条边落在模型的 y=0 平面。
-  const segments = 18, y = r * Math.cos(Math.PI / segments);
-  return zs.flatMap((z) => [-1, 1].flatMap((s) => [
-    tag(new THREE.CylinderGeometry(r, r, w, segments).rotateZ(Math.PI / 2).translate(x * s, y, z), 0x17181a),
-    tag(new THREE.CylinderGeometry(r * .62, r * .62, w + .02, 10).rotateZ(Math.PI / 2).translate(x * s, y, z), 0xa8adb2),
-    tag(new THREE.CylinderGeometry(r * .2, r * .2, w + .04, 8).rotateZ(Math.PI / 2).translate(x * s, y, z), 0x44484c),
-  ]));
-};
-const lamps = (w: number, y: number, zf: number, zb: number, h = 0.12): G[] => [-1, 1].flatMap((s) => [tag(boxG(0.34, h, 0.1, s * (w - 0.22), y, zf), 0xf4f6f8, 1), tag(boxG(0.36, h, 0.08, s * (w - 0.2), y + 0.14, zb), 0xa01418, 2)]);
-const GLASS = 0x11161a;
 
 /** 返回 [喷漆部分, 其余部分] */
 function model(t: Model): [G, G] {
   if (t === 'bus') {
-    const paint = [tag(loft([[-5.3, 1.18, 0.4, 3.0], [-5.2, 1.25, 0.34, 3.08], [5.1, 1.25, 0.34, 3.08], [5.3, 1.16, 0.42, 2.96]], 0.16), 0xffffff)], g: G[] = [tag(boxG(2.53, 1.05, 9.4, 0, 1.95, -0.2), GLASS), tag(boxG(2.2, 1.5, 0.06, 0, 1.95, 5.3), GLASS), tag(boxG(1.9, 0.9, 0.05, 0, 2.1, -5.31), GLASS), tag(boxG(1.5, 0.26, 0.08, 0, 2.84, 5.29), 0xffa21a, 3), tag(boxG(1.6, 0.24, 5, 0, 3.18, -0.6), 0xd8dadc), ...wheels(0.48, 0.3, 1.06, [-3.3, 3.2]), ...lamps(1.2, 0.72, 5.27, -5.28, 0.2)];
-    for (const z of [-3.6, -1.6, 0.6, 2.4, 4.3]) g.push(tag(boxG(2.56, 1.06, 0.09, 0, 1.95, z), 0xe6ebee)); g.push(tag(boxG(0.03, 2.1, 1.2, -1.26, 1.45, 3.7), GLASS), tag(boxG(0.03, 2.1, 1.2, -1.26, 1.45, -0.6), GLASS), ...plateParts(t)); return [mergeGeometries(paint)!, mergeGeometries(g)!];
+    const [paint,trim,glass]=bus();
+    return [paint,joinPanels([trim,glass,...fixedWheels('spoke',BUS_AXLES)])];
   }
   if (t === 'scooter') {
     const paint = [loft([[-0.82, 0.1, 0.62, 0.74], [-0.6, 0.15, 0.42, 0.78], [-0.2, 0.15, 0.34, 0.74], [-0.02, 0.13, 0.28, 0.4], [0.36, 0.13, 0.28, 0.38], [0.5, 0.15, 0.36, 0.9], [0.62, 0.12, 0.5, 1.0]], 0.6, 12), new THREE.TorusGeometry(0.27, 0.05, 6, 14, Math.PI * 0.8).rotateY(Math.PI / 2).translate(0, 0.27, 0.72)].map((g) => tag(g, 0xffffff));
@@ -52,7 +42,7 @@ function model(t: Model): [G, G] {
   }
   if (t === 'van') {
     const [paint,trim,glass]=van();
-    return [paint,mergeGeometries([trim,glass,...fixedWheels('spoke',VAN_AXLES)])!];
+    return [paint,joinPanels([trim,glass,...fixedWheels('spoke',VAN_AXLES)])];
   }
   return streetShell(t);
 }
@@ -89,10 +79,10 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
     m.defines = { ...m.defines, LOCAL_GLASS: 1 };
     m.transparent = true;
     m.depthWrite = false;
-    m.opacity = .4;
+    m.opacity = glass===fleetGlass ? .29 : .4;
     m.side = THREE.DoubleSide;
     // 这张纹理只在 onBeforeCompile 绑定到 uniform，随车窗材质一起释放。
-    m.addEventListener('dispose', () => glass.walls.dispose());
+    if (glass!==fleetGlass) m.addEventListener('dispose', () => glass.walls.dispose());
   }
   m.onBeforeCompile = (s) => {
     const view=glass ?? fleetGlass;
@@ -118,7 +108,12 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
         if (glow>8.01 && glow<9.5) {
           mat4 car = modelMatrix * instanceMatrix;
           vWindowRay = position - (cameraPosition-car[3].xyz)*mat3(car);
-          vColor.rgb = position - vec3(0.,fract(glow)-.1,0.);
+          vec3 offset = vec3(0.,fract(glow)-.1,0.);
+          // 厢式车和公交的前排更靠前，公交方向盘还向左偏。
+          if (offset.y>.3) offset.xz = offset.y>.55
+            ? vec2(${driverSeat('bus').x-DRIVER_X},${driverSeat('bus').z-driverSeat('sedan').z})
+            : vec2(0.,${driverSeat('van').z-driverSeat('sedan').z});
+          vColor.rgb = position - offset;
         }
         vReg = registration;
       #else
@@ -128,7 +123,8 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
       if (glow > 9.5 && glow < 12.5 && vReg.x < .5) transformed.x *= 440./480.;
       #ifdef FLEET
         if (glow > 13.) {
-          vec2 hub = vec2(${TYRE_RADIUS},glow-${HUB_TAG.toFixed(1)});
+          float axle = glow-${HUB_TAG.toFixed(1)};
+          vec2 hub = vec2(abs(axle)>2. ? ${BUS_RADIUS} : ${TYRE_RADIUS},axle);
           float c = cos(lamp.z), s = sin(lamp.z);
           transformed.yz = hub + mat2(c,s,-s,c)*(transformed.yz-hub);
         }
@@ -164,7 +160,7 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
             vec3 wp = cameraPosition - (vec4(vViewPosition,0.) * viewMatrix).xyz;
             float edge = pow(1. - clamp(dot(normal,eye),0.,1.),3.);
             #ifdef LOCAL_GLASS
-              diffuseColor.a += .37 * edge + (vGl > 8.5 ? .19 : 0.);
+              diffuseColor.a += .37 * edge + (vGl > 8.95 ? .19 : 0.);
               diffuseColor.a *= mix(.09,1.,smoothstep(.68,1.84,length(vViewPosition)));
               float fresnel = .19 + .47 * edge;
             #else
@@ -195,6 +191,7 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
 export const PAINTS = [0xf4f5f6, 0xf4f5f6, 0xe9ebec, 0x1b1d20, 0x1b1d20, 0x8f959b, 0x5c6268, 0x26415f, 0x8c1f24, 0x2f5147, 0xc9b38e, 0x7ea6c4];
 
 export const streetColor = (code: number) => PAINTS[Math.floor(code * 7.3) % PAINTS.length];
+export const streetPaint = (car:StreetCar) => car.traffic ? car.traffic.color : streetColor(car.code);
 
 /** 单独一辆（玩家用），颜色可换 */
 export class CarMesh {
@@ -221,23 +218,20 @@ export class CarMesh {
 
   readonly registration: THREE.Vector3;
   readonly model: Model;
-  constructor(readonly type: CarType, color: number, plateKey = color) {
+  constructor(readonly type: CarType, color: number, plateKey = color, fleet = false) {
     this.registration = registration(type,plateKey);
     const model = this.model = modelFor(type,this.registration);
     this.trim = trimMaterial(this.lamp,undefined,this.registration);
     this.paint.color.set(color);
-    if (type === 'scooter') {
+    if (model === 'scooter') {
       this.scooter = new Scooter(this.group, this.paint, this.trim);
       return;
     }
-    const [a,b,glass] = model==='van' ? van() :
-      model==='bus' || model==='scooter' || model==='taxi' ? carGeometry(model) : driverShell(model);
+    const [a,b,glass] = model==='van' ? van() : model==='bus' ? bus() : driverShell(model);
     this.group.add(this.body);
     this.body.position.y = .54;
-    if (glass) {
-      this.glass = new GlassView();
-      paintReflections(this.paint,this.glass);
-    }
+    this.glass = fleet ? fleetGlass : new GlassView();
+    paintReflections(this.paint,this.glass);
     this.panels = new PanelState(type);
     this.shell = crumple(trimMaterial(this.lamp,undefined,this.registration),this.panels);
     this.depth = crumple(new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking}),this.panels);
@@ -248,49 +242,50 @@ export class CarMesh {
       this.body.add(m);
       this.surfaces.push({mesh:m,base:m.geometry});
     }
-    if (glass && this.glass) {
-      this.windows = crumple(trimMaterial(this.lamp,this.glass),this.panels);
-      const panes = new THREE.Mesh(glass,this.windows);
-      const interior = new THREE.Mesh(cabin(type),this.shell);
-      this.surfaces.push({mesh:panes,base:glass},{mesh:interior,base:interior.geometry});
-      interior.receiveShadow = true;
-      panes.position.y = interior.position.y = -.54;
-      this.body.add(panes,interior);
-      const seat = driverSeat(type);
+    this.windows = crumple(trimMaterial(this.lamp,this.glass),this.panels);
+    const panes = new THREE.Mesh(glass,this.windows);
+    const interior = new THREE.Mesh(cabin(type),this.shell);
+    this.surfaces.push({mesh:panes,base:glass},{mesh:interior,base:interior.geometry});
+    interior.receiveShadow = true;
+    panes.position.y = interior.position.y = -.54;
+    this.body.add(panes,interior);
+    const seat = driverSeat(type);
+    if (!fleet) {
       this.instruments = new Instruments();
-      this.instruments.mesh.position.set(0,seat.y-.54,seat.z);
+      this.instruments.mesh.position.set(seat.x-DRIVER_X,seat.y-.54,seat.z);
       this.body.add(this.instruments.mesh);
-      this.wheel = new THREE.Mesh(steeringWheel(),this.trim);
-      this.wheel.position.set(DRIVER_X,seat.y+WHEEL.y-.54,seat.z+WHEEL.z);
-      this.wheel.rotation.x = WHEEL.rake;
-      this.body.add(this.wheel);
-      this.alloy = trimMaterial(this.lamp,undefined,this.registration);
-      const wheel = model==='van' || model==='bus' || model==='scooter' ? 'spoke' : profiles[model].wheel;
-      this.wheels = new THREE.InstancedMesh(alloyWheel(wheel), this.alloy, 4);
-      this.wheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.wheels.castShadow = this.wheels.receiveShadow = true;
-      splitDepth(this.wheels);
-      this.group.add(this.wheels);
-      this.wheels.boundingSphere = new THREE.Sphere(new THREE.Vector3(0,.35,0),2.2);
-      if (wheel==='blade') {
-        this.calipers=new THREE.InstancedMesh(caliper,this.alloy,4);
-        this.calipers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        this.calipers.boundingSphere=this.wheels.boundingSphere;
-        this.calipers.receiveShadow=true;
-        this.group.add(this.calipers);
-      }
-      this.spin(0);
     }
+    this.wheel = new THREE.Mesh(steeringWheel(),this.trim);
+    this.wheel.position.set(seat.x,seat.y+WHEEL.y-.54,seat.z+WHEEL.z);
+    this.wheel.rotation.x = WHEEL.rake;
+    this.body.add(this.wheel);
+    this.alloy = trimMaterial(this.lamp,undefined,this.registration);
+    const wheel = model==='van' || model==='bus' ? 'spoke' : profiles[model].wheel;
+    this.wheels = new THREE.InstancedMesh(roadWheel(wheel,type==='bus',!fleet || wheel==='blade'), this.alloy, 4);
+    this.wheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.wheels.castShadow = this.wheels.receiveShadow = true;
+    splitDepth(this.wheels);
+    this.group.add(this.wheels);
+    this.wheels.boundingSphere = new THREE.Sphere(new THREE.Vector3(0,.35,0),type==='bus' ? 4.2 : 2.35);
+    if (wheel==='blade') {
+      this.calipers=new THREE.InstancedMesh(caliper,this.alloy,4);
+      this.calipers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.calipers.boundingSphere=this.wheels.boundingSphere;
+      this.calipers.receiveShadow=true;
+      this.group.add(this.calipers);
+    }
+    this.spin(0);
   }
   /** 主角留在场景根节点，座位跟随车身俯仰和侧倾，独立于轮胎的旋转。 */
   seatDriver(g: THREE.Group) {
-    const { y,z } = driverSeat(this.type);
-    g.position.set(DRIVER_X,y+seatLift(g.scale.y)-this.body.position.y,z)
+    const { x,y,z } = driverSeat(this.type);
+    g.position.set(x,y+seatLift(g.scale.y)-this.body.position.y,z)
       .applyQuaternion(this.body.quaternion).add(this.body.position)
       .applyQuaternion(this.group.quaternion).add(this.group.position);
     g.quaternion.copy(this.group.quaternion).multiply(this.body.quaternion);
   }
   private contact = new THREE.Vector3();
+  private get radius() { return this.type==='bus' ? BUS_RADIUS : TYRE_RADIUS; }
   private spin(steer: number, city?: City) {
     if (!this.wheels) return;
     // 阿克曼转向，内侧前轮比外侧多转一点。
@@ -312,12 +307,12 @@ export class CarMesh {
         const h = city.heightAt(q.x,q.z,position.y+.35);
         if (Math.abs(h-q.y)<.4) travel = clamp((h-q.y)/vertical,-.075,.047);
       }
-      this.transform.makeRotationFromEuler(this.euler).setPosition(x,TYRE_RADIUS+travel,z);
+      this.transform.makeRotationFromEuler(this.euler).setPosition(x,this.radius+travel,z);
       this.wheels.setMatrixAt(i,this.transform);
       if (this.calipers) {
         // 卡钳固定在转向节上，只随车轮转向、升降。
         this.euler.x=0;
-        this.transform.makeRotationFromEuler(this.euler).setPosition(x,TYRE_RADIUS+travel,z);
+        this.transform.makeRotationFromEuler(this.euler).setPosition(x,this.radius+travel,z);
         this.calipers.setMatrixAt(i,this.transform);
       }
     }
@@ -325,20 +320,42 @@ export class CarMesh {
     if (this.calipers) this.calipers.instanceMatrix.needsUpdate=true;
   }
   get braking() { return this.lamp.y > .5; }
+  private closing?:{side:number;amount:number;t:number};
+  get closingDoor() { return !!this.closing; }
+  door(side:number,amount:number) { this.panels?.door.open(side,amount); }
+  closeDoor(side:number,amount:number) {
+    this.door(side,amount);
+    this.closing={side,amount,t:0};
+  }
+  doorFrame(dt:number) {
+    const d=this.closing;
+    if (!d) return;
+    d.t+=dt;
+    this.door(d.side,d.amount*smooth(.37,0,d.t));
+    if (d.t>=.37) this.closing=undefined;
+  }
   setDamage(d?: Damage) {
     this.panels?.set(d);
     for (const {mesh,base} of this.surfaces) mesh.geometry = d ? panelGeometry(base) : base;
   }
   setColor(c: number) { this.paint.color.set(c); }
+  /** 近景车流没有独立的底盘模拟，直接读取路程，镜头远近切换时轮辐相位保持一致。 */
+  follow(distance:number, steer:number, braking:boolean) {
+    this.lamp.set(1,braking ? 1 : 0,0);
+    this.rotation=(distance/this.radius)%(2*Math.PI);
+    this.spin(steer);
+  }
   animate(distance: number, speed: number, state: Chassis, brake: boolean, steering = 0, city?: City) {
     this.lamp.set(1, state.braking || brake ? 1 : 0, speed < -.1 ? 1 : 0);
     if (this.scooter) { this.scooter.spin(distance,steering); return; }
     this.body.rotation.set(state.pitch, 0, state.roll);
     this.instruments?.update((speed < 0 ? -1 : 1)*Math.hypot(speed,state.lateral),state.pitch);
-    this.rotation = (this.rotation + distance / TYRE_RADIUS) % (2 * Math.PI);
+    this.rotation = (this.rotation + distance / this.radius) % (2 * Math.PI);
     this.spin(state.steer,city);
   }
   park(city?: City) {
+    this.closing=undefined;
+    this.door(1,0);
     this.lamp.set(0, 0, 0);
     this.scooter?.spin(0,0);
     this.body.rotation.set(0, 0, 0);
@@ -372,7 +389,7 @@ function distantCar(t: Model): G {
     parts.push(body(loft([[-l,w*.86,.3,belt-.04],[-end,w,.2,belt+.08],[end,w,.2,belt],[l,w*.83,.29,belt-.12]],.27,8)));
     const rz=-l*.96, fz=l*(t==='van' ? .53 : .94);
     parts.push(tag(loft([[-end,w*.8,belt,h-.1],[rz,w*.86,belt,h-.04],[fz,w*.86,belt-.02,h-.04],
-      [l*.99,w*.8,belt-.08,t==='bus' ? h-.12 : belt+.02]],.28,8),0x263340,8));
+      [l*.99,w*.8,belt-.08,t==='bus' ? h-.12 : belt+.02]],.28,8),0x263340,8+cabinLift(t)));
     parts.push(body(boxG(w*1.52,.085,fz-rz,0,h-.06,(rz+fz)/2)));
     for (const s of [-1,1]) {
       for (const a of [-1,1]) parts.push(tag(new THREE.CylinderGeometry(.39,.39,.23,8).rotateZ(Math.PI/2)
@@ -493,7 +510,7 @@ export class CarPool {
     this.mat.compose(pos, this.q.setFromEuler(this.e.set(pitch, yaw, bank)), this.one);
     mesh.setMatrixAt(i, this.mat);
     mesh.setColorAt(i, this.c.set(color));
-    lamp.setXYZ(i, lit ? 1 : 0, braking ? 1 : 0, (distance/TYRE_RADIUS)%(2*Math.PI));
+    lamp.setXYZ(i, lit ? 1 : 0, braking ? 1 : 0, (distance/(t==='bus' ? BUS_RADIUS : TYRE_RADIUS))%(2*Math.PI));
     if (near && t!=='scooter') reg.setXYZ(i,this.reg.x,this.reg.y,this.reg.z);
     if (damage && crush && locus) {
       const d = damage.depth, p = damage.at;
@@ -522,7 +539,7 @@ export class CarPool {
 export class ParkedCars {
   readonly parking = new StreetParking();
   private version = -1;
-  private pool = new CarPool(['sedan', 'suv', 'van'], 768);
+  private pool = new CarPool(['sedan', 'suv', 'van', 'taxi', 'bus'], 768);
   readonly group = this.pool.group;
   private contacts = new ContactShadows(192);
   constructor() { this.group.add(this.contacts.mesh); }
@@ -534,10 +551,10 @@ export class ParkedCars {
     this.last.x = Infinity;
   }
   remove(t: number) { if (this.tiles.delete(t)) this.last.x = Infinity; }
-  private addCar(x:number, y:number, z:number, yaw:number, code:number, pitch:number, bank:number, slot:number, damage?:Damage) {
-    const type = parkedType(code), [hl, hw] = CAR_SIZE[type];
+  private addCar(x:number, y:number, z:number, yaw:number, type:CarType, color:number, pitch:number, bank:number, key:number, damage?:Damage) {
+    const [hl, hw] = CAR_SIZE[type];
     this.contacts.add(x, y, z, yaw, pitch, bank, hw + .47, hl + .41);
-    this.pool.add(type,x,y,z,yaw,pitch,bank,streetColor(code),false,false,slot,damage);
+    this.pool.add(type,x,y,z,yaw,pitch,bank,color,false,false,key,damage);
   }
   update(cam: THREE.Vector3) {
     if (this.version === this.parking.version && cam.distanceToSquared(this.last) < 4 ** 2) return;
@@ -545,8 +562,10 @@ export class ParkedCars {
     this.last.copy(cam);
     this.pool.begin(cam);
     this.contacts.begin(cam);
-    for (const { x,y,z,yaw,code,pitch,bank,slot,damage } of this.parking.parked) {
-      if ((x-cam.x)**2 + (z-cam.z)**2 <= 350**2) this.addCar(x,y,z,yaw,code,pitch,bank,slot,damage);
+    for (const car of this.parking.parked) {
+      const {x,y,z,yaw,pitch,bank,damage}=car;
+      if ((x-cam.x)**2 + (z-cam.z)**2 <= 350**2)
+        this.addCar(x,y,z,yaw,streetType(car),streetPaint(car),pitch,bank,streetKey(car),damage);
     }
     const changed = this.parking.changed;
     for (const { data, ox, oz } of this.tiles.values()) {
@@ -555,7 +574,8 @@ export class ParkedCars {
         if ((x - cam.x) ** 2 + (z - cam.z) ** 2 > 350 ** 2) continue;
         const slot = slotAt(x,z);
         if (changed && this.parking.vacant(slot)) continue;
-        this.addCar(x,data[i+1],z,data[i+3],data[i+4],data[i+5],data[i+6],slot);
+        const code=data[i+4];
+        this.addCar(x,data[i+1],z,data[i+3],parkedType(code),streetColor(code),data[i+5],data[i+6],slot);
       }
     }
     this.pool.end();

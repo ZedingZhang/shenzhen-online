@@ -1,6 +1,7 @@
 // 可驾驶的小面包车。货厢和驾驶室分开，轮拱与车门留下实际的开口。
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { cabinLift } from './glass';
+import { doorPanel, hinge, joinPanels } from './carDoor';
 import { boxG, loft, surface, tag, type G } from './geometry';
 import type { Shell } from './sedan';
 import { plateParts } from './plates';
@@ -12,7 +13,7 @@ export function van(): Shell {
   const paint: G[] = [], trim: G[] = [], windows: G[] = [];
   const metal = (g:G) => paint.push(tag(g,0xffffff));
   const part = (g:G, color=0x232931, lamp=0) => trim.push(tag(g,color,lamp));
-  const pane = (g:G) => windows.push(tag(g,0x1c2a36,8));
+  const pane = (g:G) => windows.push(tag(g,0x1c2a36,8+cabinLift('van')));
   // 货厢、顶棚、车头和仪表台前围。
   metal(loft([[-2.69,.828,.749,1.97],[-2.62,.928,.718,2.045],[-2.5,.95,.728,2.08],
     [.21,.95,.729,2.08],[.417,.926,.714,2.05]],.145));
@@ -33,14 +34,17 @@ export function van(): Shell {
     // 门窗、A 柱、后视镜和把手。
     const a = [.848,1.935,1.449], b = [.909,1.117,2.139];
     pane(surface([[[.917*s,1.098,.394],[.889*s,1.941,.394]],[[.91*s,1.098,2.126],[.848*s,1.935,1.45]]],s < 0));
+    doorPanel(windows.at(-1)!,s);
     line(a,b,.057,true);
     line([.923,1.11,.398],[.892,1.937,.398],.048,true);
+    const start=trim.length;
     line([.919,1.108,.397],[.914,1.108,2.118],.024);
     line([.924,1.12,1.761],[.889,1.535,1.761],.016);
     line([.907,1.11,1.831],[1.051,1.241,1.823],.037);
     part(boxG(.15,.234,.123,s*1.055,1.284,1.821));
     part(boxG(.13,.201,.014,s*1.055,1.288,1.757),0x698194,8);
     part(boxG(.024,.045,.187,.949*s,.989,.612));
+    for (let i=start;i<trim.length;i++) doorPanel(trim[i],s);
     part(boxG(.019,.056,2.618,.95*s,.744,-1.16));
     part(boxG(.014,.046,.221,.957*s,.988,.073));
     part(boxG(.012,.016,2.46,.951*s,1.733,-1.13),0x777a82);
@@ -65,7 +69,9 @@ export function van(): Shell {
       part(surface(arch.map(([,y,w]) => [[s*.648,.204,w],[s*.648,y,w]]),s<0));
     }
     metal(surface(lip.map(([x,y,z]) => [[x,y,z],[s*.936,.974,z],[s*.914,1.114,z]]),s<0));
-    part(boxG(.05,.639,1.726,s*.867,.762,1.254));
+    doorPanel(paint.at(-1)!,s,.34,hinge('van'));
+    part(boxG(.05,.639,1.39,s*.867,.762,1.091));
+    doorPanel(trim.at(-1)!,s);
     // 前后组合灯。
     part(boxG(.37,.157,.076,s*.64,.757,2.662));
     part(boxG(.3,.092,.073,s*.639,.771,2.679),0xf6f5e5,1);
@@ -80,6 +86,6 @@ export function van(): Shell {
   part(boxG(.941,.238,.053,0,.653,2.692));
   for (let i=0;i<3;i++) part(boxG(.902,.015,.04,0,.584+i*.061,2.712),0x6f818c);
   trim.push(...plateParts('van',true));
-  shell = [mergeGeometries(paint)!,mergeGeometries(trim)!,mergeGeometries(windows)!];
+  shell = [joinPanels(paint),joinPanels(trim),joinPanels(windows)];
   return shell;
 }

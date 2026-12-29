@@ -1,13 +1,13 @@
 // 动态车轮和合入车流的静态车轮使用同一套轮圈图案。局部外侧为 +X。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { TYRE_RADIUS } from '../actors/dynamics';
-import { CAR_AXLES } from './vehicleSize';
+import { BUS_RADIUS, TYRE_RADIUS } from '../actors/dynamics';
+import { BUS_AXLES, CAR_AXLES } from './vehicleSize';
 import { type Point, type WheelStyle } from './carDesign';
 import { loft, surface, tag, type G } from './geometry';
 
 // 车流轮辐标记里同时保存轴心 z，轮胎保持在原接地点，只有轮圈随里程旋转。
-export const HUB_TAG=16;
+export const HUB_TAG=18;
 const wheels = new Map<string,G>();
 export const caliper=tag(loft([[.118,.011,-.061,.061],[.145,.018,-.081,.081],
   [.175,.017,-.07,.07],[.188,.013,-.045,.045]],.46,8).translate(.073,0,0),0xb2221d);
@@ -84,13 +84,25 @@ export function alloyWheel(style: WheelStyle = 'split', rolling = true) {
   return wheel;
 }
 
+export function roadWheel(style:WheelStyle, bus:boolean, rolling=true) {
+  if (!bus) return alloyWheel(style,rolling);
+  const key='bus'+Number(rolling);
+  let wheel=wheels.get(key);
+  if (!wheel) {
+    const k=BUS_RADIUS/TYRE_RADIUS;
+    wheel=alloyWheel('spoke',rolling).clone().scale(1.31,k,k);
+    wheels.set(key,wheel);
+  }
+  return wheel;
+}
+
 export function fixedWheels(style: WheelStyle, axles=CAR_AXLES) {
-  return placeWheels(alloyWheel(style,false),axles);
+  return placeWheels(roadWheel(style,axles===BUS_AXLES,false),axles);
 }
 
 function placeWheels(wheel:G, axles:typeof CAR_AXLES) {
   return [axles.front,axles.rear].flatMap(z=>[-1,1].map(s=>{
-    const g=wheel.clone().rotateY(s>0 ? 0 : Math.PI).translate(s*axles.halfTrack,TYRE_RADIUS,z);
+    const g=wheel.clone().rotateY(s>0 ? 0 : Math.PI).translate(s*axles.halfTrack,axles===BUS_AXLES ? BUS_RADIUS : TYRE_RADIUS,z);
     const tags=g.getAttribute('glow').array;
     for (let i=0;i<tags.length;i++) if (tags[i]===HUB_TAG) tags[i]+=z;
     return g;

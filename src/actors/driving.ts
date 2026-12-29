@@ -6,8 +6,12 @@ import { grip, plantFoot } from './grip';
 // 以司机髋部为原点。方向盘网格、握点和驾驶姿势共用尺寸，+X 是车内左侧。
 export const DRIVER_X = .395;
 export const WHEEL = { radius:.173, y:.432, z:.408, rake:.34 };
-const sedan = { y:.455,z:.082 }, suv = { y:.625,z:.095 }, van = { y:.872,z:.96 };
-export const driverSeat = (type: CarType) => type === 'van' ? van : type === 'suv' ? suv : sedan;
+const seats = {
+  sedan: { x:DRIVER_X,y:.455,z:.082 }, suv: { x:DRIVER_X,y:.625,z:.095 },
+  taxi: { x:DRIVER_X,y:.565,z:.082 }, van: { x:DRIVER_X,y:.872,z:.96 },
+  bus: { x:.658,y:1.141,z:4.12 },
+};
+export const driverSeat = (type: CarType) => seats[type==='scooter' ? 'sedan' : type];
 export const seatLift = (height: number) => (1-height)*.54;
 export const wheelTurn = (steer: number) => -steer*1.32;
 

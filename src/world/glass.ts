@@ -1,6 +1,11 @@
 // 从车旁的真实建筑轮廓中提取一圈墙面。玻璃像素只查两次表，不用六台反射相机。
 import * as THREE from 'three';
 import type { City } from './city';
+import { driverSeat } from '../actors/driving';
+import type { AutoType } from './vehicleSize';
+
+// 实例批次用玻璃标记的小数位传递驾驶座高度，头枕和司机轮廓跟随不同车型。
+export const cabinLift=(type:AutoType)=>.1+driverSeat(type).y-driverSeat('sedan').y;
 
 const N = 512, radius = 240, angle = 2 * Math.PI / N;
 const dx = Float32Array.from({ length: N }, (_, i) => Math.sin((i + .5) * angle));

@@ -100,6 +100,8 @@ export class Player {
   onStep: (run: boolean) => void = () => {}; onLand: () => void = () => {}; onCrash: (v: number, car: boolean) => void = () => {}; onWater: () => void = () => {};
   readonly body = new VehicleBody();
   readonly contacts: VehicleContacts;
+  /** 自动走到车门时仍走正常的步行、地形和碰撞逻辑。 */
+  approach?: {x:number; z:number; yaw?:number; boarding?:boolean};
   readonly walker: Walker = walkerAt(this.pos,this.yaw,1);
   private landed = false;
   private fallenBike?: FallenBike;
@@ -157,6 +159,7 @@ export class Player {
     this.fallenBike = this.slidingRide = undefined;
   }
   private resetMotion() {
+    this.approach=undefined;
     this.parkFallenBike();
     this.walker.reaction = undefined;
     this.walker.vx = this.walker.vz = 0;
@@ -186,32 +189,40 @@ export class Player {
     this.human.group.visible = true;
     this.sync();
   }
-  /** 优先从左边下车，避开墙、车流、树干、水面及桥边落差。 */
-  dismount(force = false): Ride | null {
-    const r = this.ride;
-    if (!r) return null;
-    const d = r.kind === 'car' ? 1.66 : 0.8, ux = Math.sin(this.yaw), uz = Math.cos(this.yaw);
-    const C = this.w.city, door = r.kind === 'car' ? driverSeat(r.type).z/d : 0;
-    let safe = false;
-    for (const [side, along] of [[1,door],[-1,door],[1,0],[-1,0], [1, -.8], [-1, -.8], [1, .8], [-1, .8], [0, 1.85], [0, -1.85], [1,1.4], [-1,1.4], [1,-1.4], [-1,-1.4]]) {
-      const x = this.pos.x + (uz * side + ux * along) * d, z = this.pos.z + (-ux * side + uz * along) * d;
-      const y = C.heightAt(x, z, this.pos.y);
-      const q = { x, z };
-      if (this.contacts.people.some(p => Math.abs(p.y-y)<1.5 && (p.x-x)**2+(p.z-z)**2 < (p.r+.34)**2)) continue;
-      if (this.blocked(x, z) || Math.abs(y - this.pos.y) > 0.68 || C.resolve(q, y, .32) || this.w.solids.push(q, y, .32) || this.traffic.push(q, y, .32)) continue;
-      if (C.ray(this.pos.x, this.pos.y + 1, this.pos.z, x, y + 1, z) < 1) continue;
-      this.pos.set(x, y, z);
-      safe = true;
-      break;
+  /** 司机与玩家共用下车位置检测。公交优先从右前门下，普通汽车优先左侧。 */
+  exitPoint(pos:{x:number;y:number;z:number},yaw:number,type:CarType,pitch=0,doorSide?:number) {
+    const C=this.w.city, ux=Math.sin(yaw), uz=Math.cos(yaw);
+    const [hl,hw]=CAR_SIZE[type], bus=type==='bus', car=type!=='scooter';
+    const d=bus ? hw+.7 : car ? 1.66 : .8, door=car ? driverSeat(type).z : 0;
+    const first=bus ? -1 : 1;
+    // 司机下车必须从正在打开的前门离开，不能在被堵住时瞬移到车尾。
+    const places=doorSide ? [[doorSide*d,door+(bus ? .18 : -.12)]] : [[first*d,door],[-first*d,door],[d,0],[-d,0],[d,-.8*d],[-d,-.8*d],
+      [d,.8*d],[-d,.8*d],[0,hl+.69],[0,-hl-.69],[d,hl],[-d,hl],[d,-hl],[-d,-hl]];
+    for (const [side,along] of places) {
+      const x=pos.x+uz*side+ux*along, z=pos.z-ux*side+uz*along;
+      const base=pos.y-along*Math.tan(pitch), y=C.heightAt(x,z,base), q={x,z};
+      if (this.contacts.people.some(p=>Math.abs(p.y-y)<1.5 && (p.x-x)**2+(p.z-z)**2<(p.r+.34)**2)) continue;
+      if (this.blocked(x,z) || Math.abs(y-base)>.68 || C.resolve(q,y,.34) ||
+          this.w.solids.push(q,y,.34) || this.traffic.push(q,y,.34)) continue;
+      if (C.ray(pos.x,pos.y+1,pos.z,x,y+1,z)<1 ||
+          this.w.solids.ray(pos.x,pos.y+.65,pos.z,x-pos.x,y-pos.y,z-pos.z,.06)<1) continue;
+      return new THREE.Vector3(x,y,z);
     }
-    if (!safe && !force) return null;
+    return null;
+  }
+  dismount(force = false): Ride | null {
+    const r=this.ride;
+    if (!r) return null;
+    const exit=this.exitPoint(this.pos,this.yaw,r.type,r.pitch);
+    if (exit) this.pos.copy(exit);
+    else if (!force) return null;
     r.park(this.w);
     this.ride = null;
     this.human.action = 'move';
     this.resetMotion();
     if (r.kind === 'car') {
       this.human.group.visible = true;
-      this.human.update(0,0,footGround(C,this.pos,this.yaw,this.human.group.scale.y));
+      this.human.update(0,0,footGround(this.w.city,this.pos,this.yaw,this.human.group.scale.y));
     }
     this.sync();
     return r;
@@ -225,7 +236,7 @@ export class Player {
     }
     if (this.helmet) this.helmet.visible = motor;
     // 入座时放下背包，手指合拢握盘。只给主角按需生成一次，换车时复用。
-    this.human.mesh.geometry = this.driving
+    this.human.mesh.geometry = this.driving || this.approach?.boarding
       ? this.seated ??= buildHumanGeometry({ ...this.look,bag:null },0,true) : this.normal;
     g.position.copy(this.pos);
     g.rotation.set(0, this.yaw, this.lean);
@@ -427,10 +438,24 @@ export class Player {
   }
   private walk(dt: number, ax: number, ay: number, input: Input, camYaw: number, sprintKey: boolean, brake: boolean) {
     const moving = ax!==0 || ay!==0, slow = input.keys.has('KeyC') || input.keys.has('ControlLeft');
-    const dir = camYaw+Math.atan2(-ax,ay), C = this.w.city;
-    this.lean = damp(this.lean, 0, 10, dt); const run = sprintKey && !this.exhausted && moving, tgt = moving ? (slow ? 1.45 : run ? 6.6 : 3.7) * (0.72 + 0.28 * this.energyFactor) : 0; this.speed = damp(this.speed, tgt, tgt > this.speed ? 7 : 11, dt); if (moving) this.yaw = dampAngle(this.yaw, dir, 12, dt); if (!this.frozen && this.jumpBuffer > 0 && this.grounded) { this.vy = 4.7; this.grounded = false; this.jumpBuffer = 0; }
+    const C = this.w.city, target=this.approach;
+    this.lean = damp(this.lean, 0, 10, dt);
+    let dir=this.yaw;
+    if (target) {
+      const x=target.x-this.pos.x, z=target.z-this.pos.z, d=Math.hypot(x,z);
+      dir=Math.atan2(x,z);
+      this.speed=Math.min(3.7,d*13,d/dt);
+      this.yaw=dampAngle(this.yaw,target.yaw ?? dir,16,dt);
+    } else {
+      const run = sprintKey && !this.exhausted && moving;
+      const tgt = moving ? (slow ? 1.45 : run ? 6.6 : 3.7) * (.72 + .28 * this.energyFactor) : 0;
+      this.speed = damp(this.speed, tgt, tgt > this.speed ? 7 : 11, dt);
+      if (moving) this.yaw = dampAngle(this.yaw,camYaw+Math.atan2(-ax,ay),12,dt);
+      dir=this.yaw;
+    }
+    if (!this.frozen && this.jumpBuffer > 0 && this.grounded) { this.vy = 4.7; this.grounded = false; this.jumpBuffer = 0; }
     this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
-    const vx = Math.sin(this.yaw)*this.speed, vz = Math.cos(this.yaw)*this.speed;
+    const vx = Math.sin(dir)*this.speed, vz = Math.cos(dir)*this.speed;
     this.endurance(dt,sprintKey && !brake && moving);
     this.move(vx * dt, vz * dt); const g = C.heightAt(this.pos.x, this.pos.z, this.pos.y);
     if (this.grounded) { if (g < this.pos.y - 0.7) this.grounded = false; else this.pos.y = damp(this.pos.y, g, 18, dt); } if (!this.grounded) { this.pos.y += this.vy * dt - 6.75 * dt * dt; this.vy -= 13.5 * dt; this.airT += dt; if (this.pos.y <= g && this.vy <= 0) { this.pos.y = g; this.grounded = true; if (this.airT > 0.25) this.onLand(); this.airT = 0; this.vy = 0; } } this.human.air = this.grounded ? 0 : this.airT;
@@ -571,7 +596,11 @@ export class FollowCam {
     }
     if (this.driverView) return this.cockpit(dt,input,p,s);
     if (input.enabled) { this.yaw -= input.dx * s; this.pitch = clamp(this.pitch + input.dy * s, -0.72, 1.25); this.dist = clamp(this.dist * Math.pow(1.13, input.wheel), 1.5, 14); if (input.dx || input.dy) this.idle = 0; else this.idle += dt; }
-    if (p.ride && this.idle > (car ? 0.7 : 1.2) && Math.abs(p.speed) > 2) this.yaw = dampAngle(this.yaw, p.speed < 0 && car ? this.yaw : p.yaw, car ? 2.6 : 1.3, dt); if (car && this.idle > 1.5) this.pitch = damp(this.pitch, 0.2, 0.8, dt);
+    // 长车从右前门切换到跟车镜头，关门时先转向车后，避免镜头横穿路边树丛。
+    const boardingBus=p.ride?.type==='bus' && p.ride.mesh?.closingDoor;
+    if (p.ride && this.idle > (car ? .7 : 1.2) && (Math.abs(p.speed)>2 || boardingBus))
+      this.yaw = dampAngle(this.yaw, p.speed<0 && car ? this.yaw : p.yaw, car ? 2.6 : 1.3, dt);
+    if (car && this.idle > 1.5) this.pitch = damp(this.pitch,.2,.8,dt);
     this.k = damp(this.k, car ? 1 : 0, 5, dt); const height = car ? CAR_SIZE[p.ride!.type][2]+.04 : 1.5;
     // 只追踪身体重心，不随翻滚转动。倒地时抬高视角，给车身和滑行动作留出空间。
     const r = p.reaction, scale = p.human.group.scale.y;
@@ -591,7 +620,7 @@ export class FollowCam {
       if (this.orbit && Math.abs(across)<d*.56) this.yaw += this.orbit*dt*1.35;
     } else this.orbit = 0;
     const pitch = this.pitch+Math.max(0,.52-this.pitch)*this.framing;
-    const dist = this.dist + (p.ride ? (car ? 3 : 1.2) : 0)+Math.max(0,5.5+1.6*this.splitView-this.dist)*this.framing;
+    const dist = this.dist + (p.ride ? (car ? p.ride.type==='bus' ? 10.4 : 3 : 1.2) : 0)+Math.max(0,5.5+1.6*this.splitView-this.dist)*this.framing;
     if (!r) this.framed = undefined;
     else if (this.framed!==r && !input.dx) this.impactView(p,r,hy,pitch,dist);
     this.shoulder = damp(this.shoulder,r ? 0 : .35,14,dt);

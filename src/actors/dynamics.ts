@@ -1,16 +1,19 @@
 // 米、秒、弧度。车辆坐标 +Z 向前，+X 向左。渲染层只读取这些状态。
 import { clamp, damp, smooth } from '../util/math';
-import { CAR_MASS, VAN_AXLES, type CarType } from '../world/vehicleSize';
+import { BUS_AXLES, CAR_MASS, VAN_AXLES, type CarType } from '../world/vehicleSize';
 
 export const WHEELBASE = 2.84;
 export const PLAYER_AXLES = { front: WHEELBASE / 2, rear: -WHEELBASE / 2, halfTrack: .798 };
-export const playerAxles = (type: CarType) => type === 'van' ? VAN_AXLES : PLAYER_AXLES;
+export const playerAxles = (type: CarType) => type==='bus' ? BUS_AXLES : type==='van' ? VAN_AXLES : PLAYER_AXLES;
 export const TYRE_RADIUS = 0.34;
-// 三种可驾驶车型。平路极速 km/h、轮上功率 kW、起步牵引力 N、风阻系数与迎风面积的乘积 m²。
+export const BUS_RADIUS = .48;
+// 平路极速 km/h、轮上功率 kW、起步牵引力 N、风阻系数与迎风面积的乘积 m²。
 const DRIVES = {
   sedan: { top:210, power:151, force:8350, drag:.61 },
   suv:   { top:195, power:160, force:8850, drag:.86 },
   van:   { top:160, power:115, force:6680, drag:1.39 },
+  taxi:  { top:145, power:110, force:6410, drag:.84 },
+  bus:   { top:85, power:230, force:24800, drag:5.3 },
 };
 const MAX_BRAKE = 11.8, GRAVITY = 9.81;
 const traction = (soft:boolean,wet:number) => (soft ? .66 : 1)*(1-.3*clamp(wet));
@@ -37,13 +40,13 @@ export class Chassis {
   /** 单轨模型，先算纵向附着力，再给转向分配剩余抓地力。步长不超过 1/120 秒。 */
   step(dt: number, v: number, ax: number, ay: number, hand: boolean, wet: number, soft: boolean, slope: number, type: CarType = 'sedan', power = 1) {
     const grip = traction(soft,wet);
-    const spec = DRIVES[type==='van' || type==='suv' ? type : 'sedan'];
+    const spec = DRIVES[type==='scooter' ? 'sedan' : type];
     const mass = CAR_MASS[type], speed = Math.abs(v), top = spec.top/3.6;
     const axles = playerAxles(type), wheelbase = axles.front-axles.rear;
     // 滚阻与车重成正比，空气阻力随车速平方增加。
     const resistance = .014*GRAVITY+.5*1.225*spec.drag*speed*speed/mass;
     const braking = ay * v < 0;
-    const brakeForce = (hand ? MAX_BRAKE : 9.5) * grip;
+    const brakeForce = (hand ? MAX_BRAKE : 9.5) * grip * (type==='bus' ? .68 : 1);
     let next = v;
     this.shiftDelay = Math.max(0, this.shiftDelay - dt);
     if (ay >= 0) this.shiftDelay = 0;

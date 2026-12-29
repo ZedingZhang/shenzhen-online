@@ -2,12 +2,15 @@
 import * as THREE from 'three';
 import { CRUSH, type Damage } from './damage';
 import { CAR_SIZE, type CarType } from './vehicleSize';
+import { Door, animateDoor } from './carDoor';
 
 export class PanelState {
+  door:Door;
   depth = new THREE.Vector4(0,0,0,0);
   at = new THREE.Vector4(0,0,0,0);
   size: THREE.Vector2;
   constructor(type: CarType) {
+    this.door=new Door(type);
     const [hl,hw] = CAR_SIZE[type];
     this.size = new THREE.Vector2(hw,hl);
   }
@@ -127,6 +130,7 @@ export function crumple<T extends THREE.Material>(material:T, state?: PanelState
   material.customProgramCacheKey = () => key;
   material.onBeforeCompile = function(shader, renderer) {
     original.call(this,shader,renderer);
+    if (state) animateDoor(shader,state.door);
     if (state) Object.assign(shader.uniforms,{
       crush:{value:state.depth}, locus:{value:state.at}, shellSize:{value:state.size},
     });

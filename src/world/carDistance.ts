@@ -1,5 +1,6 @@
 // 远景保留相同的车顶、前后悬、肩高和灯形。整车约两百多个三角面，无牌照和内饰。
 import * as THREE from 'three';
+import { cabinLift } from './glass';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { profiles, type Passenger, type Point } from './carDesign';
 import { CAR_AXLES, CAR_SIZE } from './vehicleSize';
@@ -10,7 +11,7 @@ export function distantShell(model: Passenger) {
   const {type,shoulder,nose,front,rear,roof}=profiles[model];
   const [l,w]=CAR_SIZE[type], [tail,hip,mid,fin]=shoulder, parts:G[]=[];
   const body=(g:G)=>parts.push(tag(g,0xffffff,-1));
-  const glass=(g:G)=>parts.push(tag(g,0x263440,8));
+  const glass=(g:G)=>parts.push(tag(g,0x263440,8+cabinLift(type)));
   const floor=type==='suv' ? .229 : .184;
   const flank: Point[]=[[-l,w-.18,tail],[-l+.18,w-.049,tail],[rear,w-.028,hip],[0,w-.025,mid],
     [front,w-.025,fin],[l-.22,w-.047,shoulder[4]],[l,w-.175,nose]];

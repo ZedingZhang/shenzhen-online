@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { DRIVER_X, driverSeat, WHEEL } from '../actors/driving';
 import { boxG, loft, tag, type G } from './geometry';
 import type { CarType } from './vehicleSize';
+import { joinPanels } from './carDoor';
 
 const GRAPHITE = 0x1d222b, LEATHER = 0x41434a, METAL = 0x929fa8, SCREEN = 0x132539;
 const cabins = new Map<CarType,G>();
@@ -12,7 +13,7 @@ let wheel: G | undefined;
 export function cabin(type: CarType) {
   const cached = cabins.get(type);
   if (cached) return cached;
-  const pieces: G[] = [], van = type === 'van', { y,z } = driverSeat(type);
+  const pieces: G[] = [], bus = type==='bus', van = type==='van' || bus, { y,z } = driverSeat(type);
   const part = (g:G,c=GRAPHITE,lamp=0) => pieces.push(tag(g,c,lamp));
   const box = (w:number,h:number,d:number,x:number,y:number,z:number,c=GRAPHITE,lamp=0) =>
     part(boxG(w,h,d,x,y,z),c,lamp);
@@ -21,6 +22,7 @@ export function cabin(type: CarType) {
       [h,w*.82,-.047,.047]],.46,16).rotateX(-Math.PI/2-.14).translate(x,y,z),c);
   };
   for (const s of [-1,1]) {
+    if (bus && s<0) continue;
     const x = s*DRIVER_X;
     part(loft([[-.18,.241,-.23,-.066],[.2,.248,-.237,-.071],[.399,.227,-.23,-.064]],.32,16).translate(x,0,0),LEATHER);
     leather(.244,.562,x,-.052,-.153,GRAPHITE);
@@ -32,8 +34,6 @@ export function cabin(type: CarType) {
     leather(.146,.203,x,.535,-.231,LEATHER);
     if (!van) {
       leather(.156,.193,x,.468,-1.174,LEATHER);
-      box(.066,.324,1.19,s*.825,.152,-.12);
-      box(.043,.028,.48,s*.78,.218,.042,METAL);
     }
     // 出风口和横贯中控的饰条。
     box(.156,.077,.019,s*.652,.294,.604,0x090d11);
@@ -69,7 +69,7 @@ export function cabin(type: CarType) {
   box(.315,.149,.015,0,.416,.536,SCREEN);
   box(.002,.108,.002,.045,.416,.526,0x395471);
   box(.187,.005,.002,-.049,.367,.526,0x3a516b);
-  const geometry = mergeGeometries(pieces)!.translate(0,y,z);
+  const geometry = joinPanels(pieces).translate(driverSeat(type).x-DRIVER_X,y,z);
   cabins.set(type,geometry);
   return geometry;
 }
