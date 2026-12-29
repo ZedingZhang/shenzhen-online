@@ -4302,3 +4302,46 @@ test('地图中的车道数与路宽相符，分方向车道保留到运行时',
   const length = n => drive.filter(r=>r.kind===4 && r.oneway && r.lanes===n).reduce((s,r)=>s+r.len,0);
   assert.ok(length(2)>length(1)*5);
 });
+
+test('对向单行线路面重叠时，两条路在重叠正中合画一道双黄线', async () => {
+  const { Nav } = await load('world/nav');
+  const { divider, neighbors } = await load('world/roadOverlap');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  const tiles = new Map();
+  let checked = 0;
+  for (const r of city.roads.filter(r=>r.name==='创业二路' && r.oneway && !r.deck)) {
+    let s = 0;
+    for (let i=0; i<r.p.length/2-1; i++) {
+      const L = Math.hypot(r.p[i*2+2]-r.p[i*2],r.p[i*2+3]-r.p[i*2+1]), start = s;
+      s += L;
+      const middle = divider(city,neighbors(city,r,i),r,i);
+      if (!middle || L<30 || start<40 || s>r.len-40) continue;
+      const off = middle.at(.5);
+      if (off===undefined) continue;
+      assert.ok(off<-1.2 && off>-r.w/2+.3);
+      const q = nav.pose(r,start+L/2,1,off,{});
+      const t = city.tileOf(q.x,q.z);
+      if (!tiles.has(t)) tiles.set(t,buildTile(city,t).marks);
+      const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+      // 分界线两侧各一根黄线，正中留空。
+      for (const [d,yellow] of [[-.14,true],[0,false],[.14,true]]) {
+        const found = markAt(tiles.get(t),q.x-q.uz*d-ox,q.z+q.ux*d-oz);
+        assert.equal(found,yellow,`道路 ${r.id} 在 ${q.x},${q.z} 偏 ${d} 米`);
+      }
+      checked++;
+    }
+  }
+  assert.ok(checked>=4,String(checked));
+});
+
+/** 标线网格在某点是否为黄色 */
+function markAt({pos,idx,index,col},x,z) {
+  const tri = idx ?? index;
+  for (let k=0; k<tri.length; k+=3) {
+    const [a,b,c] = [tri[k]*3,tri[k+1]*3,tri[k+2]*3];
+    const side = (i,j) => (pos[j]-pos[i])*(z-pos[i+2])-(pos[j+2]-pos[i+2])*(x-pos[i]);
+    const u = side(a,b), v = side(b,c), w = side(c,a);
+    if ((u>=0 && v>=0 && w>=0) || (u<=0 && v<=0 && w<=0)) if (col[a+2]<col[a]*.5) return true;
+  }
+  return false;
+}

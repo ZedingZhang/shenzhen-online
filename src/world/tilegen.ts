@@ -3,7 +3,7 @@ import { CAR_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, parkedPose }
 import { ShapeUtils, Vector2 } from 'three';
 import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Deck, type Road } from './city';
 import { deckHeight, deckPlane, laneCount, laneEdges, lineOffset, type DeckSeg, type Point } from './roadShape';
-import { lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
+import { divider, lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
 import { clamp, hash2, makeRng } from '../util/math';
 
 /** 地面材质里额外的面：路缘石、石砌护岸、混凝土桥体 */
@@ -430,7 +430,7 @@ export function junctionCuts(city: City,r: Road): Junction[] {
 
 function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,z1: number,deck?: Deck) {
   const lines = laneLines(r);
-  if (!lines.length) return;
+  if (!lines.length && !(r.oneway && r.kind!==K.service && r.kind!==K.living)) return;
   const cuts = junctionCuts(city,r), p = r.p, side = r.side!, pad = r.w;
   let station = 0;
   for (let i=0; i<(deck?.b ?? p.length/2-1); i++) {
@@ -461,6 +461,8 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
       const a = corner(t,left), b = corner(t,right), c = corner(u,right), d = corner(u,left);
       m.poly([a[0],a[2],b[0],b[2],c[0],c[2],d[0],d[2]],col,span);
     };
+    const middle = divider(city,near,r,i), steps = Math.ceil(L/3);
+    const centers = middle ? Array.from({length:steps+1},(_,j)=>middle.at(j/steps)) : [];
     const gaps: Interval[] = [];
     for (const [a,b,main] of cuts) {
       if (a<station && b>start) gaps.push([a-start,b-start]);
@@ -469,7 +471,8 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
       for (const dir of [1,-1]) {
         const at = dir>0 ? a-.4 : b+.4;
         if ((dir<0 && r.oneway) || at<3 || at>r.len-3 || at+.2<=start || at-.2>=station) continue;
-        const left = laneEdges(r,dir,0)[0]+(r.oneway ? 0 : .25), right = r.w/2-(r.oneway ? .4 : .25);
+        const center = middle?.at(clamp((at-start)/L));
+        const left = center===undefined ? laneEdges(r,dir,0)[0]+(r.oneway ? 0 : .25) : center+.25, right = r.w/2-(r.oneway ? .4 : .25);
         const width = right-left, offset = dir*(left+right)/2;
         paint(Math.max(0,(at-.2-start)/L),Math.min(1,(at+.2-start)/L),offset-width/2,offset+width/2,WHT,true);
       }
@@ -478,6 +481,10 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
       const blocked: Interval[] = gaps.map(([a,b])=>[fraction(a,off),fraction(b,off)]);
       const edge = Math.abs(off)>r.w/2-.45;
       overlaps(city,near,r,point(0,off),point(1,off),edge?'edge':'lane',blocked);
+      // 落到对向一侧、或离分界线放不下一辆车的车道线不画。
+      if (!edge) centers.forEach((c,j)=>{
+        if (c!==undefined && off<c+1.2) blocked.push([(j-.5)/steps,(j+.5)/steps]);
+      });
       visible(blocked,(lo,hi)=>{
         const draw = (a: number,b: number) => paint(a,b,off-.065,off+.065,col);
         if (!dash) { draw(lo,hi); return; }
@@ -485,6 +492,29 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
         for (let s=Math.floor((start+lo*L)/6)*6; s<start+hi*L; s+=6) {
           draw(Math.max(lo,(s-start)/L),Math.min(hi,(s+2.4-start)/L));
         }
+      });
+    }
+    // 对向两条路各画双黄线中靠自己的一根。
+    if (middle) for (let j=0; j<steps; j++) {
+      let t = j/steps, u = (j+1)/steps, from = centers[j], to = centers[j+1];
+      if (from===undefined && to===undefined) continue;
+      if (from===undefined || to===undefined) {
+        // 重叠从这一小段中间开始，二分到起点，与单侧边线相接。
+        let known = from===undefined ? u : t, empty = from===undefined ? t : u, value = (from ?? to)!;
+        for (let n=0; n<6; n++) {
+          const half = (known+empty)/2, c = middle.at(half);
+          if (c===undefined) empty = half; else { known = half; value = c; }
+        }
+        if (from===undefined) { t = known; from = value; } else { u = known; to = value; }
+      }
+      if ((u-t)*L<.01) continue;
+      const a = from!+.14, b = to!+.14, blocked: Interval[] = gaps.map(([x,y])=>[(fraction(x,a)-t)/(u-t),(fraction(y,a)-t)/(u-t)]);
+      const p0 = point(t,a), p1 = point(u,b);
+      overlaps(city,middle.rest,r,p0,p1,'edge',blocked);
+      visible(blocked,(lo,hi)=>{
+        const corner = (s: number,w: number) => point(t+(u-t)*s,a+(b-a)*s+w);
+        const q = [corner(lo,-.065),corner(lo,.065),corner(hi,.065),corner(hi,-.065)];
+        m.poly(q.flatMap(v=>[v[0],v[2]]),YEL,span);
       });
     }
   }

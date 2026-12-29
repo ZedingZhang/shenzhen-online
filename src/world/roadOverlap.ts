@@ -120,6 +120,44 @@ export function overlaps(city: City, near: Strip[], own: Road | undefined, a: Po
   }
 }
 
+/**
+ * 两条对向单行线画得过近、路面连成一片时，分界线取重叠部分的正中。
+ * 返回本段 t 处分界线相对本路中线的偏移，没有重叠时无值。
+ */
+export function divider(city: City, near: Strip[], r: Road, i: number) {
+  const p = r.p, k = i*2, side = r.side!, span = r.spans?.[i];
+  const dx = p[k+2]-p[k], dz = p[k+3]-p[k+1], length = Math.hypot(dx,dz);
+  const facing = r.oneway ? near.filter(({r:q,i:j}) => {
+    if (q===r || !q.oneway || q.kind===K.service || !!q.spans?.[j]!==!!span) return false;
+    const ux = q.p[j*2+2]-q.p[j*2], uz = q.p[j*2+3]-q.p[j*2+1];
+    return dx*ux+dz*uz<-.94*length*Math.hypot(ux,uz);
+  }) : [];
+  if (!facing.length) return;
+  const at = (t: number) => {
+    const x = p[k]+dx*t, z = p[k+1]+dz*t;
+    const sx = side[k]+(side[k+2]-side[k])*t, sz = side[k+1]+(side[k+3]-side[k+1])*t;
+    let gap = Infinity, middle: number | undefined;
+    for (const {r:q,i:j} of facing) {
+      // 沿本路断面向左求与对向中线的交点。断面在折点处共享，分界线前后相接。
+      const ax = q.p[j*2]-x, az = q.p[j*2+1]-z, ux = q.p[j*2+2]-q.p[j*2], uz = q.p[j*2+3]-q.p[j*2+1];
+      const det = sx*uz-sz*ux;
+      if (Math.abs(det)<1e-6) continue;
+      const off = -(ax*uz-az*ux)/det, v = (ax*sz-az*sx)/det;
+      if (v<-.001 || v>1.001 || off<=0 || off>=gap || off>=(r.w+q.w)/2-.64) continue;
+      const mine = (off+(r.w-q.w)/2)/2;
+      if (Math.min(mine,off-mine)<1.2) continue;
+      if (span) {
+        const y = span.a[1]+(span.b[1]-span.a[1])*t, other = deckHeight(q.spans![j]!,x-sx*off,z-sz*off);
+        if (other===null || Math.abs(other-y)>1.3) continue;
+      }
+      gap = off;
+      middle = -mine;
+    }
+    return middle;
+  };
+  return {at,rest:near.filter(s=>!facing.some(q=>q.r===s.r))};
+}
+
 /** 取裁剪区间的补集，按里程顺序输出连续段。 */
 export function visible(cuts: Interval[], emit: (a: number,b: number)=>void) {
   let start = 0;
