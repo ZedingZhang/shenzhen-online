@@ -220,6 +220,8 @@ export class World {
   private wanted(x: number, z: number): number[] { const C = this.city, R = this.near, o: number[] = [], i0 = Math.floor((x - R - C.bounds[0]) / C.tile), i1 = Math.floor((x + R - C.bounds[0]) / C.tile), j0 = Math.floor((z - R - C.bounds[1]) / C.tile), j1 = Math.floor((z + R - C.bounds[1]) / C.tile); for (let j = Math.max(0, j0); j <= Math.min(C.nz - 1, j1); j++) for (let i = Math.max(0, i0); i <= Math.min(C.nx - 1, i1); i++) { const t = j * C.nx + i; if (this.dist(t, x, z) < R) o.push(t); } return o.sort((a, b) => this.dist(a, x, z) - this.dist(b, x, z)); }
   /** 某点周围的瓦片是否就绪 */
   ready(x: number, z: number, r = 120) { return this.wanted(x, z).every((t) => this.dist(t, x, z) > r || this.tiles.has(t)); }
+  /** 要装的街区都已装好 */
+  get settled() { return !this.queue.length && !this.pending.size && !this.incoming.length; }
   /** 传送先取到落脚点的地表，再卸载出发地。断网时仍能在原地继续玩。 */
   prepareArrival(x: number, z: number) {
     return this.blocks.ensure(this.wanted(x,z).filter(t => this.dist(t,x,z) <= 120));

@@ -158,6 +158,7 @@ export class Game {
     if (s.order) this.jobs.restore(s.order);
     else if (s.destination !== undefined) this.setDest(s.destination);
     else this.questTarget();
+    this.replan();
     // 部分旧档写在任务推进之前，读回后立即对齐已满足的条件。
     if (!fresh) this.check();
     if (fresh) { const d = this.dest!, q = this.nav.route(this.player.pos.x, this.player.pos.z, d.x, d.z, 'foot').pts, t = q.find((p) => Math.hypot(p[0] - this.player.pos.x, p[1] - this.player.pos.z) > 14) ?? q[1]; this.player.yaw = Math.atan2(t[0] - this.player.pos.x, t[1] - this.player.pos.z); const o = { x: this.player.pos.x + Math.sin(this.player.yaw) * 6, z: this.player.pos.z + Math.cos(this.player.yaw) * 6 }; this.world.city.resolve(o, this.player.pos.y, 0.4); this.world.solids.push(o, this.player.pos.y, 0.4); this.player.place(o.x, o.z, this.player.yaw); this.cam.face(this.player.yaw, this.player); await this.intro(); }
@@ -199,6 +200,8 @@ export class Game {
     return r;
   }
   /** 传送：等目的地周围的街区装好再亮起来。 */
+  /** 目的地周围的街区已经装完，黑场可以揭开。 */
+  readonly settled = () => this.world.settled;
   async goTo(x: number, z: number, yaw = 0, level?: number) {
     const w = this.world;
     try {
@@ -233,6 +236,7 @@ export class Game {
     const p = w.solids.arrival(x,z,yaw,level);
     this.player.place(p.x,p.z,yaw,p.y);
     this.cam.face(yaw,this.player);
+    if (this.running) this.replan(); // 读档时目的地还没定，由 begin 来算
     return true;
   }
   save(quiet = true) {
@@ -393,7 +397,7 @@ export class Game {
       const d = this.homeDoor.get(s.home!)!;
       if (this.player.ride) this.leaveRide(true);
       await this.goTo(d.x+d.nx*1.2, d.z+d.nz*1.2, Math.atan2(d.nx,d.nz));
-    }, 700);
+    }, 700, this.settled);
     this.ui.banner(`第 ${s.day} 天`, `${WEEK[weekday(s.day)]} · ${tempOf(s.day, s.hour)}℃`);
     this.check();
     this.save();
@@ -618,20 +622,25 @@ export class Game {
       }
     }
   }
+  /** 从当前位置重新规划到目的地的路线。长途要算几十毫秒，换区和读档时在黑场里先算好。 */
+  private replan() {
+    const d = this.dest;
+    if (!d) return;
+    const p = this.player.pos, mode = this.mode();
+    this.stale = false;
+    this.routeT = this.lost = 0;
+    this.routeMode = mode;
+    this.route = this.nav.route(p.x,p.z,d.x,d.z,mode).pts.slice(1);
+    this.routeX = Infinity;
+    this.lastPoint = [p.x,p.z];
+  }
   private navigate(dt: number, live: boolean) {
     const p = this.player.pos, d = this.dest;
     if (d && live) {
       this.routeT -= dt;
       const near = Math.hypot(d.x-p.x,d.z-p.z), mode = this.mode();
       if (mode !== this.routeMode || this.lost > 1.2 || (!this.route.length && near > 30 && this.routeT < -3)) this.stale = true;
-      if (this.stale) {
-        this.stale = false;
-        this.routeT = this.lost = 0;
-        this.routeMode = mode;
-        this.route = this.nav.route(p.x,p.z,d.x,d.z,mode).pts.slice(1);
-        this.routeX = Infinity;
-        this.lastPoint = [p.x,p.z];
-      }
+      if (this.stale) this.replan();
       const driving = mode === 'car', bike = mode === 'bike', path = this.route;
       const gap = driving ? 9 : bike ? 2.7 : 1.22;
       const dist = (q: [number,number]) => Math.hypot(q[0]-p.x,q[1]-p.z);
@@ -769,7 +778,7 @@ export class Game {
       this.roadDistance = this.world.city.nearestRoad(p.pos.x, p.pos.z, 90, q => q.kind <= 4)?.d ?? 90;
     }
     this.audio.motor(p.ride && p.ride.kind !== 'bike' && !this.ui.busy ? p.speed : null, this.input.axis()[1] > 0 ? 1 : 0); this.audio.update(dt, { night: this.world.sky.night, rain: this.world.sky.rain, indoor: false, sheltered, road: this.roadDistance, crowd: 0, speed: p.driving ? 0 : Math.abs(p.speed) }); if (!this.s.flags.ending && this.s.quest === 13 && !this.busy && !this.ui.busy && Math.hypot(p.pos.x + 3474, p.pos.z - 3328) < 70) void this.ending(); }
-  private async faint() { if (this.busy) return; this.busy = true; const s = this.s; if (this.player.ride) this.leaveRide(true); this.jobs.cancel(true); const fee = Math.min(s.money, 260); await this.ui.fade('眼前一黑……', async () => { s.money -= fee; this.pass(240, true); s.sat = Math.max(s.sat, 45); s.energy = Math.max(s.energy, 50); add(s, 'mood', -15); const d = this.homeDoor.get(s.home ?? 'hostel')!; await this.goTo(d.x + d.nx * 1.5, d.z + d.nz * 1.5, 0); }, 900); await this.ui.talk('陈姨', ['可算醒了！路人把你扶回来的。', `医药费 ¥${Math.round(fee)} 我帮你垫了，从你账上走的。命比工作要紧，听见没有？`]); this.busy = false; }
+  private async faint() { if (this.busy) return; this.busy = true; const s = this.s; if (this.player.ride) this.leaveRide(true); this.jobs.cancel(true); const fee = Math.min(s.money, 260); await this.ui.fade('眼前一黑……', async () => { s.money -= fee; this.pass(240, true); s.sat = Math.max(s.sat, 45); s.energy = Math.max(s.energy, 50); add(s, 'mood', -15); const d = this.homeDoor.get(s.home ?? 'hostel')!; await this.goTo(d.x + d.nx * 1.5, d.z + d.nz * 1.5, 0); }, 900, this.settled); await this.ui.talk('陈姨', ['可算醒了！路人把你扶回来的。', `医药费 ¥${Math.round(fee)} 我帮你垫了，从你账上走的。命比工作要紧，听见没有？`]); this.busy = false; }
   /** 结局的镜头：从山顶升起，慢慢摇过后海和深圳湾 */
   private cine = 0;
   private cineFrame() { const c = this.engine.camera, t = this.cine, k = 1 - Math.exp(-t * 0.35), a = Math.min(2, 1.5 + t * 0.02), p = this.player.pos, X = p.x + 14 * k, Y = p.y + 3 + 55 * k, Z = p.z - 6 * k; c.position.set(X, Y, Z); c.lookAt(X + Math.sin(a) * 100, Y - 7, Z + Math.cos(a) * 100); c.updateMatrixWorld(); }

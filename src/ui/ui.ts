@@ -105,8 +105,8 @@ export class UI {
     this.loadEl.querySelector('.arrival')!.append(retry);
     retry.focus();
   }
-  /** 黑场：淡出 → 执行 → 淡入 */
-  async fade(text: string, mid: () => void | Promise<void>, hold = 250) {
+  /** 黑场：淡出 → 执行 → 淡入。给了 ready 就多等一会儿，直到它返回 true，最多 1.5 秒。 */
+  async fade(text: string, mid: () => void | Promise<void>, hold = 250, ready?: () => boolean) {
     this.fadeEl.textContent = text;
     this.fadeEl.classList.add('on');
     this.suspend();
@@ -114,6 +114,7 @@ export class UI {
       await this.wait(380);
       await mid();
       await this.wait(hold);
+      for (let i = 0; ready && !ready() && i < 50; i++) await this.wait(30);
     } finally {
       this.fadeEl.classList.remove('on');
       if (!this.busy) this.resume();

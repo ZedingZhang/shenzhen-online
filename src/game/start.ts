@@ -15,7 +15,7 @@ export async function title(g: Game): Promise<void> {
       continue;
     }
     if (r === 'load' && d) {
-      await g.ui.fade('回到深圳', () => g.begin(d,false));
+      await g.ui.fade('回到深圳', () => g.begin(d,false), undefined, g.settled);
       return;
     }
     if (d && !(await g.ui.confirm('重新来过？', `现有进度（${info}）会在新游戏第一次保存时被覆盖。`, '重新来过', '取消'))) continue;
@@ -26,7 +26,7 @@ export async function title(g: Game): Promise<void> {
       intro = g.begin(s,true);
       // 开场对白需要在黑场结束后操作。加载失败时让错误交给启动页显示。
       while (!g.running) await Promise.race([intro,g.ui.wait(50)]);
-    }, 500);
+    }, 500, g.settled);
     await intro;
     return;
   }

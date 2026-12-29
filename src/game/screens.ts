@@ -163,7 +163,7 @@ export class Screens {
         g.audio.metro();
         g.pass(min);
         g.s.metro++;
-      }, 900);
+      }, 900, g.settled);
     } finally { g.busy = false; }
     if (!arrived) {
       g.ui.toast('目的地地图未能加载，仍在原站，未扣费。请联网后重试','bad');
@@ -171,7 +171,6 @@ export class Screens {
     }
     g.ui.banner(`${to} · ${exit.ref} 口`, `${hhmm(g.s.hour)} 到站`);
     g.check();
-    if (g.dest) g.setDest(g.dest);
     g.save();
   }
 

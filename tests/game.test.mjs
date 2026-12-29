@@ -2330,7 +2330,8 @@ test('开路边车保留租车和导航，行驶中不能跳车，读档时坐�
   const ui = {showHud(){},toast(){},prompt(){}};
   const g = Object.assign(Object.create(Game.prototype),{
     player:p,world:p.w,bikes:[],npcs:[],ui,cam:new FollowCam(new PerspectiveCamera()),drawRare:async()=>{},
-    audio:{click(){},carDoor(){},motor(){}},check(){},setDest(d){this.dest=d;},
+    audio:{click(){},carDoor(){},motor(){}},check(){},setDest(d){this.dest=d;this.stale=true;},
+    nav:{route:(...q)=>({pts:[[q[0],q[1]],[q[2],q[3]]]})},
     goTo:async (x,z,yaw,y)=>{p.place(x,z,yaw,y);return true;},
   });
   g.jobs = new Jobs(g);
@@ -2338,6 +2339,9 @@ test('开路边车保留租车和导航，行驶中不能跳车，读档时坐�
   Object.assign(s,{x:11.6,z:0,money:0,car:{at:{x:25,z:0,y:0,yaw:0},until:2,color:0x7ea6c4},
     destination:{x:10,z:78,name:'自选目的地'}});
   await g.begin(s,false);
+  // 路线在黑场里就算好，画面亮起后的第一帧不用再算。
+  assert.equal(g.stale,false);
+  assert.deepEqual(g.route,[[10,78]]);
   const rental = g.car;
   const act = g.vehicleAction();
   assert.equal(act.key,'F');
@@ -4434,4 +4438,21 @@ test('寻路草稿反复使用不串线，提前查完挡路的楼也不改变�
   fresh.scout(Infinity);
   assert.deepEqual([...trips].reverse().map(t => fresh.route(...t)).reverse(),first);
   assert.deepEqual(trips.map(t => nav.route(...t)),first);
+});
+
+test('黑场等目的地街区装完再揭开，一直装不完时到上限也会揭开', async () => {
+  const {UI} = await load('ui/ui');
+  const run = async ready => {
+    const on = new Set(), waits = [];
+    const ui = {fadeEl:{classList:{add:c=>on.add(c),remove:c=>on.delete(c)}},suspend(){},resume(){},busy:false,
+      wait:async ms=>{assert.ok(on.has('on'));waits.push(ms);}};
+    await UI.prototype.fade.call(ui,'到站',()=>{},250,ready);
+    assert.ok(!on.has('on'));
+    return waits;
+  };
+  assert.deepEqual(await run(),[380,250]);
+  assert.deepEqual(await run(()=>true),[380,250]);
+  let left = 3;
+  assert.deepEqual(await run(()=>!left--),[380,250,30,30,30]);
+  assert.equal((await run(()=>false)).reduce((a,b)=>a+b),380+250+1500);
 });
