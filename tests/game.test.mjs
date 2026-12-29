@@ -35,7 +35,7 @@ const { CarPool, CAR_TYPES, ParkedCars } = await load('world/vehicles');
 function flatCity() {
   return {
     tile: 384, nx: 4, nz: 4, bounds: [-768, -768, 768, 768],
-    buildingsIn: () => [], resolve: () => false, heightAt: () => 0, ground: () => 0, surface: () => Surf.Road,
+    buildingsIn: () => [], resolve: () => false, heightAt: () => 0, ground: () => 0, surface: () => Surf.Road, lane: () => false,
     deckAt: () => null, ceilingAt: () => Infinity, ray: () => 1, wet: () => false,
   };
 }
@@ -838,14 +838,14 @@ test('道路退界只裁掉伸进街道的一侧，保留高架下建筑、雨�
   assert.equal(clearStreetFronts(map),0);
 });
 
-async function streetCrowd(city,solids,model) {
+async function streetCrowd(city,solids,model,count = 6) {
   const { Peds } = await load('world/peds'), { Nav } = await load('world/nav');
   const nav = new Nav(city), cam = new PerspectiveCamera();
   const people = Array.from({length:14},() => ({
     near:model ?? new BoxGeometry(),mid:new BoxGeometry(),far:new BoxGeometry(),height:1,
   }));
-  const crowd = new Peds(city,nav,people,6,1,solids);
-  crowd.setMax(6);
+  const crowd = new Peds(city,nav,people,count,1,solids);
+  crowd.setMax(count);
   crowd.density = 0;
   const tick = (x,z,dt=1/30) => crowd.update(dt,x,city.ground(x,z),z,cam,{cars:[]},{r:.4,v:0});
   return { crowd, nav, tick };
@@ -1064,6 +1064,45 @@ test('南头文化街两个方向的行人绕过树干并走过楼角，保持�
     }
   }
   crowd.list.forEach((p,i) => assert.ok(i<3 ? p.z > -1680 : p.z < -1703));
+});
+
+test('行人不走机动车道，只从斑马线过街，没有斑马线的街角沿人行道转弯', async t => {
+  const random = Math.random;
+  t.after(() => { Math.random = random; });
+  Math.random = makeRng(7);
+  const city = City.from(...mapFiles(),false);
+  let walked = 0, crossed = 0, turned = 0;
+  // 桃园是双向分开的大路口，世界之窗的步道节点落在路中央。
+  for (const name of ['桃园','世界之窗']) {
+    const [x,z] = city.station(name).ent[0], solids = new Solids(city);
+    for (let t=0; t<city.nx*city.nz; t++) {
+      const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+      if (Math.hypot(Math.max(ox-x,0,x-ox-city.tile),Math.max(oz-z,0,z-oz-city.tile)) > 150) continue;
+      const tile = buildTile(city,t);
+      city.raster.set(t,tile.raster);
+      solids.add(tile,ox,oz);
+    }
+    const { crowd, tick } = await streetCrowd(city,solids,undefined,50);
+    crowd.density = 1;
+    const roads = new Map();
+    for (let i=0; i<40*20; i++) {
+      tick(x,z,.05);
+      if (i%5) continue;
+      for (const p of crowd.list) {
+        if (!p.on) { roads.delete(p); continue; }
+        if (roads.has(p) && roads.get(p) !== p.e.r.id) turned++;
+        roads.set(p,p.e.r.id);
+        if (Math.abs(p.y-city.ground(p.x,p.z)) > .6) continue;
+        walked++;
+        if (city.surface(p.x,p.z) !== Surf.Road) continue;
+        const r = city.nearestRoad(p.x,p.z,30,r => r.kind < 15 && r.kind !== 7 && r.kind !== 8);
+        if (!r || r.d > r.r.w/2-.1) continue;
+        assert.ok(city.nearestRoad(p.x,p.z,2.3,r => r.crossing),`${name} ${p.x.toFixed(1)},${p.z.toFixed(1)}`);
+        crossed++;
+      }
+    }
+  }
+  assert.ok(walked > 8000 && crossed > 20 && turned > 15,`${walked} ${crossed} ${turned}`);
 });
 
 test('行人遇到楼墙会绕行，走不通就掉头，碰撞阻止移动时脚步和速度同时停止', async () => {

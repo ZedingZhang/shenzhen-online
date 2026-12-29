@@ -1,7 +1,7 @@
 // 瓦片几何生成：在工作线程里把矢量地图变成顶点数组。坐标都相对瓦片（或区块）左上角。
 import { CAR_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, parkedPose } from './vehicleSize';
 import { ShapeUtils, Vector2 } from 'three';
-import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, inRing, type Building, type Deck, type Road } from './city';
+import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, ZEBRA, inRing, type Building, type Deck, type Road } from './city';
 import { deckHeight, deckPlane, laneCount, laneEdges, lineOffset, type DeckSeg, type Point } from './roadShape';
 import { divider, lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
 import { clamp, hash2, makeRng } from '../util/math';
@@ -710,7 +710,7 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
         const ax = r.p[i-2], az = r.p[i-1], dx = r.p[i]-ax, dz = r.p[i+1]-az, L = Math.hypot(dx,dz);
         if (!r.deck?.[i/2-1]) for (let a=Math.ceil(s/.95)*.95-s; a<L; a+=.95) {
           const x = ax+dx*a/L, z = az+dz*a/L;
-          if (In(x,z) && S(x,z)===Surf.Road) m.bar(x,z,dx/L,dz/L,.48,3.8,WHT);
+          if (In(x,z) && S(x,z)===Surf.Road) m.bar(x,z,dx/L,dz/L,.48,ZEBRA,WHT);
         }
         s += L;
       }

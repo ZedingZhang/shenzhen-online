@@ -1,5 +1,5 @@
 // 远距离用道路图，近处绕行停着的车、灯杆、树和建筑转角。行驶中的车仍需玩家避让。
-import { Surf, type City } from './city';
+import type { City } from './city';
 import type { Solids } from './solids';
 import { pushBox, pushBody } from './collision';
 import type { VehicleBody } from './vehiclePhysics';
@@ -26,7 +26,7 @@ export class FootPath {
   open(x: number, z: number, radius: number, avoidRoad = false) {
     this.q.x = x; this.q.z = z;
     const C = this.city, y = C.ground(x,z);
-    if (avoidRoad && C.surface(x,z) === Surf.Road) return false;
+    if (avoidRoad && C.lane(x,z)) return false;
     if (C.wet(x,z) || C.resolve(this.q,y,radius) || this.solids.push(this.q,y,radius)) return false;
     const a = this.blockingCar;
     if (a && Math.abs(a.y-y)<1.5 && pushBody(this.q,radius,a)) return false;

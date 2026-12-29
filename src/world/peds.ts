@@ -15,7 +15,10 @@ import { pushBody } from './collision';
 import type { VehicleBody } from './vehiclePhysics';
 import { skipHidden } from '../engine/sceneGraph';
 
-interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; dodge: number; body?: Block; path: [number,number][] }
+interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; seek: number; dodge: number; body?: Block; path: [number,number][] }
+interface Opening { e: Edge; dir: number; side: number; t: number }
+/** 路口处从路中央的节点到街角人行道的最远距离 */
+const CORNER = 26;
 const LOOKS = 14, CAPS = 260, UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a];
 export interface PedModel {
   near: THREE.BufferGeometry; mid: THREE.BufferGeometry; far: THREE.BufferGeometry; height: number;
@@ -49,7 +52,7 @@ export class Peds {
     this.mesh = new CrowdMesh(mid, far, mid.map(() => Math.ceil(CAPS / LOOKS) + 6), CAPS, this.geos[0]); this.group.add(this.mesh.group);
     skipHidden(this.group);
     for (let i=0;i<rigs;i++) this.addRig();
-    for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0, scan: 0, dodge: 0, path: [] }); }
+    for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0, scan: 0, seek: 0, dodge: 0, path: [] }); }
   }
   private addRig() {
     const h = new Human(this.geos[this.rigs.length % LOOKS],1);
@@ -75,16 +78,40 @@ export class Peds {
   private offset(p: Ped, r: Road) { return r.kind >= CAR_KINDS ? p.lat * Math.max(0.2, r.w / 2 - 0.45) : r.kind === K.living ? p.side * (r.w / 2 - 0.5) : p.side * (r.w / 2 + (r.kind <= 3 ? 3 : r.kind === 4 ? 2.3 : 1.7) + p.lat * (r.kind <= 4 ? 0.55 : 0.25)); }
   private spawn(px: number, pz: number, near: boolean) {
     const p = this.list.slice(0, this.n).find((k) => !k.on); if (!p || !this.cand.length) return; const e = this.cand[Math.floor(Math.random() * this.cand.length)]; p.side = Math.random() < 0.5 ? 1 : -1; p.lat = Math.random() * 2 - 1; const dir = Math.random() < 0.5 ? 1 : -1, t = e.s0 + Math.random() * e.len, off = this.offset(p, e.r) * (e.r.kind < CAR_KINDS ? dir : 1), q = this.nav.pose(e.r, t, dir, off, this.q), d = Math.hypot(q.x - px, q.z - pz); if (d > 130 || d < (near ? 7 : 28)) return;
-    const y = Number.isNaN(q.y) ? this.city.heightAt(q.x, q.z, this.city.ground(q.x, q.z) + 0.3) : q.y; this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 75 && this.fr.intersectsSphere(this.sp)) return; const s = this.city.surface(q.x, q.z); if (s === Surf.Water || s === Surf.Sea || (s === Surf.Road && e.r.kind < CAR_KINDS && e.r.kind !== K.living) || this.blocked(q.x,q.z,y,.34)) return;
+    const y = Number.isNaN(q.y) ? this.city.heightAt(q.x, q.z, this.city.ground(q.x, q.z) + 0.3) : q.y; this.sp.center.set(q.x, y + 1, q.z); if (!near && d < 75 && this.fr.intersectsSphere(this.sp)) return; const s = this.city.surface(q.x, q.z); if (s === Surf.Water || s === Surf.Sea || this.barred(e.r,q) || this.blocked(q.x,q.z,y,.34)) return;
     p.path.length = 0;
     p.dodge = 0;
-    p.scan = 0;
+    p.scan = p.seek = 0;
     if (e.r.kind < CAR_KINDS) p.side *= dir; Object.assign(p, { on: true, e, dir, t, x: q.x, z: q.z, y, yaw: Math.atan2(q.ux, q.uz), v: 1, wait: 0 });
   }
   private blocked(x: number, z: number, y: number, radius: number) {
     const q = this.probe;
     q.x = x; q.z = z;
     return this.city.resolve(q,y,radius) || this.solids.push(q,y,radius);
+  }
+
+  /** 不能落脚的路点：机动车道、大路中间的隔离带，以及桥面以外的半空。桥上的步道不看桥下的地面。 */
+  private barred(r: Road, q: At) {
+    const C = this.city, sidewalk = r.kind < CAR_KINDS && r.kind !== K.living;
+    if (!Number.isNaN(q.y)) {
+      const deck = C.deckAt(q.x,q.z,q.y);
+      if (deck) return sidewalk && C.roads[deck.road].kind < CAR_KINDS;
+      if (sidewalk && q.y-C.ground(q.x,q.z) > 1.6) return true;
+    }
+    return C.lane(q.x,q.z) || (sidewalk && C.surface(q.x,q.z) === Surf.Median);
+  }
+  /** 直接走过去不会踏上机动车道。已经在车道里的人可以先走出来。 */
+  private reachable(p: Ped, q: At) {
+    const C = this.city;
+    if (Math.abs(p.y-C.ground(p.x,p.z)) > 1) return true;
+    const dx = q.x-p.x, dz = q.z-p.z, n = Math.ceil(Math.hypot(dx,dz)/.5);
+    let out = !C.lane(p.x,p.z);
+    for (let i=1; i<=n; i++) {
+      const lane = C.lane(p.x+dx*i/n,p.z+dz*i/n);
+      if (lane && out) return false;
+      if (!lane) out = true;
+    }
+    return out;
   }
 
   private exits(e: Edge, node: number) {
@@ -104,19 +131,64 @@ export class Peds {
     p.path.length = 0;
   }
 
-  /** 走到节点后换路；掉头时保持在原来一侧。 */
+  /** 从路口能走到的人行道和步道。道路图的节点在路中央，要找到各条路上不踩车道就能到达的第一个落脚点。 */
+  private openings(p: Ped, node: number) {
+    const found: Opening[] = [], seen = new Set<Edge>([p.e]), queue: [number,number][] = [[node,0]];
+    // 斑马线的尽头不一定接着步道，也可以走上所跨道路的人行道。
+    if (p.e.r.crossing) queue.push([node === p.e.n0 ? p.e.n1 : p.e.n0,0]);
+    const side = p.side;
+    for (let i=0; i<queue.length; i++) {
+      const [from,depth] = queue[i];
+      for (const e of this.exits(p.e,from)) {
+        if (seen.has(e)) continue;
+        seen.add(e);
+        const n = found.length, dir = e.n0 === from ? 1 : -1, start = dir > 0 ? e.s0 : e.s1;
+        const span = Math.min(e.len,CORNER), car = e.r.kind < CAR_KINDS;
+        for (const s of car ? [1,-1] : [side]) {
+          p.side = s;
+          let first = 0;
+          if (!car) {
+            // 从路边走上步道时，在离人最近的一点接入，不先走到路中央的节点。
+            let near = Infinity;
+            for (let a=0; a<=span; a++) {
+              const q = this.nav.pose(e.r,start+dir*a,dir,this.offset(p,e.r),this.q);
+              const d = Math.hypot(q.x-p.x,q.z-p.z);
+              if (!a && d < 3) break;
+              if (d < near) { near = d; first = a; }
+            }
+            if (e.r.crossing && !first && near < Infinity) continue;
+          }
+          for (let a=first; a<=span; a++) {
+            const q = this.nav.pose(e.r,start+dir*a,dir,this.offset(p,e.r),this.q);
+            if (Math.hypot(q.x-p.x,q.z-p.z) > CORNER || this.barred(e.r,q) || !this.reachable(p,q)) continue;
+            found.push({ e,dir,side:s,t:start+dir*a });
+            if (e.r.crossing && first) found.push({ e,dir:-dir,side:s,t:start+dir*a });
+            break;
+          }
+        }
+        // 大路口由几段很短的路拼成，中间没有人行道，继续找到对面的街角。
+        if (found.length === n && e.len < CORNER && depth < 2) queue.push([dir > 0 ? e.n1 : e.n0,depth+1]);
+      }
+    }
+    p.side = side;
+    // 过街时一直走到对面，不在路中间折回。
+    const ahead = p.e.r.crossing ? found.filter(o => o.e.r.crossing) : [];
+    return ahead.length ? ahead : found;
+  }
+
+  /** 走到节点或车道边后换路；掉头时保持在原来一侧。 */
   private turn(p: Ped) {
-    const node = p.dir > 0 ? p.e.n1 : p.e.n0;
-    const options = this.exits(p.e,node);
-    if (!options.length || Math.random() < .04) {
-      p.t = p.dir > 0 ? p.e.s1 : p.e.s0;
+    const end = p.dir > 0 ? p.e.s1 : p.e.s0;
+    // 困在一小块路面里时先原路折返，过几秒再找出口，不在每帧重复查找。
+    const look = Math.abs(end-p.t) < CORNER && p.seek <= 0 && (p.e.r.crossing || Math.random() >= .04);
+    const options = look ? this.openings(p,p.dir > 0 ? p.e.n1 : p.e.n0) : [];
+    if (!options.length) {
+      if (look) p.seek = 3;
+      p.t = clamp(p.t,p.e.s0,p.e.s1);
       this.reverse(p);
       return;
     }
-    const e = options[Math.floor(Math.random() * options.length)];
-    p.dir = e.n0 === node ? 1 : -1;
-    p.e = e;
-    p.t = p.dir > 0 ? e.s0 : e.s1;
+    Object.assign(p,options[Math.floor(Math.random() * options.length)]);
   }
 
   private target(p: Ped) {
@@ -131,15 +203,21 @@ export class Peds {
     }
     for (let i=0; ; i++) {
       const q = this.nav.pose(p.e.r,p.t,p.dir,this.offset(p,p.e.r),this.q);
-      if (i === 10 || Math.hypot(q.x-p.x,q.z-p.z) >= 1.6) return q;
-      p.t += p.dir * .4;
-      if (p.dir > 0 ? p.t >= p.e.s1 : p.t <= p.e.s0) this.turn(p);
+      const barred = this.barred(p.e.r,q);
+      if (i === 10 || (!barred && Math.hypot(q.x-p.x,q.z-p.z) >= 1.6)) return q;
+      if (!barred) p.t += p.dir * .4;
+      if (barred || (p.dir > 0 ? p.t >= p.e.s1 : p.t <= p.e.s0)) {
+        const { e,dir } = p;
+        this.turn(p);
+        // 掉头后从车道边退回来，否则下一个路点仍在车道里。
+        if (barred && p.e === e && p.dir !== dir) p.t = clamp(p.t+p.dir*2,e.s0,e.s1);
+      }
     }
   }
 
   private reroute(p: Ped) {
     const { e, dir } = p, off = this.offset(p,e.r), C = this.city;
-    const sidewalk = e.r.kind < CAR_KINDS && e.r.kind !== K.living && C.surface(p.x,p.z) !== Surf.Road;
+    const sidewalk = !C.lane(p.x,p.z);
     p.wait = 0;
     p.path.length = 0;
     // 原目标可能就在楼里，先沿同一侧找一个能重新接回的路点，只做一次短距离搜索。
@@ -203,9 +281,10 @@ export class Peds {
   }
 
   private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number, traffic: Traffic, car?: VehicleBody) {
-    let q = this.target(p);
     const C = this.city;
     p.scan -= dt;
+    p.seek -= dt;
+    let q = this.target(p);
     if (this.searches > 0 && (p.wait > .3 || (p.scan <= 0 && !p.path.length))) {
       p.scan = .4 + p.k*.012;
       if (Math.abs(p.y-C.ground(p.x,p.z)) < .6 &&
@@ -255,6 +334,10 @@ export class Peds {
     const other = md < 40 && traffic.cars.length && traffic.push(o,p.y,.36);
     if ((carHit || other) && (C.resolve(o,p.y,.3) || this.solids.push(o,p.y,.3) ||
         (other && car && Math.abs(p.y-car.y)<1.5 && pushBody(o,.35,car)))) {
+      o.x = p.x; o.z = p.z;
+    }
+    // 让路和绕行时也不走下路沿，躲车除外。
+    if (!dodge && !carHit && !other && Math.abs(p.y-C.ground(p.x,p.z)) < .6 && C.lane(o.x,o.z) && !C.lane(p.x,p.z)) {
       o.x = p.x; o.z = p.z;
     }
     const moved = Math.hypot(o.x-p.x,o.z-p.z);

@@ -2,7 +2,7 @@
 import { clamp } from '../util/math';
 import { readInitialMapFile } from './tileBlocks';
 import { decodeHeights } from './mapPacking';
-import { deckHeight, deckSegment, prepareRoads, type DeckSeg } from './roadShape';
+import { K, deckHeight, deckSegment, prepareRoads, type DeckSeg } from './roadShape';
 export type { DeckSeg } from './roadShape';
 
 /** 地表类别，与 tools/build-map.mjs 的 C 一致 */
@@ -29,6 +29,8 @@ interface Json { bounds: Box; tile: number; cell: number; nx: number; nz: number
 export type CityFiles = [json: ArrayBuffer, terrain: ArrayBuffer, tiles: ArrayBuffer];
 
 export const CAR_KINDS = 15; // 道路种类 0..14 走汽车
+/** 斑马线的宽度 */
+export const ZEBRA = 3.8;
 export { K } from './roadShape';
 
 const EMPTY: readonly never[] = [];
@@ -167,6 +169,29 @@ export class City {
   tileOf(x: number, z: number) { const i = Math.floor((x - this.bounds[0]) / this.tile), j = Math.floor((z - this.bounds[1]) / this.tile); return i < 0 || j < 0 || i >= this.nx || j >= this.nz ? -1 : j * this.nx + i; }
   /** 脚下的地表类别；瓦片还没加载时按硬地处理 */
   surface(x: number, z: number): Surf { const t = this.tileOf(x, z), r = this.raster.get(t); if (!r) return Surf.Base; const lx = x - this.bounds[0] - (t % this.nx) * this.tile, lz = z - this.bounds[1] - Math.floor(t / this.nx) * this.tile; return r[Math.min(BRES - 1, Math.floor(lz)) * BRES + Math.min(BRES - 1, Math.floor(lx))]; }
+  /** 地面上行人不该走的机动车道。斑马线、生活街道和小区内部路除外。街区还没装好时分不清路面，也不能走。 */
+  lane(x: number, z: number) {
+    if (!this.raster.has(this.tileOf(x,z))) return true;
+    if (this.surface(x,z) !== Surf.Road) return false;
+    let shared = false, main = false;
+    for (const id of this.rGrid.near(x-3,z-3,x+3,z+3)) {
+      const r = this.roads[id], p = r.p, car = r.kind < CAR_KINDS;
+      if (!car && !r.crossing) continue;
+      const reach = car ? r.w/2+.2 : ZEBRA/2+.3;
+      for (let i=0; i+3<p.length; i+=2) {
+        if (r.deck?.[i/2]) continue;
+        const ex = p[i+2]-p[i], ez = p[i+3]-p[i+1], L2 = ex*ex+ez*ez;
+        if (L2<1e-6) continue;
+        const t = clamp(((x-p[i])*ex+(z-p[i+1])*ez)/L2);
+        if ((p[i]+ex*t-x)**2+(p[i+1]+ez*t-z)**2 > reach*reach) continue;
+        if (!car) return false;
+        if (r.kind===K.living || r.kind===K.service) shared = true;
+        else main = true;
+        break;
+      }
+    }
+    return main || !shared;
+  }
   /** 站在 (x,z)、脚高 y 时的落脚高度：能踩上桥面就算桥面 */
   heightAt(x: number, z: number, y = 0): number {
     const s = this.surface(x, z); let h = this.ground(x, z) + (s === Surf.Road ? 0 : CURB); if (s === Surf.Water) h -= WATER_DROP + 1.2; else if (s === Surf.Sea) h = -1.3;
