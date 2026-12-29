@@ -13,6 +13,7 @@ import { FootPath } from './footPath';
 import { Solids } from './solids';
 import { pushBody } from './collision';
 import type { VehicleBody } from './vehiclePhysics';
+import { skipHidden } from '../engine/sceneGraph';
 
 interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; dodge: number; body?: Block; path: [number,number][] }
 const LOOKS = 14, CAPS = 260, UMB = [0x2f5a88, 0xb0303a, 0x2b2f36, 0x4f8a6a, 0xe0b84a];
@@ -46,6 +47,7 @@ export class Peds {
     this.geos = people.map(p => p.near);
     this.hs = people.map(p => p.height);
     this.mesh = new CrowdMesh(mid, far, mid.map(() => Math.ceil(CAPS / LOOKS) + 6), CAPS, this.geos[0]); this.group.add(this.mesh.group);
+    skipHidden(this.group);
     for (let i=0;i<rigs;i++) this.addRig();
     for (let i = 0; i < max; i++) { const k = i % LOOKS; this.list.push({ on: false, k, s: this.hs[k] * (0.97 + hash2(i, 5) * 0.06), e: nav.edges[0], dir: 1, side: 1, lat: 0, t: 0, x: 0, z: 0, y: 0, yaw: 0, v: 0, pace: 1.1 + hash2(i, 9) * 0.6, phase: hash2(i, 3) * 6.28, phone: hash2(i, 11) < 0.2, umb: UMB[i % 5], rig: -1, d: 0, wait: 0, scan: 0, dodge: 0, path: [] }); }
   }

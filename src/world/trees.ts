@@ -60,44 +60,56 @@ function treeGeo(kind: number, lod: number): THREE.BufferGeometry {
 }
 
 interface Chunk {
-  cx: number; cz: number; mesh: THREE.InstancedMesh;
-  level: number; kind: number; distant: boolean;
+  cx: number; cz: number; mesh: THREE.InstancedMesh; kind: number;
+  /** 现在画在哪一级批次里，-1 表示不画 */
+  shown: number;
 }
 export class Trees {
   readonly uTime = { value: 0 }; readonly uWind = { value: 1 }; range = 90; far = 620; private mat: THREE.MeshStandardMaterial; private depth: THREE.MeshDepthMaterial; private geos: THREE.BufferGeometry[][]; private chunks = new Map<number, Chunk[]>();
   readonly group = new THREE.Group();
-  private distant: InstanceBatch[];
+  /** 每个树种三级细节各一批，编号为树种 × 3 + 级别 */
+  private batches: InstanceBatch[];
   private dirty = new Set<number>();
   private view = new THREE.Frustum();
   private clip = new THREE.Matrix4();
   constructor() {
     this.mat = this.material(); this.depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: this.mat.map, alphaTest: 0.42, side: THREE.DoubleSide }); this.geos = [0, 1, 2, 3, 4, 5].map((k) => [treeGeo(k, 0), treeGeo(k, 1), treeGeo(k, 2)]);
-    this.distant = this.geos.map(lods => new InstanceBatch(this.group, lods[2], this.mat, false, 256, true));
+    this.batches = this.geos.flatMap((lods,kind) => lods.map((geo,level) => new InstanceBatch(this.group, geo, this.mat, false, 256, true, m => {
+      // 近景接收阴影，近、中景的乔木还要投影和参与倒影，最远一级仅在主镜头绘制。
+      m.receiveShadow = level === 0;
+      m.castShadow = level < 2 && kind < 4;
+      m.customDepthMaterial = this.depth;
+      if (m.castShadow) m.layers.enable(1);
+    })));
   }
-  /** 装入一块瓦片的树：data 每 6 个数一棵（x,y,z,缩放,朝向,树种），坐标相对 parent */
-  add(tile: number, data: Float32Array, parent: THREE.Object3D, ox: number, oz: number) {
+  /** 装入一块瓦片的树：data 每 6 个数一棵（x,y,z,缩放,朝向,树种），坐标相对瓦片原点 (ox,oz) */
+  add(tile: number, data: Float32Array, ox: number, oz: number) {
     const S = 128, map = new Map<string, number[]>(); for (let i = 0; i < data.length; i += 6) { const k = `${Math.floor(data[i] / S)},${Math.floor(data[i + 2] / S)},${data[i + 5]}`, a = map.get(k); if (a) a.push(i); else map.set(k, [i]); }
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color(), out: Chunk[] = [];
     for (const [k, ids] of map) {
       const [a, b, kind] = k.split(',').map(Number), mat = new Float32Array(ids.length * 16), cols = new Float32Array(ids.length * 3); const pos = new THREE.Vector3(), scale = new THREE.Vector3();
       ids.forEach((o, i) => { const s = data[o + 3], h = hash2(o, tile), h2 = hash2(o + 9, tile); m.compose(pos.set(data[o], data[o + 1], data[o + 2]), q.setFromAxisAngle(up, data[o + 4]), scale.set(s * (0.92 + h2 * 0.16), s * (0.9 + h * 0.25), s * (0.92 + h2 * 0.16))); m.toArray(mat, i * 16); const v = 1.12 + h2 * 0.5; col.setRGB(v * (0.9 + h * 0.24), v, v * (0.84 + h * 0.2)).toArray(cols, i * 3); });
-      // 每个分块只挂一个实例网格。切换细节仅换共享几何，不复制矩阵和包围体。
+      // 分块只保存数据和包围球，不放进场景。画的时候并入同树种、同级别的批次。
       const mesh = new THREE.InstancedMesh(this.geos[kind][0], this.mat, 0);
       mesh.instanceMatrix = new THREE.InstancedBufferAttribute(mat, 16);
       mesh.instanceColor = new THREE.InstancedBufferAttribute(cols, 3);
       mesh.count = ids.length;
       mesh.computeBoundingSphere();
       mesh.boundingSphere!.radius += 2; // 低模叶片较宽，给风摆也留一点余量
-      mesh.customDepthMaterial = this.depth;
-      mesh.visible = false;
-      parent.add(mesh);
-      out.push({ cx: ox + (a + 0.5) * S, cz: oz + (b + 0.5) * S, mesh, level: -1, kind, distant: false });
+      mesh.position.set(ox,0,oz);
+      mesh.updateMatrixWorld();
+      out.push({ cx: ox + (a + 0.5) * S, cz: oz + (b + 0.5) * S, mesh, kind, shown: -1 });
     }
     this.chunks.set(tile, out);
   }
   remove(tile: number) {
-    for (const c of this.chunks.get(tile) ?? []) if (c.distant) this.dirty.add(c.kind);
-    this.chunks.delete(tile); // 由 World.drop 统一释放分块实例缓冲区
+    for (const c of this.chunks.get(tile) ?? []) this.show(c,-1);
+    this.chunks.delete(tile);
+  }
+  private show(c: Chunk, level: number) {
+    if (c.shown === level) return;
+    for (const l of [c.shown,level]) if (l >= 0) this.dirty.add(c.kind*3 + l);
+    c.shown = level;
   }
   private material() {
     const m = new THREE.MeshStandardMaterial({ map: T.foliageAtlas(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82, metalness: 0 }); m.alphaToCoverage = true; m.envMapIntensity = 0.5;
@@ -130,31 +142,16 @@ export class Trees {
       const small = c.kind >= 4 ? 0.45 : 1;
       const d2 = (dx * dx + dz * dz) / (small * small);
       const level = d2 < this.range ** 2 ? 0 : d2 < (this.range * 3.2) ** 2 ? 1 : d2 < this.far ** 2 ? 2 : 3;
-      // 近景还要投射阴影和参与倒影，保留独立包围球。最远一级仅在主镜头绘制。
-      const distant = level === 2 && this.view.intersectsObject(c.mesh);
-      if (c.distant !== distant) {
-        c.distant = distant;
-        this.dirty.add(c.kind);
-      }
-      if (c.level === level) continue;
-      const mesh = c.mesh;
-      c.level = level;
-      mesh.visible = level < 2;
-      if (!mesh.visible) continue;
-      mesh.geometry = this.geos[c.kind][level];
-      mesh.receiveShadow = level === 0;
-      mesh.castShadow = level < 2 && c.kind < 4;
-      if (mesh.castShadow) mesh.layers.enable(1);
-      else mesh.layers.disable(1);
+      // 远景只画视野内的。近、中景不按视野筛，转动镜头时不必重排，视野外的树照样投影。
+      this.show(c, level < 2 || (level === 2 && this.view.intersectsObject(c.mesh)) ? level : -1);
     }
     if (!this.dirty.size) return;
-    for (const kind of this.dirty) this.distant[kind].begin();
+    for (const id of this.dirty) this.batches[id].begin();
     for (const list of this.chunks.values()) for (const c of list) {
-      if (!c.distant || !this.dirty.has(c.kind)) continue;
-      const offset = c.mesh.parent!.position;
-      this.distant[c.kind].append(c.mesh, offset.x, offset.z);
+      const id = c.kind*3 + c.shown;
+      if (c.shown >= 0 && this.dirty.has(id)) this.batches[id].append(c.mesh, c.mesh.position.x, c.mesh.position.z);
     }
-    for (const kind of this.dirty) this.distant[kind].end();
+    for (const id of this.dirty) this.batches[id].end();
     this.dirty.clear();
   }
 }

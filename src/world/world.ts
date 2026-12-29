@@ -14,6 +14,7 @@ import { Props } from './props';
 import { Solids } from './solids';
 import { Landmarks, farScenery } from './landmarks';
 import { QUALITY, type Engine, type Quality } from '../engine/renderer';
+import { skipHidden, staticGroup } from '../engine/sceneGraph';
 import type { Cover } from './cover';
 import { smooth } from '../util/math';
 
@@ -26,7 +27,9 @@ interface Slot { w: Worker; active: Job[] }
 type Msg = { k: 'ready' } | { k: 'tile'; o: TileOut } | { k: 'region'; id: number; mass: Mesh | null; decks: DeckOut | null } | { k: 'error'; m: string };
 
 export class World {
-  scene = new THREE.Scene(); sky: Sky; water: Water; trees = new Trees(); grass: Grass; props = new Props(); solids: Solids; landmarks: Landmarks; /** 地表类别图（4 米一格），地图界面也用 */ cover!: Uint8Array; coverW = 0; coverH = 0;
+  /** 装入后不再移动的街区、桥梁和站口 */
+  private fixed = staticGroup();
+  scene = skipHidden(new THREE.Scene()); sky: Sky; water: Water; trees = new Trees(); grass: Grass; props = new Props(); solids: Solids; landmarks: Landmarks; /** 地表类别图（4 米一格），地图界面也用 */ cover!: Uint8Array; coverW = 0; coverH = 0;
   private readonly rainCover = new RainCover();
   readonly facade = facadeMaterial(); private ground = groundMaterial(this.props.lamps,this.rainCover); private groundDS: THREE.MeshStandardMaterial; private marks = marksMaterial(this.props.lamps); private bits = bitsMaterial(); private rail = railMaterial();
   private detail: Detail[] = [];
@@ -46,7 +49,7 @@ export class World {
   regionsLeft = 0;
   time = 0;
   near = 700;
-  constructor(readonly city: City, private engine: Engine) { this.blocks = new TileBlocks(city); this.sky = new Sky(this.scene, engine.renderer, this.rainCover); this.grass = new Grass(city); this.solids = new Solids(city,this.props.parked.parking); this.scene.add(this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
+  constructor(readonly city: City, private engine: Engine) { this.blocks = new TileBlocks(city); this.sky = new Sky(this.scene, engine.renderer, this.rainCover); this.grass = new Grass(city); this.solids = new Solids(city,this.props.parked.parking); this.scene.add(this.fixed, this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
 
   async build(step: (label: string, p: number) => Promise<void>, at: { x: number; z: number }, files: CityFiles, cover: Cover) {
     await step('描出深圳湾的岸线', 0.3);
@@ -204,7 +207,7 @@ export class World {
         g.position.set(m.x, m.y, m.z);
         g.rotation.y = m.yaw;
         g.userData.metro = m.name;
-        this.scene.add(g);
+        this.fixed.add(g);
         g.updateMatrixWorld(true);
         g.traverse(o => { o.matrixAutoUpdate = false; });
       }
@@ -304,7 +307,7 @@ export class World {
       mesh.layers.enable(2); // 远景投影不依赖镜面层的距离裁剪
       mesh.updateMatrixWorld();
       mesh.matrixAutoUpdate = false;
-      this.scene.add(mesh);
+      this.fixed.add(mesh);
       // 以实际几何边界判断，跨越多个区块的长桥不会从中间消失。
       this.detail.push({ mesh, box: staticBounds(mesh, mesh.position), range });
     };
@@ -353,14 +356,14 @@ export class World {
       g.add(e);
       return e;
     };
-    add(o.ground, this.ground); add(o.under, this.ground); add(o.water, this.water.inland, false, false); add(o.marks, this.marks); add(o.relief, this.facade, true); add(o.bits, this.bits, true); o.trees = this.clearTrees(o.trees, ox, oz); this.trees.add(o.t, o.trees, g, ox, oz); o.signs = this.clearSigns(o.signs, ox, oz);
+    add(o.ground, this.ground); add(o.under, this.ground); add(o.water, this.water.inland, false, false); add(o.marks, this.marks); add(o.relief, this.facade, true); add(o.bits, this.bits, true); o.trees = this.clearTrees(o.trees, ox, oz); this.trees.add(o.t, o.trees, ox, oz); o.signs = this.clearSigns(o.signs, ox, oz);
     // 车位先做碰撞筛选，再用同一份结果创建模型和阴影。
     this.solids.add(o, ox, oz);
     this.props.build(o, g, ox, oz);
-    this.scene.add(g); g.updateMatrixWorld(true); g.traverse((e) => { e.matrixAutoUpdate = false; });
+    this.fixed.add(g); g.updateMatrixWorld(true); g.traverse((e) => { e.matrixAutoUpdate = false; });
     C.raster.set(o.t, o.raster); this.grass.invalidate(ox, oz); this.tiles.set(o.t, { group: g, t: o.t }); (this.mask.image.data as Uint8Array)[o.t] = 255; this.mask.needsUpdate = true;
   }
-  private drop(t: number) { const e = this.tiles.get(t)!; this.tiles.delete(t); this.trees.remove(t); this.props.remove(t); this.solids.remove(t); this.city.raster.delete(t); e.group.traverse((o) => { if (o instanceof THREE.InstancedMesh) o.dispose(); else if (o instanceof THREE.Mesh && o.userData.own) o.geometry.dispose(); }); this.scene.remove(e.group); (this.mask.image.data as Uint8Array)[t] = 0; this.mask.needsUpdate = true; }
+  private drop(t: number) { const e = this.tiles.get(t)!; this.tiles.delete(t); this.trees.remove(t); this.props.remove(t); this.solids.remove(t); this.city.raster.delete(t); e.group.traverse((o) => { if (o instanceof THREE.InstancedMesh) o.dispose(); else if (o instanceof THREE.Mesh && o.userData.own) o.geometry.dispose(); }); e.group.removeFromParent(); (this.mask.image.data as Uint8Array)[t] = 0; this.mask.needsUpdate = true; }
 
   // ---------------------------------------------------------------- 每帧
   private sx = 1e9; private sz = 1e9;

@@ -4,6 +4,7 @@ import { clamp, damp, lerp, pick, type Rng } from '../util/math';
 import { grip, plantFoot } from './grip';
 import { MAX_GRADE, runWeight, strideOf, walkFeet, type FootGround } from './walk';
 import { B, REST, type Look } from './figure';
+import { splitDepth } from '../engine/sceneGraph';
 export { buildHumanGeometry, type Look } from './figure';
 
 export type Action = 'move' | 'sit' | 'ride' | 'talk' | 'wave' | 'phone' | 'cheer' | 'shoot' | 'read' | 'pet' | /* 课堂 */ 'raise' | 'nap' | 'write' | 'point' | 'list';
@@ -50,7 +51,7 @@ export class Human {
   constructor(geo: THREE.BufferGeometry, height = 1) {
     sharedMat ??= humanMaterial();
     REST.forEach(([p, x, y, z]) => { const b = new THREE.Bone(); b.position.set(x, y, z); b.rotation.order = 'YXZ'; this.bones.push(b); if (p >= 0) this.bones[p].add(b); });
-    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.setScalar(1.13); this.bones[B.neck].position.y -= 0.018; this.mesh.castShadow = this.mesh.receiveShadow = true; this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
+    this.mesh = new THREE.SkinnedMesh(geo, sharedMat); this.mesh.add(this.bones[0]); this.mesh.bind(new THREE.Skeleton(this.bones)); /* 绑定之后再放大头部、压短脖子 */ this.bones[B.head].scale.setScalar(1.13); this.bones[B.neck].position.y -= 0.018; this.mesh.castShadow = this.mesh.receiveShadow = true; splitDepth(this.mesh); this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.6); this.group.add(this.mesh); this.group.scale.setScalar(height); const g = this.group, up = g.updateMatrixWorld; g.updateMatrixWorld = (f) => { if (g.visible) up.call(g, f); }; // 隐藏的路人不必更新骨骼
   }
   /** 仅用于拥有独立外观的临时角色，路人复用的几何由人群管理。 */
   dispose() {

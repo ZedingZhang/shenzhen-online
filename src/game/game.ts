@@ -510,6 +510,7 @@ export class Game {
 
   // ---------------------------------------------------------------- 每帧
   frame(dt: number) {
+    this.nav.scout(150);
     this.time += dt; const w = this.world, I = this.input, p = this.player, ui = this.ui;
     this.effects.group.visible = !this.titleCam && (this.running || !!this.preview);
     if (this.titleCam) { aimLights(null); this.titleFrame(dt); return; } if (this.cine) { this.cine += dt; this.cineFrame(); }

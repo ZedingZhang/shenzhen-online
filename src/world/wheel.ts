@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { tag, loft, type G } from './geometry';
 import { env } from './materials';
+import { splitDepth } from '../engine/sceneGraph';
 
 const N = 28, R = 56, PIVOT = R + 3.65, HUB = 66;
 const STEEL = 0xe5ebed;
@@ -98,7 +99,7 @@ export class Wheel {
   private cabins = [cabin(false),cabin(true)];
   private mat = wheelMaterial();
   private rotor = new THREE.Mesh(this.rings[0],this.mat);
-  private pods = new THREE.InstancedMesh(this.cabins[0],this.mat,N);
+  private pods = new THREE.InstancedMesh(this.cabins[0],wheelMaterial(),N);
   private transform = new THREE.Matrix4();
 
   constructor() {
@@ -107,6 +108,7 @@ export class Wheel {
     this.group.updateMatrix();
     this.rotor.position.y = this.pods.position.y = HUB;
     this.pods.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    splitDepth(this.pods);
     this.pods.boundingSphere = new THREE.Sphere(new THREE.Vector3(), PIVOT+4);
     this.group.add(this.rotor, this.pods, new THREE.Mesh(stands(), this.mat));
     this.update(0,this.group.position);

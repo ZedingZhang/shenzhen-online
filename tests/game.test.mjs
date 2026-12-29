@@ -1726,7 +1726,7 @@ test('地铁站离开可见范围后保留一段，跨区释放独立站名，�
   const station = {x:0,y:0,z:0,yaw:0,name:'南头古城',ref:'C',lines:[]};
   let built = 0, released = 0;
   const group = new Group();
-  const world = {metroX:Infinity,metroZ:Infinity,scene:group,metroAt:[station],props:{entrances:{
+  const world = {metroX:Infinity,metroZ:Infinity,fixed:group,metroAt:[station],props:{entrances:{
     build(){built++;return new Group();},release(g){released++;g.removeFromParent();},
   }}};
   const at = x => World.prototype.updateMetro.call(world,new Vector3(x,0,0));
@@ -4391,3 +4391,47 @@ function markAt({pos,idx,index,col},x,z) {
   }
   return false;
 }
+
+test('隐藏的人物不更新矩阵，重新显示时位置正确；影子材质按物体类型分开', async () => {
+  const {skipHidden,staticGroup,splitDepth} = await load('engine/sceneGraph');
+  const root = skipHidden(new Group()), person = new Group(), hand = new Group();
+  person.add(hand);
+  root.add(person);
+  hand.position.x = 1;
+  person.visible = false;
+  person.position.x = 5;
+  root.updateMatrixWorld();
+  assert.equal(hand.matrixWorld.elements[12],0);
+  person.visible = true;
+  root.updateMatrixWorld();
+  assert.equal(hand.matrixWorld.elements[12],6);
+  // 街区装入时自己算一次，之后场景遍历不再碰它。
+  const fixed = staticGroup(), tile = new Group();
+  tile.position.x = 384;
+  fixed.add(tile);
+  root.add(fixed);
+  tile.updateMatrixWorld(true);
+  tile.position.x = 0;
+  root.updateMatrixWorld(true);
+  assert.equal(tile.matrixWorld.elements[12],384);
+
+  const box = new BoxGeometry(), mat = new MeshBasicMaterial();
+  const plain = new Mesh(box,mat), a = new InstancedMesh(box,mat,1), b = new InstancedMesh(box,mat,1), tinted = new InstancedMesh(box,mat,1);
+  tinted.setColorAt(0,new Color());
+  for (const m of [plain,a,b,tinted]) splitDepth(m);
+  assert.equal(plain.customDepthMaterial,undefined);
+  assert.equal(a.customDepthMaterial,b.customDepthMaterial);
+  assert.notEqual(a.customDepthMaterial,tinted.customDepthMaterial);
+});
+
+test('寻路草稿反复使用不串线，提前查完挡路的楼也不改变路线', async () => {
+  const { Nav } = await load('world/nav');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), fresh = new Nav(city);
+  const trips = [[-1748,-1485,900,1300,'car'],[603,-500,-2400,-1500,'bike'],[-1748,-1485,-900,-600,'foot']];
+  const first = trips.map(t => nav.route(...t));
+  assert.ok(first.every(r => !r.direct && r.pts.length > 5));
+  for (let i = 0; i < 3; i++) fresh.scout(1);
+  fresh.scout(Infinity);
+  assert.deepEqual([...trips].reverse().map(t => fresh.route(...t)).reverse(),first);
+  assert.deepEqual(trips.map(t => nav.route(...t)),first);
+});

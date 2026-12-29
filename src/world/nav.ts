@@ -13,7 +13,74 @@ const CAR_V = [21, 18, 15, 12.5, 11, 7, 8, 4.5, 4, 14, 12, 11, 10, 9, 9];
 export const carSpeed = (r: Road) => CAR_V[r.kind] ?? 6;
 export const walkable = (r: Road) => r.kind !== K.motorway && r.kind !== K.motorwayLink && r.kind !== K.trunkLink && r.kind < 21;
 
+/** 寻路用的草稿。数组按路口数一次分配、反复使用，轮次号代替清空，偏航重算时不产生垃圾。 */
+class Search {
+  readonly from: Int32Array;
+  size = 0;
+  private cost: Float64Array;
+  private seen: Uint32Array;
+  private done: Uint32Array;
+  private round = 0;
+  private keys = new Float64Array(1024);
+  private nodes = new Int32Array(1024);
+  constructor(count: number) {
+    this.from = new Int32Array(count);
+    this.cost = new Float64Array(count);
+    this.seen = new Uint32Array(count);
+    this.done = new Uint32Array(count);
+  }
+  begin() { this.round++; this.size = 0; }
+  costOf(n: number) { return this.seen[n] === this.round ? this.cost[n] : Infinity; }
+  /** 每个路口只展开一次，重复取出时返回 false。 */
+  close(n: number) {
+    if (this.done[n] === this.round) return false;
+    this.done[n] = this.round;
+    return true;
+  }
+  reach(n: number, cost: number, edge: number, key: number) {
+    this.seen[n] = this.round;
+    this.cost[n] = cost;
+    this.from[n] = edge;
+    if (this.size === this.keys.length) {
+      const keys = new Float64Array(this.size*2), nodes = new Int32Array(this.size*2);
+      keys.set(this.keys);
+      nodes.set(this.nodes);
+      this.keys = keys;
+      this.nodes = nodes;
+    }
+    const {keys,nodes} = this;
+    let i = this.size++;
+    while (i) {
+      const p = (i-1) >> 1;
+      if (keys[p] <= key) break;
+      keys[i] = keys[p];
+      nodes[i] = nodes[p];
+      i = p;
+    }
+    keys[i] = key;
+    nodes[i] = n;
+  }
+  get top() { return this.keys[0]; }
+  pop() {
+    const {keys,nodes} = this, first = nodes[0], n = --this.size, key = keys[n], node = nodes[n];
+    let i = 0;
+    for (;;) {
+      let c = i*2 + 1;
+      if (c >= n) break;
+      if (c+1 < n && keys[c+1] < keys[c]) c++;
+      if (key <= keys[c]) break;
+      keys[i] = keys[c];
+      nodes[i] = nodes[c];
+      i = c;
+    }
+    keys[i] = key;
+    nodes[i] = node;
+    return first;
+  }
+}
+
 export class Nav {
+  private search?: Search;
   edges: Edge[] = []; private adj: number[][] = []; private nx: Float32Array; private nz: Float32Array; private cum: (Float32Array | undefined)[] = []; private first: Int32Array; private stopsC = new Map<number, [number, number][]>();
   constructor(readonly city: City) {
     const N = city.nodeCount; this.nx = new Float32Array(N); this.nz = new Float32Array(N); for (let i = 0; i < N; i++) this.adj.push([]); this.first = new Int32Array(city.roads.length + 1);
@@ -66,8 +133,11 @@ export class Nav {
   }
 
   // ---------------------------------------------------------------- 寻路
-  private cost(e: Edge, m: Mode, from: number): number {
-    const r = e.r, k = r.kind; if (m === 'car') { if (k >= CAR_KINDS || (r.oneway && from !== e.n0)) return -1; return (e.len / carSpeed(r)) * (k === K.service ? 1.8 : k === K.living ? 1.4 : 1) + 1.2; }
+  /** 每种出行方式走完各条边的代价，走不了的为 -1。汽车的单行限制在搜索时判断。 */
+  private weights: Partial<Record<Mode, Float64Array>> = {};
+  private weightsOf(m: Mode) { return this.weights[m] ??= Float64Array.from(this.edges,e => this.cost(e,m)); }
+  private cost(e: Edge, m: Mode): number {
+    const r = e.r, k = r.kind; if (m === 'car') { if (k >= CAR_KINDS) return -1; return (e.len / carSpeed(r)) * (k === K.service ? 1.8 : k === K.living ? 1.4 : 1) + 1.2; }
     if (!walkable(r)) return -1; if (m === 'bike') return k === K.steps ? -1 : (e.len / 6) * (k === K.trunk ? 1.5 : k === K.cycleway ? 0.8 : k >= CAR_KINDS ? 1.15 : 1); return (e.len / 3.5) * (k === K.trunk ? 1.6 : k >= CAR_KINDS ? 0.9 : 1);
   }
   private ok(m: Mode) { return m === 'car' ? (r: Road) => r.kind < CAR_KINDS : m === 'bike' ? (r: Road) => walkable(r) && r.kind !== K.steps : walkable; }
@@ -103,6 +173,18 @@ export class Nav {
   clear(ax: number, az: number, bx: number, bz: number) { const C = this.city; return C.ray(ax, C.ground(ax, az) + 1.2, az, bx, C.ground(bx, bz) + 1.2, bz) > 0.99; }
   /** 地图上从楼里穿过去的路，走不通，尽量绕开 */
   private shut(e: Edge) { let v = this.wall.get(e.id); if (v === undefined) { v = false; { const C = this.city, n = Math.max(1, Math.ceil(e.len / 14)), q: At = { x: 0, z: 0, y: 0, ux: 0, uz: 0 }; let px = 0, py = 0, pz = 0; for (let i = 0; i <= n && !v; i++) { this.pose(e.r, e.s0 + (e.len * i) / n, 1, 0, q); const y = (Number.isNaN(q.y) ? C.ground(q.x, q.z) : q.y) + 1.2; if (i && C.ray(px, py, pz, q.x, y, q.z) < 0.99) v = true; px = q.x; py = y; pz = q.z; } } this.wall.set(e.id, v); } return v; }
+  private scouted = 0;
+  /** 每帧查一小批路有没有被楼挡住，并备好各出行方式的边权，免得第一次规划长途路线时集中去算。 */
+  scout(count: number) {
+    const mode = (['foot','bike','car'] as const).find(m => !this.weights[m]);
+    if (mode) {
+      this.network(mode);
+      this.weightsOf(mode);
+      return;
+    }
+    const end = Math.min(this.edges.length,this.scouted+count);
+    while (this.scouted < end) this.shut(this.edges[this.scouted++]);
+  }
   /** 上路的地方：优先选中间没有楼挡着的最近一条 */
   private gate(x: number,z: number,f: (r: Road)=>boolean,groundOnly=false) {
     const first = this.city.nearestRoad(x,z,260,f,groundOnly), skip = new Set<number>();
@@ -159,16 +241,49 @@ export class Nav {
     const one = mode === 'car', slice = (r: Road, s: number, t: number) => side(r, t >= s, line(r, s, t)), line = (r: Road, s: number, t: number) => { const c = this.cumOf(r), o: [number, number][] = [], P = (u: number) => { const q = this.pose(r, u, 1, 0, { x: 0, z: 0, y: 0, ux: 0, uz: 0 }); o.push([q.x, q.z]); }; P(s); if (t > s) { for (let i = 0; i < c.length; i++) if (c[i] > s && c[i] < t) o.push([r.p[i * 2], r.p[i * 2 + 1]]); } else for (let i = c.length - 1; i >= 0; i--) if (c[i] < s && c[i] > t) o.push([r.p[i * 2], r.p[i * 2 + 1]]); P(t); return o; };
     const done = (pts: [number, number][]) => { const o: [number, number][] = [[x0, z0], ...pts, [x1, z1]], q: [number, number][] = []; let len = 0; for (const p of o) { const l = q[q.length - 1]; if (l) { const d = Math.hypot(l[0] - p[0], l[1] - p[1]); if (d < 0.4) continue; len += d; } q.push(p); } return { pts: q, len }; };
     if (A.e === B.e && (!one || !A.e.r.oneway || B.s >= A.s)) return done(slice(A.e.r, A.s, B.s));
-    const G = new Map<number, number>(), from = new Map<number, number>(), H: [number, number][] = [], vmax = one ? 21 : mode === 'bike' ? 7.6 : 4, hx = B.e.r.p, tx = this.pose(B.e.r, B.s, 1, 0, { x: 0, z: 0, y: 0, ux: 0, uz: 0 }); void hx; const h = (n: number) => Math.hypot(this.nx[n] - tx.x, this.nz[n] - tx.z) / vmax;
-    const push = (k: number, n: number) => { H.push([k, n]); let i = H.length - 1; while (i) { const p = (i - 1) >> 1; if (H[p][0] <= H[i][0]) break; [H[p], H[i]] = [H[i], H[p]]; i = p; } }, pop = () => { const t = H[0], l = H.pop()!; if (H.length) { H[0] = l; let i = 0; for (;;) { let c = i * 2 + 1; if (c >= H.length) break; if (c + 1 < H.length && H[c + 1][0] < H[c][0]) c++; if (H[i][0] <= H[c][0]) break; [H[i], H[c]] = [H[c], H[i]]; i = c; } } return t; };
-    const seed = (n: number, d: number) => { const g = d / vmax; if (g < (G.get(n) ?? Infinity)) { G.set(n, g); from.set(n, -1); push(g + h(n), n); } }; seed(A.e.n1, A.e.s1 - A.s); if (!one || !A.e.r.oneway) seed(A.e.n0, A.s - A.e.s0);
-    const goal = new Map<number, number>(); goal.set(B.e.n0, B.s - B.e.s0); if (!one || !B.e.r.oneway) goal.set(B.e.n1, B.e.s1 - B.s); let end = -1, best = Infinity; const shut = new Set<number>(); let guard = 0;
-    while (H.length && guard++ < 90000) {
+    const vmax = one ? 21 : mode === 'bike' ? 7.6 : 4;
+    const target = this.pose(B.e.r, B.s, 1, 0, { x: 0, z: 0, y: 0, ux: 0, uz: 0 });
+    const h = (n: number) => {
+      const dx = this.nx[n]-target.x, dz = this.nz[n]-target.z;
+      return Math.sqrt(dx*dx + dz*dz) / vmax;
+    };
+    const weights = this.weightsOf(mode);
+    const search = this.search ??= new Search(this.adj.length);
+    search.begin();
+    const seed = (n: number, d: number) => {
+      const g = d / vmax;
+      if (g < search.costOf(n)) search.reach(n,g,-1,g+h(n));
+    };
+    seed(A.e.n1,A.e.s1-A.s);
+    if (!one || !A.e.r.oneway) seed(A.e.n0,A.s-A.e.s0);
+    const goal = new Map<number,number>([[B.e.n0,B.s-B.e.s0]]);
+    if (!one || !B.e.r.oneway) goal.set(B.e.n1,B.e.s1-B.s);
+    let end = -1, best = Infinity, guard = 0;
+    while (search.size && guard++ < 90000) {
       if (budget) {
         if (budget.remaining <= 0) return direct;
         budget.remaining--;
       }
-      const [k, n] = pop(); if (k >= best) break; if (shut.has(n)) continue; shut.add(n); const g = G.get(n)!, q = goal.get(n); if (q !== undefined && g + q / vmax < best) { best = g + q / vmax; end = n; } for (const id of this.adj[n]) { const e = this.edges[id], c0 = this.cost(e, mode, n); if (c0 < 0) continue; const c = this.shut(e) ? c0 * 12 + 40 : c0; const m = e.n0 === n ? e.n1 : e.n0, v = g + c; if (v < (G.get(m) ?? Infinity)) { G.set(m, v); from.set(m, id); push(v + h(m), m); } } }
-    if (end < 0) return direct; const segs: [number, number][][] = [slice(B.e.r, end === B.e.n0 ? B.e.s0 : B.e.s1, B.s)]; let n = end; for (;;) { const id = from.get(n)!; if (id < 0) break; const e = this.edges[id]; if (e.n1 === n) { segs.push(slice(e.r, e.s0, e.s1)); n = e.n0; } else { segs.push(slice(e.r, e.s1, e.s0)); n = e.n1; } } segs.push(slice(A.e.r, A.s, n === A.e.n1 ? A.e.s1 : A.e.s0)); return done(segs.reverse().flat());
+      const key = search.top, n = search.pop();
+      if (key >= best) break;
+      if (!search.close(n)) continue;
+      const g = search.costOf(n), rest = goal.get(n);
+      if (rest !== undefined && g + rest/vmax < best) {
+        best = g + rest/vmax;
+        end = n;
+      }
+      for (const id of this.adj[n]) {
+        const base = weights[id];
+        if (base < 0) continue;
+        const e = this.edges[id];
+        if (one && e.r.oneway && n !== e.n0) continue;
+        const m = e.n0 === n ? e.n1 : e.n0, known = search.costOf(m);
+        // 绕开穿楼的路只会更贵。原价都不划算时，不必再查这条路有没有被楼挡住。
+        if (g + base >= known) continue;
+        const v = g + (this.shut(e) ? base*12 + 40 : base);
+        if (v < known) search.reach(m,v,id,v+h(m));
+      }
+    }
+    if (end < 0) return direct; const segs: [number, number][][] = [slice(B.e.r, end === B.e.n0 ? B.e.s0 : B.e.s1, B.s)]; let n = end; for (;;) { const id = search.from[n]; if (id < 0) break; const e = this.edges[id]; if (e.n1 === n) { segs.push(slice(e.r, e.s0, e.s1)); n = e.n0; } else { segs.push(slice(e.r, e.s1, e.s0)); n = e.n1; } } segs.push(slice(A.e.r, A.s, n === A.e.n1 ? A.e.s1 : A.e.s0)); return done(segs.reverse().flat());
   }
 }

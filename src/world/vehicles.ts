@@ -13,6 +13,7 @@ import { DRIVER_X, driverSeat, seatLift, WHEEL, wheelTurn } from '../actors/driv
 import { Scooter } from './scooter';
 import { playerAxles, TYRE_RADIUS, type Chassis } from '../actors/dynamics';
 import { env } from './materials';
+import { splitDepth } from '../engine/sceneGraph';
 import type { City } from './city';
 import { clamp } from '../util/math';
 import { ContactShadows } from './contact';
@@ -169,6 +170,7 @@ export class CarMesh {
   readonly scooter?: Scooter;
   private trim: THREE.MeshStandardMaterial;
   private wheels?: THREE.InstancedMesh;
+  private alloy?: THREE.MeshStandardMaterial;
   private windows?: THREE.MeshStandardMaterial;
   private wheel?: THREE.Mesh;
   private instruments?: Instruments;
@@ -216,9 +218,11 @@ export class CarMesh {
       this.wheel.position.set(DRIVER_X,seat.y+WHEEL.y-.54,seat.z+WHEEL.z);
       this.wheel.rotation.x = WHEEL.rake;
       this.body.add(this.wheel);
-      this.wheels = new THREE.InstancedMesh(alloyWheel(), this.trim, 4);
+      this.alloy = trimMaterial(this.lamp,undefined,this.registration);
+      this.wheels = new THREE.InstancedMesh(alloyWheel(), this.alloy, 4);
       this.wheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.wheels.castShadow = this.wheels.receiveShadow = true;
+      splitDepth(this.wheels);
       this.group.add(this.wheels);
       this.spin(0);
       this.wheels.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .35, 0), 2.2);
@@ -283,6 +287,7 @@ export class CarMesh {
   dispose() {
     this.paint.dispose();
     this.trim.dispose();
+    this.alloy?.dispose();
     this.shell?.dispose();
     this.depth?.dispose();
     this.windows?.dispose();
@@ -373,6 +378,7 @@ export class CarPool {
     mesh.setColorAt(0, this.c.set(0xffffff));
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    splitDepth(mesh);
     this.group.add(mesh);
     const batch: Batch = {mesh,lamp,reg};
     if (damaged) {

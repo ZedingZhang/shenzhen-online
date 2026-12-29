@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { splitDepth } from '../engine/sceneGraph';
 
 /** 静态街景的可见实例。仅移动一小段距离或街区装卸时更新。
  * 一批的几何体和材质都共享，扩容时只释放旧的实例缓冲。
@@ -9,7 +10,8 @@ export class InstanceBatch {
   private color = new THREE.Color();
 
   constructor(private parent: THREE.Group, private geo: THREE.BufferGeometry, private mat: THREE.Material,
-      private shadow = true, capacity = 64, private tinted = false) {
+      private shadow = true, capacity = 64, private tinted = false,
+      private setup?: (m: THREE.InstancedMesh) => void) {
     this.mesh = this.create(capacity);
   }
   private create(n: number) {
@@ -19,6 +21,8 @@ export class InstanceBatch {
     m.matrixAutoUpdate = m.frustumCulled = m.visible = false;
     m.count = 0;
     if (this.tinted) this.tint(m);
+    splitDepth(m);
+    this.setup?.(m);
     this.parent.add(m);
     return m;
   }
@@ -28,6 +32,8 @@ export class InstanceBatch {
     this.tinted = true;
     m.setColorAt(0, this.color);
     m.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    splitDepth(m);
+    this.setup?.(m);
   }
   private grow(required = 0) {
     const old = this.mesh;

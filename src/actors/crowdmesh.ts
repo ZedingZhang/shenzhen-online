@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { umbrellaGeometry, umbrellaMaterial } from './umbrella';
 import { Human, humanMaterial, strideOf, type Action } from './humanoid';
 import { bikeLodGeometry } from './bike';
+import { splitDepth } from '../engine/sceneGraph';
 import { MAX_GRADE, STEP_SHIFT } from './walk';
 
 export const CLIP = { walk: 0, run: 1, umbrella: 2, phone: 3, ride: 4 } as const;
@@ -49,7 +50,7 @@ export class CrowdMesh {
     this.body = geos.map((g, k) => { g.setAttribute('anim', this.anim[k]); const m = setup(new THREE.InstancedMesh(g, mat, Math.max(1, caps[k]))); m.customDepthMaterial = depth; if (k >= this.n) m.castShadow = false; return m; });
     const bg = bikeLodGeometry(), bm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.35 }); this.bikes = [0, 1].map((f) => { const m = setup(new THREE.InstancedMesh(bg, bm, total)); if (f) m.castShadow = false; return m; });
     this.umb = setup(new THREE.InstancedMesh(umbrellaGeometry(false), umbrellaMaterial(), total));
-    for (const m of [...this.bikes, this.umb]) m.setColorAt(0, this.c.set(0xffffff));
+    for (const m of [...this.bikes, this.umb]) { m.setColorAt(0, this.c.set(0xffffff)); splitDepth(m); }
   }
   begin() { for (const m of this.body) m.count = 0; for (const m of this.bikes) m.count = 0; this.umb.count = 0; }
   private at(x: number, y: number, z: number, yaw: number, s: number) { return this.m.makeRotationY(yaw).multiply(this.o.makeScale(s, s, s)).setPosition(x, y, z); }

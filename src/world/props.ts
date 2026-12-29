@@ -81,15 +81,17 @@ const lampFar = () => [
 export class Props {
   readonly parked = new ParkedCars();
   readonly group = new THREE.Group();
+  // 同一份材质交替画普通、实例化和带实例颜色的网格，会反复切换着色器，所以各用一份。
   private mat = propMaterial();
-  readonly entrances = new MetroEntrances(this.mat);
+  private tintedMat = propMaterial();
+  readonly entrances = new MetroEntrances(propMaterial());
   private sign = signMaterial();
   readonly lamps = new LampField();
   private tiles = new Map<number, StreetTile>();
   private last = new THREE.Vector3(Infinity, 0, 0);
   private contacts = new ContactShadows(96);
   private checkedOut = new Set<string>();
-  private batch = (parts: G[], shadow = true, tinted = false) => new InstanceBatch(this.group, mergeGeometries(parts)!, this.mat, shadow, 64, tinted);
+  private batch = (parts: G[], shadow = true, tinted = false) => new InstanceBatch(this.group, mergeGeometries(parts)!, tinted ? this.tintedMat : this.mat, shadow, 64, tinted);
   private street = Object.fromEntries(STREET.map(k => [k, this.batch(GEO[k](), true, k === 'light')])) as Record<StreetKind, InstanceBatch>;
   private posters = (() => {
     const { geometry, material } = busPanels();
