@@ -1,12 +1,37 @@
 // 手掌随车把或伞柄定位。用两段骨长求肩、肘角，保留胸椎的前倾和呼吸。
 import * as THREE from 'three';
 import { B } from './figure';
+import type { Human } from './humanoid';
 import { clamp } from '../util/math';
 
 const chest = new THREE.Matrix4(), back = new THREE.Quaternion();
 const axis = new THREE.Vector3(), pole = new THREE.Vector3(), elbow = new THREE.Vector3();
 const rest = new THREE.Vector3(), dir = new THREE.Vector3();
 const down = new THREE.Vector3(0, -1, 0), palm = .064;
+const saved=new THREE.Quaternion(), savedFore=new THREE.Quaternion(), local=new THREE.Vector3();
+const shoulder=new THREE.Vector3();
+
+/** 臂长不够时，允许重心向抓点再探一小段。先移动骨盆，再分别解双手与脚底。 */
+export function leanToReach(h:Human,side:number,target:THREE.Vector3,k:number) {
+  const {bones,group}=h, i=side>0 ? B.armL : B.armR;
+  const reach=bones[i+1].position.length()+bones[i+2].position.length()+palm-.002;
+  const from=group.worldToLocal(bones[i].getWorldPosition(shoulder));
+  const delta=group.worldToLocal(local.copy(target)).sub(from);
+  const d=delta.length();
+  if (d>reach) bones[B.root].position.addScaledVector(delta,k*Math.min(.1,d-reach)/d);
+}
+
+/** 将手掌贴在另一个人或车门的世界坐标上。先求解肘部，再渐入/渐出接触。 */
+export function holdAt(h:Human,hand:number,target:THREE.Vector3,k:number) {
+  const {bones,group}=h, i=hand>0 ? B.armL : B.armR;
+  group.worldToLocal(local.copy(target));
+  const arm=bones[i], fore=bones[i+1];
+  saved.copy(arm.quaternion);
+  savedFore.copy(fore.quaternion);
+  grip(bones,hand,local.x,local.y,local.z);
+  arm.quaternion.slerp(saved,1-k);
+  fore.quaternion.slerp(savedFore,1-k);
+}
 
 /** 目标在人物局部坐标内，+x 是人物左手。向身体两侧弯曲肘部，避免瞬间反折。 */
 export function grip(bones: THREE.Bone[], side: number, x: number, y: number, z: number, wrist?: THREE.Quaternion) {

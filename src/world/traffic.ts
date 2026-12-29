@@ -102,7 +102,8 @@ export class Traffic {
   stop(c:Car,take:boolean) {
     if (!c.on || c.type==='scooter') return;
     this.stopped=c;
-    this.stopT=take ? 5 : 8;
+    // 从副驾一侧走近时还要绕过车头或车尾，再给开门和拉扯留足时间。
+    this.stopT=take ? 7 : 8;
     this.taking=take;
     c.stuck=0;
   }

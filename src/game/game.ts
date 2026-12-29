@@ -11,6 +11,8 @@ import { Peds, type PedModel } from '../world/peds';
 import { Cells, type Poi } from '../world/city';
 import { textPlane } from '../world/props';
 import { carReach, streetKey, streetType, type StreetCar } from '../world/parking';
+import type { DriverEvent } from '../world/driverResponse';
+import { plateText } from '../world/plates';
 import { streetPaint } from '../world/vehicles';
 import type { AutoType } from '../world/vehicleSize';
 import { Takeover } from '../actors/takeover';
@@ -63,6 +65,7 @@ export class Game {
   readonly rolls: RiceRollShop;
   constructor(readonly engine: Engine, readonly world: World, readonly input: Input, readonly audio: Audio, readonly ui: UI, look: Look, sites: Sites, people: PedModel[], public autoQuality = true) {
     const C = world.city; this.nav = new Nav(C); this.traffic = new Traffic(C,this.nav,160,world.solids,people); this.peds = new Peds(C, this.nav, people, 190, 12, world.solids); this.player = new Player(world, this.traffic, look); this.cam = new FollowCam(engine.camera); this.map = new CityMap(world); this.guide = new Guide(C); this.jobs = new Jobs(this); this.screens = new Screens(this); ui.setMap(this.map); world.scene.add(this.player.human.group, this.traffic.group, this.peds.group, this.guide.group);
+    this.peds.onDriverEvent=(slot,event)=>this.driverEvent(slot,event);
     for (const p of C.pois) this.pois.add([p.dx, p.dz, p.dx, p.dz], p);
     for (const q of sites.signs) { const w = 0.62 * q.text.length + 0.8, m = textPlane(q.text, w, 0.86, q.bg, '#ffffff'), d = q.d; m.position.set(d.x - d.nx * 0.7, C.ground(d.x, d.z) + 3.25, d.z - d.nz * 0.7); m.rotation.y = Math.atan2(d.nx, d.nz); world.scene.add(m); if (d === sites.homes.get('hostel')) this.hostel = new Hostel(d,m); }
     this.rolls = new RiceRollShop(sites.rolls);
@@ -465,6 +468,7 @@ export class Game {
   }
 
   private cancelTake() {
+    if (this.taking && this.taking.time>=.8) this.ui.caption(null);
     this.taking=undefined;
     this.player.approach=undefined;
     this.traffic.release();
@@ -480,9 +484,18 @@ export class Game {
       this.ui.toast('请靠近车门再试');
       return;
     }
-    const exit=grab.advance(dt,p,traffic);
-    if (exit===undefined) return;
-    if (!exit) {
+    const before=grab.time;
+    const response=grab.advance(dt,p,traffic);
+    if (before<.2 && grab.time>=.2) {
+      this.ui.prompt(null);
+      this.audio.carDoor();
+    }
+    if (before<.8 && grab.time>=.8) {
+      this.ui.caption('司机','你干什么？松手！',1.6,true);
+      this.audio.bump(2.6);
+    }
+    if (response===undefined) return;
+    if (!response) {
       this.cancelTake();
       this.ui.toast('车门外没有下车空间');
       return;
@@ -491,12 +504,29 @@ export class Game {
     if (!car) return this.cancelTake();
     this.taking=undefined;
     this.ui.prompt(null);
-    this.peds.driverOut(c,exit,traffic.drivers.index(c));
+    if (car.traffic) car.traffic.theft={day:this.s.day,hour:this.s.hour,road:c.e.r.name || '附近道路'};
+    this.peds.driverOut(c,response,traffic.drivers.index(c));
     this.takeStreetCar(car);
     const mesh=this.streetCar!.mesh!;
     mesh.follow(c.pedal,0,false);
     mesh.closeDoor(grab.side,grab.open);
-    this.ui.caption('司机','喂！我的车！',2.3);
+    this.ui.caption('司机','喂！我的车！',1.7,true);
+  }
+
+  private driverEvent(slot:number,event:DriverEvent) {
+    const car=this.world.solids.parking.get(slot), theft=car?.traffic?.theft;
+    if (!car || !theft || theft.reported) return;
+    if (event==='chase') return this.ui.caption('司机','站住！停车！',1.65,true);
+    if (event==='demand') return this.ui.caption('司机','下车！快把车还给我！',1.85,true);
+    const plate=plateText(streetType(car),streetKey(car));
+    if (event==='call') {
+      this.ui.caption('司机',`喂，110 吗？我的车被抢了！车牌是${plate}。`,2.65,true);
+      return;
+    }
+    theft.reported=true;
+    this.save();
+    this.audio.click();
+    this.ui.toast(`司机已报警 · ${plate} · ${theft.road}`,'bad');
   }
 
   /** F 和 E 独立。车停在店门口或取餐点时，仍可按 F 上车。 */
@@ -509,15 +539,16 @@ export class Game {
       const d = Math.hypot(pos.x-r.pos.x,pos.z-r.pos.z)-.6;
       if (d < 1.6) add(d,r.kind === 'bike' ? '骑上单车' : '骑上电动车',() => this.board(r));
     }
-    const label = (type:AutoType) => '开车 · '+AUTO_NAMES[type];
+    const label = (type:AutoType,car?:StreetCar) =>
+      '开车 · '+AUTO_NAMES[type]+(car?.traffic?.theft?.reported ? ' · 已报案' : '');
     const range = 1.45;
     for (const r of [this.car,this.streetCar]) if (r) {
       const d = carReach(pos,r.pos,r.yaw,r.type,r.damage);
       if (d < range && w.city.ray(pos.x,pos.y+1,pos.z,r.pos.x,r.pos.y+1,r.pos.z) === 1)
-        add(d,r === this.car ? '开车 · 租用车辆' : label(r.type as AutoType),() => this.board(r));
+        add(d,r === this.car ? '开车 · 租用车辆' : label(r.type as AutoType,w.solids.parking.current),() => this.board(r));
     }
     const near = w.solids.streetCarNear(pos,range);
-    if (near) add(near.distance,label(streetType(near.car)),() => this.takeStreetCar(near.car));
+    if (near) add(near.distance,label(streetType(near.car),near.car),() => this.takeStreetCar(near.car));
     const target=this.traffic?.carNear(pos,range);
     if (target && target.car.type!=='scooter') {
       const {car,take,distance}=target;
@@ -599,6 +630,7 @@ export class Game {
         vz:p.reaction ? p.walker.vz : Math.cos(p.yaw)*p.speed, me:true,
       };
       const bl = [...this.blocks, me];
+      if (taking?.driver) bl.push(taking.driver.body);
       for (const n of this.npcs) if (n.h.group.visible && n.stand) bl.push(n.stand.body);
       const order = this.jobs.active;
       if (order?.rider?.group.visible && order.waiting) bl.push(order.waiting.body);
@@ -621,7 +653,7 @@ export class Game {
       if (this.shotMode) this.screens.shotFrame(dt);
       else if (this.cine) this.cineFrame();
       else {
-        taking?.frameCamera(dt,p,this.cam,!!(I.dx || I.dy));
+        taking?.frameCamera(dt,p,this.cam,!!(I.dx || I.dy || I.wheel));
         this.cam.update(dt, I, p);
       }
       this.engine.camera.updateMatrixWorld();
@@ -629,7 +661,10 @@ export class Game {
       if (this.taking && live) this.takeFrame(dt);
       this.peds.density = this.crowd();
       this.peds.rain = w.sky.rain > .35;
-      this.blocks = this.peds.update(dt, p.pos.x, p.pos.y, p.pos.z, this.engine.camera, this.traffic, { r:.4, v:p.speed, body:p.driving ? p.body : undefined });
+      this.blocks = this.peds.update(dt,p.pos.x,p.pos.y,p.pos.z,this.engine.camera,this.traffic,{
+        r:.4,v:p.speed,body:p.driving ? p.body : undefined,
+        slot:p.ride && p.ride===this.streetCar ? w.solids.parking.current?.slot : undefined,
+      });
       if (live) this.jobs.update(dt);
       this.npcFrame(dt);
     }

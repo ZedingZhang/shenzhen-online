@@ -4,6 +4,11 @@ import { drivePose, seatLift } from '../actors/driving';
 import { footGround, stepOutFeet } from '../actors/walk';
 import { B } from '../actors/figure';
 import { Human } from '../actors/humanoid';
+import { doorGround, pullDriver } from '../actors/pullDriver';
+import { impactPose } from '../actors/impactPose';
+import { DriverResponse } from './driverResponse';
+import type { Takeover } from '../actors/takeover';
+import type { Player } from '../actors/player';
 import { skipHidden } from '../engine/sceneGraph';
 import { damp, smooth } from '../util/math';
 import { modelFor, type Model } from './carDesign';
@@ -59,32 +64,48 @@ export class Drivers {
     return cab;
   }
 
-  /** 从本帧握住方向盘的坐姿起步。先松手转身，髋部移出车门后才站直。 */
-  exchange(c:Car,side:number,open:number,exit:THREE.Vector3,out:number,player:Human,from:THREE.Vector3,enter:number) {
+  exchange(grab:Takeover,p:Player,exit:THREE.Vector3,dt:number) {
+    const {car:c,side,open,time:t,enter}=grab, player=p.human;
+    let response=grab.driver;
     const cab=this.active.get(c);
     if (!cab) return;
     const {driver,vehicle}=cab;
     vehicle.door(side,open);
-    if (out>0) this.stand(c,driver,side,exit,out);
+    // 松手落地即加入行人物理。主角钻进车厢时，该司机已能被周围车辆碰到。
+    if (!response && t>=(c.type==='bus' ? 1.79 : 1.71) && c.body) {
+      response=new DriverResponse(c,exit,driver.group.scale.y);
+      driver.resetSteps();
+    }
+    if (response) {
+      const {body}=response;
+      if (body.reaction) impactPose(driver,body,this.city,dt);
+      else {
+        driver.group.position.set(body.x,body.y,body.z);
+        driver.group.rotation.set(0,body.yaw ?? 0,0);
+        driver.update(dt,0,footGround(this.city,body,body.yaw ?? 0,driver.group.scale.y));
+      }
+      response.gait=driver.phase;
+    } else pullDriver(c,side,exit,driver,player,this.city,t);
     if (enter>0) {
       vehicle.seatDriver(player.group);
       drivePose(player.bones,player.group.scale.y,c.steer,true);
-      this.stand(c,player,side,from,1-enter,true);
+      this.board(c,player,side,p.pos,1-enter);
     }
+    return response;
   }
 
-  private stand(c:Car,human:Human,side:number,exit:THREE.Vector3,t:number,entering=false) {
+  private board(c:Car,human:Human,side:number,exit:THREE.Vector3,t:number) {
     const {group,bones}=human;
     const move=smooth(.08,.89,t), rise=smooth(.5,1,t), turn=smooth(0,.58,t);
     const tilt=Math.sin(Math.PI*t);
     group.position.x+=(exit.x-group.position.x)*move;
     group.position.z+=(exit.z-group.position.z)*move;
     // 玩家先移到门洞中间再坐下，路径不会切过后门立柱。
-    if (entering) group.position.addScaledVector(this.forward.set(Math.sin(c.yaw),0,Math.cos(c.yaw)),.34*tilt);
+    group.position.addScaledVector(this.forward.set(Math.sin(c.yaw),0,Math.cos(c.yaw)),.34*tilt);
     group.position.y+=(exit.y+.92*group.scale.y-group.position.y)*rise+(c.type==='bus' ? .46 : -.07)*tilt;
-    group.rotation.set(c.pitch*(1-smooth(0,.32,t)),c.yaw+side*turn*(entering ? -1.21 : Math.PI/2),0,'YXZ');
+    group.rotation.set(c.pitch*(1-smooth(0,.32,t)),c.yaw-side*turn*1.21,0,'YXZ');
     for (let i=B.root;i<=B.handR;i++) bones[i].quaternion.slerp(rest,smooth(0,.62,t));
-    const floor=footGround(this.city,group.position,group.rotation.y,group.scale.y,exit.y);
+    const floor=doorGround(c,this.city,group,exit.y);
     stepOutFeet(bones,floor,group.scale.y,seatLift(group.scale.y),t);
     bones[B.chest].rotation.x+=.46*tilt;
     bones[B.spine].rotation.z+=side*.23*tilt;

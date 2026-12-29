@@ -29,6 +29,15 @@ export function registration(type: CarType, key: number, out = new THREE.Vector3
   return out.set(style,value&32767,value>>>15);
 }
 
+/** 报警记录直接读取车牌网格所用的字形，蓝牌五位、绿牌六位。 */
+export function plateText(type:CarType,key:number) {
+  const {x:style,y,z}=registration(type,key);
+  const value=y+(z<<15);
+  let label='粤B·';
+  for (let i=0;i<(style===0 ? 5 : 6);i++) label+=GLYPHS[(value>>>(5*i))&31];
+  return label;
+}
+
 /** 每个端面只有一个牌面。颜色顶点的 RG 通道存 UV，前后分别标记 10、11。 */
 export function plateParts(type: CarType, detailed = false) {
   const parts: G[] = [];

@@ -1,48 +1,70 @@
-import type { Vector3 } from 'three';
+import { Vector3 } from 'three';
 import { clamp, damp, dampAngle, smooth } from '../util/math';
 import { DOOR_ANGLE, hinge } from '../world/carDoor';
 import type { Car, Traffic } from '../world/traffic';
+import type { DriverResponse } from '../world/driverResponse';
 import { CAR_SIZE } from '../world/vehicleSize';
+import { driverSeat } from './driving';
 import { B } from './figure';
-import { grip } from './grip';
+import { holdAt, leanToReach } from './grip';
+import { braceFeet, footGround } from './walk';
+import { modelFor } from '../world/carDesign';
+import { frontHandle } from '../world/sedan';
+import { registration } from '../world/plates';
 import type { FollowCam, Player } from './player';
 
-/** 同一辆车从减速到交接全程保留车流碰撞体，只有在司机走出车门后才切换。 */
+/** 同一辆车从减速到交接全程保留车流碰撞体，只有在主角坐稳后才切换。 */
 export class Takeover {
   readonly side:number;
   elapsed=0;
-  private handle:number;
+  driver?:DriverResponse;
+  private exit?:Vector3;
+  private handle:Vector3;
+  private contact=new Vector3();
   private bus:boolean;
-  private detour=false;
+  private detour=0;
   private tracking=true;
 
   constructor(readonly car:Car,p:Player) {
     const c=car, dx=p.pos.x-c.x, dz=p.pos.z-c.z;
     const left=dx*Math.cos(c.yaw)-dz*Math.sin(c.yaw);
     this.bus=c.type==='bus';
-    this.side=this.bus || left<0 ? -1 : 1;
-    this.detour=this.bus && left>0;
-    this.handle=this.bus ? hinge('bus') : c.type==='van' ? .612 : 0;
+    this.side=this.bus ? -1 : 1;
+    if (this.side*left<0) {
+      const along=dx*Math.sin(c.yaw)+dz*Math.cos(c.yaw);
+      this.detour=this.bus || along>=0 ? 1 : -1;
+    }
+    const model=modelFor(c.type,registration(c.type,c.plateKey));
+    this.handle=model==='bus' ? new Vector3(-1.247,1.27,hinge('bus')+.023) :
+      model==='van' ? new Vector3(.949,.989,.612) : frontHandle(model==='scooter' ? 'sedan' : model);
   }
 
-  get open() { return smooth(.19,.58,this.elapsed)*.94; }
+  // 公交右前门离驾驶位较远，给上下踏步、穿过过道留出额外时间。
+  get time() { return this.bus && this.elapsed>.49 ? .49+(this.elapsed-.49)/1.55 : this.elapsed; }
+  get open() { return smooth(.19,.56,this.time)*.94; }
+  get enter() { return smooth(1.62,2.15,this.time); }
 
   /** 从前后保险杠旁边绕到门边。公交只有右前门，从左边来时先绕过车头。 */
   target(p:Player) {
     const c=this.car, s=this.side, ux=Math.sin(c.yaw), uz=Math.cos(c.yaw);
     const [hl,hw]=CAR_SIZE[c.type], dx=p.pos.x-c.x, dz=p.pos.z-c.z;
     const along=dx*ux+dz*uz, left=dx*uz-dz*ux;
-    const step=smooth(.19,.56,this.elapsed), boarding=this.elapsed>=1;
-    const x=s*(hw+.414+step*(this.bus ? .18 : .55)-.51*smooth(.72,1,this.elapsed));
-    const z=this.handle-.15-.61*smooth(.31,.67,this.elapsed);
-    const point=(a:number,b:number,yaw?:number)=>({x:c.x+a*uz+b*ux,z:c.z-a*ux+b*uz,yaw,boarding});
+    const t=this.time, boarding=this.enter>0;
+    const open=smooth(.15,.4,t), lean=smooth(.41,.67,t);
+    const pull=smooth(.97,1.39,t), enter=smooth(1.35,1.64,t);
+    const x=s*(hw+.41+(this.bus ? 0 : .45*open-.5*lean)+.79*pull-.73*enter);
+    const z=this.handle.z-.15-.27*open+(driverSeat(c.type).z-this.handle.z+.41)*lean-(this.bus ? .28 : .44)*pull-.38*smooth(1.35,1.61,t);
+    const closeup=this.tracking ? smooth(0,.61,t)*(1-smooth(1.5,2.15,t)) : 0;
+    const point=(a:number,b:number,yaw?:number)=>({x:c.x+a*uz+b*ux,z:c.z-a*ux+b*uz,yaw,boarding,closeup});
     if (this.detour) {
-      if (along<hl+.4 && left>hw) return point(hw+.51,hl+.55);
-      this.detour=false;
+      const end=this.detour;
+      if (along*end<hl+.42 && s*left<-hw) return point(-s*(hw+.52),end*(hl+.58));
+      if (s*left<hw+.34) return point(s*(hw+.48),end*(hl+.56));
+      this.detour=0;
     }
-    if (!this.elapsed && Math.abs(along)>hl && s*left<hw+.34) return point(s*(hw+.54),Math.sign(along)*(hl+.53));
-    const near=Math.hypot(x-left,z-along)<.5 || this.elapsed;
-    return point(x,z,near ? c.yaw-s*(Math.PI/2-.32) : undefined);
+    if (!t && Math.abs(along)>hl && s*left<hw+.34) return point(s*(hw+.54),Math.sign(along)*(hl+.53));
+    const near=Math.hypot(x-left,z-along)<.5 || t;
+    return point(x,z,near ? c.yaw-s*(Math.PI/2-.21+.14*lean-.67*pull) : undefined);
   }
 
   /** 车头绕行时镜头也绕到门外，避免钻进驾驶室。玩家转动鼠标就交还镜头。 */
@@ -51,11 +73,13 @@ export class Takeover {
     if (!this.tracking) return;
     const c=this.car, ux=Math.sin(c.yaw), uz=Math.cos(c.yaw);
     const dx=p.pos.x-c.x, dz=p.pos.z-c.z;
-    const front=dx*ux+dz*uz-this.handle, left=dx*uz-dz*ux;
+    const front=dx*ux+dz*uz-this.handle.z, left=dx*uz-dz*ux;
     const side=clamp(left,-1,1), angle=Math.atan2(-side,-front);
-    const target=c.yaw+(this.elapsed ? -this.side*(this.bus ? 2.08 : 1.24) : angle);
-    cam.yaw=dampAngle(cam.yaw,target,this.elapsed ? 4 : 9,dt);
-    cam.pitch=damp(cam.pitch,this.bus ? .12 : .18,5,dt);
+    // 从车后侧看清抓手，松手时再转向门外，让司机和主角分列画面两侧。
+    const view=this.bus ? 1.7 : .32+.96*smooth(1.12,1.74,this.time);
+    const target=c.yaw+(this.elapsed ? -this.side*view : angle);
+    cam.yaw=dampAngle(cam.yaw,target,this.elapsed ? 5 : 9,dt);
+    cam.pitch=damp(cam.pitch,this.bus ? .07 : .19,5,dt);
   }
 
   /** 检查门板最外缘，避免旁边的护栏、墙或车辆被打开的门穿过。 */
@@ -72,25 +96,37 @@ export class Takeover {
   }
 
   private reach(p:Player) {
-    const t=this.elapsed,c=this.car,s=this.side;
-    const h=p.human.group.scale.y,b=p.human.bones;
-    const k=smooth(0,.2,t)*(1-smooth(.43,.65,t));
-    b[B.chest].rotation.x+=.28*k+.29*smooth(.8,1,t);
-    if (k<=0) return;
-    const a=this.bus ? 0 : DOOR_ANGLE*this.open, length=hinge(c.type)-this.handle;
-    const x=s*(CAR_SIZE[c.type][1]+length*Math.sin(a));
-    const z=this.handle+length*(1-Math.cos(a));
-    const y=this.bus ? 1.27 : c.type==='van' ? .99 : c.type==='sedan' ? .814 : .91;
-    const dx=c.x+x*Math.cos(c.yaw)+z*Math.sin(c.yaw)-p.pos.x;
-    const dz=c.z-x*Math.sin(c.yaw)+z*Math.cos(c.yaw)-p.pos.z;
-    const lx=(dx*Math.cos(p.yaw)-dz*Math.sin(p.yaw))/h;
-    const ly=(c.y+y-z*Math.tan(c.pitch)-p.pos.y)/h;
-    const lz=(dx*Math.sin(p.yaw)+dz*Math.cos(p.yaw))/h;
-    grip(b,s,.25*s+(lx-.25*s)*k, .79+(ly-.79)*k,.12+(lz-.12)*k);
+    const t=this.time, c=this.car, h=p.human;
+    const k=smooth(0,.176,t)*(1-smooth(.37,.51,t));
+    if (!k) return;
+    // 跟随同一铰链和把手旋转，开到一半松手让门靠惯性摆开，随后双手去拉司机。
+    const q=this.contact.copy(this.handle);
+    if (this.bus) {
+      q.x-=.125*this.open;
+      q.z+=.575*this.open;
+    } else {
+      const a=DOOR_ANGLE*this.open, pivot=CAR_SIZE[c.type][1]-.033;
+      const r=hinge(c.type)-q.z, dx=q.x-pivot;
+      q.x=pivot+dx*Math.cos(a)+r*Math.sin(a);
+      q.z+=r*(1-Math.cos(a))+dx*Math.sin(a);
+    }
+    const y=q.y*Math.cos(c.pitch)-q.z*Math.sin(c.pitch);
+    const z=q.z*Math.cos(c.pitch)+q.y*Math.sin(c.pitch);
+    q.set(c.x+q.x*Math.cos(c.yaw)+z*Math.sin(c.yaw),c.y+y,c.z-q.x*Math.sin(c.yaw)+z*Math.cos(c.yaw));
+    const b=h.bones, bend=this.bus ? .12 : .36;
+    b[B.chest].rotation.x+=bend*k;
+    b[B.spine].rotation.x+=bend*.84*k;
+    b[B.head].rotation.x-=.26*k;
+    const g=h.group, floor=footGround(p.w.city,g.position,g.rotation.y,g.scale.y);
+    b[B.root].position.y-=(this.bus ? .02 : .12)*k;
+    b[B.root].position.z+=.06*k;
+    leanToReach(h,this.side,q,k);
+    braceFeet(b,floor,k);
+    holdAt(h,this.side,q,k);
   }
 
   /** undefined 表示仍在接近或开门，null 表示空间被占用。 */
-  advance(dt:number,p:Player,traffic:Traffic):Vector3 | null | undefined {
+  advance(dt:number,p:Player,traffic:Traffic):DriverResponse | null | undefined {
     const c=this.car;
     if (!traffic.stationary(c)) return this.elapsed ? null : undefined;
     if (!this.elapsed) {
@@ -98,12 +134,11 @@ export class Takeover {
       if (q.yaw===undefined || Math.hypot(q.x-p.pos.x,q.z-p.pos.z)>.15) return;
     }
     if (!this.clear(p,traffic)) return null;
-    const exit=p.exitPoint(c,c.yaw,c.type,c.pitch,this.side);
-    if (!exit) return null;
+    if (!this.driver) this.exit=p.exitPoint(c,c.yaw,c.type,c.pitch,this.side) ?? undefined;
+    if (!this.exit || !c.body) return null;
     this.elapsed+=dt;
     this.reach(p);
-    const out=smooth(.4,1.08,this.elapsed), enter=smooth(1,1.53,this.elapsed);
-    traffic.drivers.exchange(c,this.side,this.open,exit,out,p.human,p.pos,enter);
-    if (enter===1) return exit;
+    this.driver=traffic.drivers.exchange(this,p,this.exit,dt);
+    if (this.enter===1) return this.driver ?? null;
   }
 }

@@ -2387,7 +2387,7 @@ function testParking(p = actor(false)) {
 }
 
 // 真实道路控制、步行碰撞和车门过渡，只有界面、声音和存储用替身。
-async function roadDriver(type='sedan',side=1,speed=0) {
+async function roadDriver(type='sedan',side=1,speed=0,fps=30) {
   const {Game}=await load('game/game'), {FollowCam}=await load('actors/player');
   const {Traffic}=await load('world/traffic'), {Peds}=await load('world/peds'), {Nav}=await load('world/nav');
   const {driverSeat}=await load('actors/driving');
@@ -2408,22 +2408,34 @@ async function roadDriver(type='sedan',side=1,speed=0) {
   const messages=[];
   const g=Object.assign(Object.create(Game.prototype),{
     player:p,world:p.w,traffic,peds,bikes:[],cam:new FollowCam(camera),input:controls(),
-    ui:{prompt(){},toast(v){messages.push(v);},caption(){}},audio:{horn(){},carDoor(){},motor(){}},save(){},
+    s:{day:3,hour:14,money:900},
+    ui:{prompt(){},toast(v){messages.push(v);},caption(){}},audio:{horn(){},carDoor(){},motor(){},bump(){},click(){}},save(){},
   });
-  let time=0;
+  const events=[];
+  peds.onDriverEvent=(slot,event)=>{
+    events.push({slot,event});
+    g.driverEvent(slot,event);
+  };
+  let time=0, blocks=[];
   const frame=(n=1)=>{
-    const dt=1/30;
+    const dt=1/fps;
     for (let i=0;i<n;i++) {
-      traffic.plan(dt,time+=dt,p.pos.x,p.pos.z,camera,[{x:p.pos.x,y:0,z:p.pos.z,r:.45,vx:0,vz:0,me:true}]);
+      const bl=[...blocks,{x:p.pos.x,y:0,z:p.pos.z,r:.45,vx:0,vz:0,me:true}];
+      if (g.taking?.driver) bl.push(g.taking.driver.body);
+      traffic.plan(dt,time+=dt,p.pos.x,p.pos.z,camera,bl);
       p.frozen=!!g.taking;
       p.approach=g.taking?.target(p);
       p.update(dt,g.input,g.cam.yaw);
       p.ride?.mesh?.doorFrame(dt);
       traffic.finish(camera,dt);
       if (g.taking) g.takeFrame(dt);
+      blocks=peds.update(dt,p.pos.x,p.pos.y,p.pos.z,camera,traffic,{
+        r:.4,v:p.speed,body:p.driving ? p.body : undefined,
+        slot:p.ride && p.ride===g.streetCar ? parked.parking.current?.slot : undefined,
+      });
     }
   };
-  return {g,p,car,city,traffic,peds,frame,solids,parking:parked.parking,camera,messages};
+  return {g,p,car,city,traffic,peds,frame,solids,parking:parked.parking,camera,messages,events};
 }
 
 test('近景真实司机和实例车流互斥，随坡度、刹车和方向盘摆姿，复用时车门关闭', async () => {
@@ -2481,13 +2493,15 @@ test('招手拦车平缓停到身边，抢车只转交原车一次，保留司�
   assert.equal(p.driving,false);
   assert.ok(cab.vehicle.panels.door.value.w>.4);
   assert.ok(traffic.contacts.cars.includes(body));
-  frame(50);
+  for (let i=0;i<62 && !p.driving;i++) frame();
   assert.ok(p.driving);
   assert.equal(traffic.take(car),undefined);
   assert.ok(!car.on && !traffic.drivers.active.has(car) && !traffic.contacts.cars.includes(body));
   assert.equal(peds.list.length,1);
   assert.equal(peds.list[0].k,cab.look);
-  assert.ok(peds.list[0].startled>0);
+  assert.equal(peds.list[0].body.reaction.kind,'stumble');
+  assert.equal(peds.list[0].driver.slot,parking.current.slot);
+  frame(15);
   assert.equal(p.ride.mesh.panels.door.value.x,0);
   assert.ok(p.ride.mesh.registration.equals(plate));
   assert.equal(p.ride.mesh.model,cab.vehicle.model);
@@ -2506,7 +2520,7 @@ test('副驾侧、车尾和公交左侧也能抢车，先沿车身走到门边�
     g.vehicleAction().run();
     const [hl,hw]=CAR_SIZE[type];
     let steps=0;
-    while (g.taking && steps++<150) {
+    while (g.taking && steps++<220) {
       frame();
       if (!p.driving) assert.ok(Math.abs(p.pos.x-car.x)>=hw+.26 || Math.abs(p.pos.z-car.z)>=hl+.26,type);
     }
@@ -2514,7 +2528,7 @@ test('副驾侧、车尾和公交左侧也能抢车，先沿车身走到门边�
     assert.ok(p.canDismount);
     assert.equal(parking.current.traffic.type,type);
     const out=peds.list[0];
-    assert.equal(Math.sign(out.x-car.x),type==='bus' ? -1 : side);
+    assert.equal(Math.sign(out.x-car.x),type==='bus' ? -1 : 1);
     if (type==='bus') assert.ok(out.z-car.z>3.85);
     const plate=p.ride.mesh.registration.clone();
     p.dismount();
@@ -2596,7 +2610,7 @@ test('抢来的公交车和原车位存档可以共存，换车、读档和车�
   g.jobs={snapshot(){}};
   g.save=Game.prototype.save;
   g.vehicleAction().run();
-  frame(70);
+  frame(120);
   const saved=restore(), original=p.ride.mesh.registration.clone();
   assert.equal(saved.money,0);
   assert.equal(saved.riding,'street');
@@ -2606,6 +2620,14 @@ test('抢来的公交车和原车位存档可以共存，换车、读档和车�
   assert.equal(first.code,100);
   assert.equal(streetType(bus),'bus');
   assert.equal(streetKey(bus),key);
+  assert.ok(bus.traffic.theft && !bus.traffic.theft.reported);
+  const corrupt=structuredClone(saved);
+  corrupt.street.at(-1).traffic.theft.road={};
+  value=JSON.stringify(corrupt);
+  const cleaned=restore().street.at(-1);
+  assert.equal(streetKey(cleaned),key);
+  assert.equal(cleaned.traffic.theft,undefined);
+  value=JSON.stringify(saved);
   assert.ok(!validStreetCar({...bus,traffic:{type:'bike',color:0}}));
   assert.ok(!validStreetCar({...bus,slot:first.slot}));
   assert.ok(!validStreetCar({...bus,traffic:{type:'bus',color:-4}}));
@@ -2656,7 +2678,7 @@ test('开门时完整门板、侧窗和车内饰共用门角，车损细分不�
   }
 });
 
-test('司机下车和主角抢车入座时，收腿过程鞋底不穿过地面', async () => {
+test('主角开门、拽出司机和抢车入座时，收腿过程鞋底不穿过地面', async () => {
   for (const type of ['sedan','suv','taxi','van','bus']) {
     const {g,p,car,traffic,frame,city}=await roadDriver(type,type==='bus' ? -1 : 1);
     const grade=type==='sedan' ? 0 : type==='suv' || type==='bus' ? .09 : -.09;
@@ -2671,7 +2693,7 @@ test('司机下车和主角抢车入座时，收腿过程鞋底不穿过地面',
       if (!g.taking) break;
       const {driver}=traffic.drivers.active.get(car);
       low=Math.min(low,...driverGaps(driver,0));
-      if (p.approach?.boarding) {
+      if (p.approach?.boarding || g.taking.time>=.17) {
         playerGaps??=shoeGaps(p.human.mesh.geometry,city);
         low=Math.min(low,...playerGaps(p.human,0));
       }
@@ -2704,6 +2726,179 @@ test('拦停后留有车距仍可抢车，主角先走到门口，超时后这�
   second.frame(30*9);
   assert.ok(!second.traffic.stopped && second.car.on && second.car.v>1);
   assert.ok(!second.p.driving && !second.peds.list.length);
+});
+
+test('主角够到把手再抓住司机，司机受拉才离座，落地后的失衡连续交给行人物理', async () => {
+  const {driverSeat}=await load('actors/driving'), {B}=await load('actors/figure');
+  for (const type of ['sedan','taxi','suv','van','bus']) {
+    const side=type==='bus' ? -1 : 1, seat=driverSeat(type);
+    const fps=type==='van' ? 60 : type==='bus' ? 20 : 30;
+    const {g,p,frame,car,city,traffic,peds}=await roadDriver(type,side,0,fps);
+    p.human.group.scale.setScalar(type==='van' ? .92 : type==='bus' ? 1.06 : 1);
+    const grade=type==='sedan' ? 0 : type==='suv' || type==='bus' ? .09 : -.09;
+    city.heightAt=city.ground=(x,z)=>grade*(z-30)+.03*x;
+    p.place(p.pos.x,p.pos.z,p.yaw);
+    const palm=s=>p.human.bones[s>0 ? B.handL : B.handR].localToWorld(new Vector3(0,-.064,0));
+    g.vehicleAction().run();
+    let opened=0,held=0,first,body,back=0;
+    for (let i=0;g.taking && i<fps*5;i++) {
+      frame();
+      const grab=g.taking;
+      if (!grab) break;
+      const t=grab.time, {driver}=traffic.drivers.active.get(car);
+      if (t>=.2 && t<=.36) {
+        assert.ok(palm(side).distanceTo(grab.contact)<.035,type+' 把手');
+        opened++;
+      }
+      if (t<1) near(driver.group.position.x-car.x,seat.x,.01);
+      if (t>=.9 && t<=1.3) {
+        const arm=side>0 ? B.armL : B.armR;
+        const joint=i=>driver.bones[arm+i].getWorldPosition(new Vector3());
+        assert.ok(palm(-side).distanceTo(joint(0).lerp(joint(1),.23))<.055,type+' 上臂 '+t);
+        assert.ok(palm(side).distanceTo(joint(1).lerp(joint(2),.12))<.055,type+' 前臂 '+t);
+        if (!held) first=p.human.group.position.clone();
+        back=p.human.group.position.distanceTo(first);
+        held++;
+      }
+      if (grab.driver) {
+        body??=grab.driver.body;
+        assert.equal(grab.driver.body,body);
+        assert.equal(p.driving,false);
+        assert.ok(car.on && !peds.list.length);
+      }
+    }
+    assert.ok(opened>=fps*.11 && held>=fps*.31 && back>.37,type);
+    assert.ok(p.driving && body && body.reaction.age>.4,type);
+    assert.equal(body,peds.list[0].body);
+    assert.ok((body.x-car.x)*side>2.05,type);
+  }
+});
+
+test('司机在原车窗边交涉，起步后跑步追逐，追不上时掏手机报警一次再回到步道', async () => {
+  const {g,p,car,peds,events,frame,parking,messages}=await roadDriver('suv');
+  const {plateText}=await load('world/plates');
+  const {B}=await load('actors/figure');
+  car.e.r.name='测试大道';
+  peds.setMax(0,0);
+  g.vehicleAction().run();
+  for (let i=0;g.taking && i<130;i++) frame();
+  const ped=peds.list[0], {slot,traffic}=parking.current;
+  const plate=plateText(car.type,car.plateKey);
+  assert.deepEqual(traffic.theft,{day:3,hour:14,road:'测试大道'});
+  frame(42);
+  assert.equal(ped.driver.phase,'demand');
+  assert.ok(ped.rig>=0 && ped.x>p.body.hw && ped.x<p.body.hw+.9);
+  const h=peds.rigs[ped.rig].h, z=ped.z;
+  g.input=controls(0,1);
+  frame(67);
+  assert.equal(ped.driver.phase,'chase');
+  assert.ok(ped.v>4 && ped.z-z>4 && ped.x>p.body.hw+.3);
+  let speed=ped.v;
+  for (let i=0;i<180 && ped.driver.phase!=='call';i++) {
+    frame();
+    assert.ok(speed-ped.v<.4,'追不上时收步减速');
+    speed=ped.v;
+  }
+  assert.equal(peds.driverStatus(slot),'正在报警');
+  assert.ok(!events.some(e=>e.event==='call'));
+  frame(34);
+  const phone=h.group.getObjectByName('司机手机');
+  assert.ok(phone?.visible && !traffic.theft.reported);
+  const at=phone.getWorldPosition(new Vector3());
+  assert.ok(at.distanceTo(h.boneWorld('head'))<.19);
+  assert.ok(at.distanceTo(h.bones[B.handR].localToWorld(new Vector3(0,-.064,0)))<.065);
+  frame(115);
+  assert.equal(traffic.theft.reported,true);
+  assert.deepEqual(events.map(e=>e.event),['demand','chase','call','reported']);
+  assert.ok(messages.some(t=>t.includes(plate) && t.includes('测试大道')));
+  assert.equal(g.s.money,900);
+  assert.ok(!phone.visible && !ped.driver);
+});
+
+test('抢公交后不动，司机在右前门喊话再报警。车主回到人群后不遗留手机和骨骼', async () => {
+  const {g,p,peds,events,frame,parking}=await roadDriver('bus',-1);
+  peds.setMax(0,0);
+  g.vehicleAction().run();
+  frame(148);
+  const ped=peds.list[0];
+  assert.equal(ped.driver.phase,'demand');
+  assert.ok(ped.x<p.pos.x-1.5 && ped.z-p.pos.z>3.7);
+  frame(64);
+  assert.equal(ped.driver.phase,'call');
+  assert.ok(!parking.current.traffic.theft.reported);
+  const phone=peds.rigs[ped.rig].h.group.getObjectByName('司机手机');
+  assert.ok(phone.visible);
+  frame(152);
+  assert.deepEqual(events.map(e=>e.event),['demand','call','reported']);
+  assert.ok(!phone.visible && !ped.driver && ped.rig<0 && ped.on);
+  p.dismount();
+  assert.equal(p.ride,null);
+  assert.match(g.vehicleAction().text,/已报案/);
+});
+
+test('抢车后换车、切换街区和读档都只登记原车，旧存档无报案记录也能继续用车', async () => {
+  const {g,p,peds,events,frame,parking,solids}=await roadDriver('taxi');
+  g.vehicleAction().run();
+  frame(91);
+  const original=parking.current;
+  const other=solids.streetCarNear({x:1.65,y:0,z:0},1.45).car;
+  p.dismount();
+  g.takeStreetCar(other);
+  frame(8);
+  assert.equal(peds.list[0].driver.phase,'call');
+  const saved=structuredClone(parking.snapshot());
+  parking.restore(saved);
+  peds.clear();
+  assert.equal(peds.driverStatus(original.slot),'正在报警');
+  frame(105);
+  const theft=parking.get(original.slot).traffic.theft;
+  assert.equal(theft.reported,true);
+  assert.equal(parking.current.slot,other.slot);
+  assert.equal(parking.current.traffic,undefined);
+  peds.clear();
+  frame(105);
+  assert.deepEqual(events.filter(e=>e.event==='reported'),[{slot:original.slot,event:'reported'}]);
+  delete parking.get(original.slot).traffic.theft;
+  peds.clear();
+  frame(105);
+  assert.equal(events.filter(e=>e.event==='reported').length,1);
+});
+
+test('司机追车被路桩挡住时不原地踏步，停下报警，离开街区后仍只登记一次', async () => {
+  const {g,peds,parking,frame,events,solids}=await roadDriver();
+  g.vehicleAction().run();
+  for (let i=0;g.taking && i<120;i++) frame();
+  const ped=peds.list[0];
+  g.input=controls(0,1);
+  frame(44);
+  assert.ok(ped.v>4);
+  const z=ped.z+1.1;
+  const remove=solids.park({x:ped.x,y:0,z},0,.1,.13,1.65);
+  frame(60);
+  assert.equal(ped.driver.phase,'call');
+  assert.ok(ped.z<z-.38 && ped.v===0);
+  const phone=peds.rigs[ped.rig].h.group.getObjectByName('司机手机');
+  assert.ok(phone.visible);
+  peds.off(ped);
+  assert.equal(phone.visible,false);
+  remove();
+  frame(160);
+  assert.equal(parking.current.traffic.theft.reported,true);
+  assert.equal(events.filter(e=>e.event==='reported').length,1);
+});
+
+test('松手后在入座前中断抢车，不留下第二个司机、行人碰撞体或报案', async () => {
+  const {g,frame,car,traffic,peds,events,parking}=await roadDriver('taxi');
+  g.vehicleAction().run();
+  for (let i=0;g.taking && !g.taking.driver && i<120;i++) frame();
+  const body=g.taking.driver.body;
+  frame(2);
+  assert.ok(traffic.contacts.people.includes(body));
+  g.input=controls(0,0,'Escape');
+  frame(3);
+  assert.ok(car.on && !g.taking && !parking.changed);
+  assert.equal(traffic.drivers.active.get(car).vehicle.panels.door.value.x,0);
+  assert.ok(!traffic.contacts.people.includes(body) && !peds.list.length && !events.length);
 });
 
 test('路边车不会和树干、另一辆车重叠，开走再加载也不会补出第二辆车', () => {

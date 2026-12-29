@@ -32,6 +32,12 @@ export function load(): Save | null {
     if (d != null && (!Number.isFinite(d.x) || !Number.isFinite(d.z) || typeof d.name !== 'string'))
       delete s.destination;
     if (s.street !== undefined && (!Array.isArray(s.street) || !s.street.every(validStreetCar))) delete s.street;
+    for (const car of s.street ?? []) {
+      const t=car.traffic?.theft;
+      if (car.traffic && t!==undefined && (!t || !Number.isSafeInteger(t.day) || t.day<1 ||
+          !Number.isFinite(t.hour) || t.hour<0 || t.hour>=24 || typeof t.road!=='string' ||
+          (t.reported!==undefined && t.reported!==true))) delete car.traffic.theft;
+    }
     for (const car of [s.car?.at,...(s.street ?? [])]) {
       if (car?.damage && !validDamage(car.damage)) delete car.damage;
     }

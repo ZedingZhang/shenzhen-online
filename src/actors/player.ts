@@ -101,7 +101,7 @@ export class Player {
   readonly body = new VehicleBody();
   readonly contacts: VehicleContacts;
   /** 自动走到车门时仍走正常的步行、地形和碰撞逻辑。 */
-  approach?: {x:number; z:number; yaw?:number; boarding?:boolean};
+  approach?: {x:number; z:number; yaw?:number; boarding?:boolean; closeup?:number};
   readonly walker: Walker = walkerAt(this.pos,this.yaw,1);
   private landed = false;
   private fallenBike?: FallenBike;
@@ -606,8 +606,9 @@ export class FollowCam {
     const r = p.reaction, scale = p.human.group.scale.y;
     const fall = r && r.kind!=='stumble' ? 1-r.rise : 0;
     this.framing = damp(this.framing,fall,fall ? 9 : 5,dt);
+    const closeup=p.approach?.closeup ?? 0;
     const hy = r ? Math.max(.55,r.hip-p.pos.y+.56*scale*Math.max(0,Math.cos(r.tilt)))
-      : 1.5*scale*(1-this.k)+height*this.k;
+      : (1.5-.27*closeup)*scale*(1-this.k)+height*this.k;
     // 人和车架沿镜头轴线分离时，略微转到侧面并拉远。玩家转镜头立即接管。
     const bike = p.slidingRide;
     const split = bike && r?.kind==='launch' ? clamp((1.55-r.age)*1.4) : 0;
@@ -620,7 +621,7 @@ export class FollowCam {
       if (this.orbit && Math.abs(across)<d*.56) this.yaw += this.orbit*dt*1.35;
     } else this.orbit = 0;
     const pitch = this.pitch+Math.max(0,.52-this.pitch)*this.framing;
-    const dist = this.dist + (p.ride ? (car ? p.ride.type==='bus' ? 10.4 : 3 : 1.2) : 0)+Math.max(0,5.5+1.6*this.splitView-this.dist)*this.framing;
+    const dist = this.dist-Math.max(0,this.dist-2.9)*closeup + (p.ride ? (car ? p.ride.type==='bus' ? 10.4 : 3 : 1.2) : 0)+Math.max(0,5.5+1.6*this.splitView-this.dist)*this.framing;
     if (!r) this.framed = undefined;
     else if (this.framed!==r && !input.dx) this.impactView(p,r,hy,pitch,dist);
     this.shoulder = damp(this.shoulder,r ? 0 : .35,14,dt);

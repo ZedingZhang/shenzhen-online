@@ -2,13 +2,15 @@ import type { Damage } from './damage';
 import { carOutline, outlineDistance } from './carOutline';
 import { CAR_SIZE, parkedType, type AutoType, type CarType } from './vehicleSize';
 
+export interface Theft { day:number; hour:number; road:string; reported?:true }
+
 export type StreetCar = {
   slot: number;
   /** 只受撞击挪过位置，不占用「上次开的车」。 */
   displaced?: true;
   damage?: Damage;
   x: number; y: number; z: number; yaw: number; pitch: number; bank: number;
-} & ({ code:number; traffic?:never } | { code?:never; traffic:{type:AutoType; color:number} });
+} & ({ code:number; traffic?:never } | { code?:never; traffic:{type:AutoType; color:number; theft?:Theft} });
 
 // 用原车位的厘米坐标作键。瓦片的装卸顺序、数组下标和车开到哪儿都不会改变它。
 export const slotAt = (x: number, z: number) => Math.round(x*100) * 1e7 + Math.round(z*100);
@@ -35,6 +37,7 @@ export class StreetParking {
   version = 0;
   get changed() { return !!this.current || this.moved.size > 0; }
   get parked() { return this.moved.values(); }
+  get(slot: number) { return slot === this.current?.slot ? this.current : this.moved.get(slot); }
   vacant(slot: number) { return slot === this.current?.slot || this.moved.has(slot); }
   damage(car: StreetCar, damage: Damage) {
     this.moved.set(car.slot,{...car,damage,displaced:true});

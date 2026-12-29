@@ -40,19 +40,8 @@ export function streetShell(model: Passenger, medium=false): [G,G] {
   return shell;
 }
 
-function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
-  const driving=level==='driver', detail=level!=='medium';
-  const US=detail ? across : sparseAcross;
-  const shape=profiles[model], suv=shape.type==='suv', taxi=model==='taxi';
-  const tall=model==='suv' || taxi, sport=model==='sport' || model==='coupe';
-  const satin=model==='sedan' || tall, sill=suv ? .198 : .163;
-  const paint: G[]=[], trim: G[]=[], windows: G[]=[];
-  const metal=(g:G)=>paint.push(tag(g,WHITE));
-  const part=(g:G,c=TRIM,lamp=0)=>trim.push(tag(g,c,lamp));
-  // 车流在玻璃标记的小数位保留座舱相对高度，用于在车窗里投影头枕和靠背。
-  const lift=driving ? 0 : cabinLift(shape.type);
-  const pane=(g:G,rear=false)=>windows.push(tag(g,GLASS,(rear ? 9 : 8)+lift));
-  const box=(w:number,h:number,d:number,x:number,y:number,z:number,c=TRIM,lamp=0)=>part(boxG(w,h,d,x,y,z),c,lamp);
+function beltLine(model: Passenger) {
+  const shape=profiles[model], sport=model==='sport' || model==='coupe';
   const [rearH,hip,mid,fin,frontH]=shape.shoulder, width=CAR_SIZE[shape.type][1];
   const sections: P[]=[
     [-JOIN,width-.03,rearH],[-1.89,width-.004,mix(rearH,hip,.61)],[-AXLE,width,hip],
@@ -66,6 +55,29 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     const [z0,w0,h0]=sections[i-1], [z1,w1,h1]=sections[i], t=(z-z0)/(z1-z0);
     return {w:mix(w0,w1,t),h:mix(h0,h1,t)};
   }
+  return {sections,belt,width,sport};
+}
+
+const handleZ=(model: Passenger)=>profiles[model].roof[5][0]+.174;
+export function frontHandle(model:Passenger) {
+  const z=handleZ(model), {w,h}=beltLine(model).belt(z);
+  return new THREE.Vector3(w+.009,h-.091,z);
+}
+
+function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
+  const driving=level==='driver', detail=level!=='medium';
+  const US=detail ? across : sparseAcross;
+  const shape=profiles[model], suv=shape.type==='suv', taxi=model==='taxi';
+  const tall=model==='suv' || taxi;
+  const satin=model==='sedan' || tall, sill=suv ? .198 : .163;
+  const paint: G[]=[], trim: G[]=[], windows: G[]=[];
+  const metal=(g:G)=>paint.push(tag(g,WHITE));
+  const part=(g:G,c=TRIM,lamp=0)=>trim.push(tag(g,c,lamp));
+  // 车流在玻璃标记的小数位保留座舱相对高度，用于在车窗里投影头枕和靠背。
+  const lift=driving ? 0 : cabinLift(shape.type);
+  const pane=(g:G,rear=false)=>windows.push(tag(g,GLASS,(rear ? 9 : 8)+lift));
+  const box=(w:number,h:number,d:number,x:number,y:number,z:number,c=TRIM,lamp=0)=>part(boxG(w,h,d,x,y,z),c,lamp);
+  const {sections,belt,width,sport}=beltLine(model);
   const end=(z:number): P=>[z,belt(z).w-.054,belt(z).h];
   const cab=[end(shape.rear),...shape.roof,end(shape.front)];
   const crown=(w:number,h:number,z:number,r:number)=>US.map((u):P=>[w*u,h+r*(1-u*u),z]);
@@ -201,7 +213,7 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     if (!detail) {
       metal(boxG(.224,.09,.154,(width+.067)*s,belt(.734).h+.085,.738));
       box(.048,.062,2,(width-.041)*s,sill+.022,0);
-      for (const z of [-.945,cab[6][0]+.174]) {
+      for (const z of [-.945,handleZ(model)]) {
         const {w,h}=belt(z);
         part(surface([z-.086,z+.086].map(v=>[[s*(w+.008),h-.119,v],[s*(w+.008),h-.088,v]]),s<0),SEAM);
       }

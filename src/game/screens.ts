@@ -8,6 +8,8 @@ import { searchList } from '../ui/search';
 import { currentQuest } from './progress';
 import { mapPlaces } from './places';
 import { Surf } from '../world/city';
+import { streetKey } from '../world/parking';
+import { plateText } from '../world/plates';
 import { el, esc } from '../ui/ui';
 import { QUALITY, type Quality } from '../engine/renderer';
 import { readPreferences, type Preferences } from '../engine/quality';
@@ -42,7 +44,25 @@ export class Screens {
     };
     const homes = (sec: HTMLElement) => { sec.append(el('h3', '', '租房')); const c = el('div', 'menu'); for (const h of HOMES) { const cur = s.home === h.id, old = HOMES.find((q) => q.id === s.home), need = h.deposit - (old?.deposit ?? 0), b = el('button', '', `<span>${esc(h.name)}${cur ? '（现住）' : ''}</span><small>${esc(h.text)}<br>¥${h.day} / 天，押金 ¥${h.deposit}</small><em>${cur ? '导航' : '看房'}</em>`); b.onclick = async () => { const d = g.homeDoor.get(h.id)!; this.close?.(); if (cur) { g.setDest({ x: d.x, z: d.z, name: h.name }); return; } if (!s.home) { ui.toast('先去南头古城找陈姨安顿下来'); return; } const at = Math.hypot(d.x - g.player.pos.x, d.z - g.player.pos.z); if (at > 60) { g.setDest({ x: d.x, z: d.z, name: h.name }); ui.toast('已导航过去，到楼下再打开租房就能签'); return; } if (!(await ui.confirm('签租约', `${h.name}，每天 ¥${h.day}，押金 ¥${h.deposit}。原来的押金会退还，${need > 0 ? `今天需要补 ¥${need}` : `今天退回 ¥${-need}`}。`, '签'))) return; if (need > 0 && !g.pay(need, '押金差额')) return; if (need < 0) g.money(-need, '退押金'); s.home = h.id; g.audio.quest(); ui.banner('新家', h.name); g.check(); g.save(); }; c.append(b); } sec.append(c); };
     const album = (sec: HTMLElement) => { const n = Object.keys(s.sights).length; sec.append(el('h3', '', `图鉴 ${n} / ${SIGHTS.length}`)); const c = el('div', 'cards'); for (const q of SIGHTS) { const v = s.sights[q.id], k = el('div', 'card' + (v ? ' done' : ''), `${v?.img ? `<img src="${v.img}" alt="">` : ''}<b>${esc(q.name)}</b><small>${v ? `第 ${v.day} 天 ${hhmm(v.hour)}<br>` : ''}${esc(v ? q.info : q.best ? `推荐：${q.best}` : '还没去过')}</small>`); k.style.cursor = 'pointer'; k.onclick = () => { g.setDest({ x: q.x, z: q.z, name: q.name }); this.close?.(); }; c.append(k); } sec.append(c, el('p', '', '<small>点卡片导航过去，到了按 P 拍照打卡。</small>')); };
-    const state = (sec: HTMLElement) => { const P = points(s), t = P.reduce((a, p) => a + p[1], 0), o = s.office; sec.append(el('h3', '', `${esc(s.name)} · 来深第 ${s.day} 天`)); const kv = el('dl', 'kv', `<dt>住处</dt><dd>${esc(HOMES.find((h) => h.id === s.home)?.name ?? '还没有')}</dd><dt>工作</dt><dd>${o ? `${PLACES.office.name} ${RANK[o.level]}，日薪 ¥${PAY[o.level]}，在岗 ${o.days} 天${o.level < PERF.length ? `，晋升进度 ${Math.min(99, Math.round((o.perf / PERF[o.level]) * 100))}%` : ''}` : '待业'}</dd><dt>跑单</dt><dd>${s.rider.n} 单</dd><dt>出车</dt><dd>${s.driver.n} 单</dd><dt>地铁</dt><dd>${s.metro} 次</dd>`); sec.append(kv, el('h3', '', `入户积分 ${t} / 100`)); const st = el('div', 'stat'); for (const [n, v] of P) { st.append(el('span', '', n), el('div', 'bar', `<i style="width:${Math.min(100, v * 2.5)}%;background:var(--pri)"></i>`), el('span', '', `${v} 分`)); } sec.append(st); };
+    const state = (sec: HTMLElement) => {
+      const P = points(s), t = P.reduce((a, p) => a + p[1], 0), o = s.office;
+      sec.append(el('h3', '', `${esc(s.name)} · 来深第 ${s.day} 天`));
+      const kv = el('dl', 'kv', `<dt>住处</dt><dd>${esc(HOMES.find((h) => h.id === s.home)?.name ?? '还没有')}</dd><dt>工作</dt><dd>${o ? `${PLACES.office.name} ${RANK[o.level]}，日薪 ¥${PAY[o.level]}，在岗 ${o.days} 天${o.level < PERF.length ? `，晋升进度 ${Math.min(99, Math.round((o.perf / PERF[o.level]) * 100))}%` : ''}` : '待业'}</dd><dt>跑单</dt><dd>${s.rider.n} 单</dd><dt>出车</dt><dd>${s.driver.n} 单</dd><dt>地铁</dt><dd>${s.metro} 次</dd>`);
+      sec.append(kv);
+      const records=(g.world.solids.parking.snapshot() ?? []).flatMap(c=>c.traffic?.theft ?
+        [{...c.traffic.theft,slot:c.slot,plate:plateText(c.traffic.type,streetKey(c))}] : [])
+        .sort((a,b)=>b.day-a.day || b.hour-a.hour);
+      if (records.length) {
+        sec.append(el('h3','','车辆报案记录'));
+        const list=el('dl','kv');
+        for (const {day,hour,road,reported,slot,plate} of records) {
+          const status=reported ? '已报警' : g.peds.driverStatus(slot);
+          list.append(el('dt','',plate),el('dd','',`${status} · 第 ${day} 天 ${hhmm(hour)}<br>${esc(road)}`));
+        }
+        sec.append(list);
+      }
+      sec.append(el('h3', '', `入户积分 ${t} / 100`)); const st = el('div', 'stat'); for (const [n, v] of P) { st.append(el('span', '', n), el('div', 'bar', `<i style="width:${Math.min(100, v * 2.5)}%;background:var(--pri)"></i>`), el('span', '', `${v} 分`)); } sec.append(st);
+    };
     const quests = (sec: HTMLElement) => {
       let ch = '';
       const current = currentQuest(s);
@@ -195,7 +215,7 @@ export class Screens {
 
   // ---------------------------------------------------------------- 暂停与设置
   pause() { const g = this.g, b = el('div', 'body'), m = el('div', 'menu'); b.append(m); let close = () => {}; const it = (n: string, note: string, f: () => void) => { const k = el('button', '', `<span>${n}</span><small>${note}</small>`); k.onclick = () => { g.audio.click(); close(); f(); }; m.append(k); }; it('继续', '回到南山', () => {}); it('保存', '每天睡觉和坐地铁时也会自动保存', () => g.save(false)); it('设置', '画质、音量、鼠标', () => this.settings()); it('操作说明', '键位一览', () => this.help()); it('回到标题', '会先保存', () => { g.save(); location.reload(); }); close = g.ui.window('暂停', hhmm(g.s.hour), b, { small: true, onClose: () => g.resumed() }); g.audio.motor(null); }
-  help() { const b = el('div', 'body', `<dl class="kv">${[['WASD', '走动；开车时 W 油门、S 刹车倒车、A D 转向'], ['鼠标', '转镜头，滚轮拉近拉远'], ['Shift', '跑步、骑自行车加速'], ['空格', '跳；骑车和开车时刹车'], ['E', '对话、进店、取餐、上下客'], ['F', '上车、停稳后下车，或扫共享单车。对来车按 F 拦车，靠近慢车再按 F 抢车，Esc 取消'], ['Tab', '手机：接单、网约车、任务、租房、图鉴、状态'], ['M', '地图，可搜索和设目的地'], ['P', '拍照打卡'], ['V', '开车时切换驾驶位和跟车视角'], ['H', '喇叭、车铃'], ['R', '修复受损汽车，需先停稳'], ['Esc', '暂停']].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join('')}</dl>`); this.g.ui.window('操作说明', '', b, { small: true, onClose: () => this.g.resumed() }); }
+  help() { const b = el('div', 'body', `<dl class="kv">${[['WASD', '走动；开车时 W 油门、S 刹车倒车、A D 转向'], ['鼠标', '转镜头，滚轮拉近拉远'], ['Shift', '跑步、骑自行车加速'], ['空格', '跳；骑车和开车时刹车'], ['E', '对话、进店、取餐、上下客'], ['F', '上车、停稳后下车，或扫共享单车。对来车按 F 拦车，靠近慢车再按 F 抢车，Esc 取消。司机会追车、报警，可在手机「状态」里查看'], ['Tab', '手机：接单、网约车、任务、租房、图鉴、状态'], ['M', '地图，可搜索和设目的地'], ['P', '拍照打卡'], ['V', '开车时切换驾驶位和跟车视角'], ['H', '喇叭、车铃'], ['R', '修复受损汽车，需先停稳'], ['Esc', '暂停']].map(([k, v]) => `<dt><kbd>${k}</kbd></dt><dd>${v}</dd>`).join('')}</dl>`); this.g.ui.window('操作说明', '', b, { small: true, onClose: () => this.g.resumed() }); }
   settings(done: () => void = () => this.g.resumed()) { const b = el('div', 'body'); this.settingsBody(b); this.g.ui.window('设置', '', b, { small: true, onClose: done }); }
   private settingsBody(b: HTMLElement) {
     const g = this.g, row = (n: string, e: HTMLElement) => { const r = el('div', 'setrow', `<span>${n}</span>`); r.append(e); b.append(r); }, range = (v: number, max: number, f: (v: number) => void) => { const i = el('input'); i.type = 'range'; i.min = '0'; i.max = String(max); i.step = '0.05'; i.value = String(v); i.oninput = () => { f(Number(i.value)); this.keep(); }; return i; }, seg = el('div', 'seg'); const choices: [Quality | 'auto', string][] = [['auto','自动'], ['low','流畅'], ['medium','均衡'], ['high','精细']];

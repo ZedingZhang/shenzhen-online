@@ -7,6 +7,8 @@ import { Human, buildHumanGeometry, randomLook, strideOf } from '../actors/human
 import { footGround } from '../actors/walk';
 import { impactPose } from '../actors/impactPose';
 import { walkerAt } from './pedestrianPhysics';
+import type { DriverResponse, DriverListener } from './driverResponse';
+import { driverGesture, hidePhone } from '../actors/driverGesture';
 import { CLIP, CrowdMesh } from '../actors/crowdmesh';
 import { clamp, damp, dampAngle, hash2, makeRng } from '../util/math';
 import { FootPath } from './footPath';
@@ -15,7 +17,7 @@ import { pushBody } from './collision';
 import type { VehicleBody } from './vehiclePhysics';
 import { skipHidden } from '../engine/sceneGraph';
 
-interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; seek: number; dodge: number; body?: Block; startled?: number; path: [number,number][] }
+interface Ped { on: boolean; k: number; s: number; e: Edge; dir: number; side: number; lat: number; t: number; x: number; z: number; y: number; yaw: number; v: number; pace: number; phase: number; phone: boolean; umb: number; rig: number; d: number; wait: number; scan: number; seek: number; dodge: number; body?: Block; driver?: DriverResponse; path: [number,number][] }
 interface Opening { e: Edge; dir: number; side: number; t: number }
 /** 路口处从路中央的节点到街角人行道的最远距离 */
 const CORNER = 26;
@@ -70,31 +72,50 @@ export class Peds {
     this.list.forEach((p,i) => { if (i >= this.n && i < this.max) this.off(p); });
     this.bindT = 0;
   }
+  onDriverEvent:DriverListener=()=>{};
+  private pendingCalls=new Map<number,number>();
+  driverStatus(slot:number) {
+    if (this.pendingCalls.has(slot)) return '正在报警';
+    const d=this.list.find(p=>p.driver?.slot===slot)?.driver;
+    return !d ? '待报案' : d.phase==='call' ? '正在报警' : d.phase==='demand' ? '司机拦车' : '司机追车';
+  }
   clear() {
     for (const p of this.list) this.off(p);
+    // 切换街区或读档后，尚未接通的电话仍归原车，不依赖行人的渲染距离。
+    this.pendingCalls.clear();
+    for (const car of this.solids.parking?.snapshot() ?? []) {
+      const theft=car.traffic?.theft;
+      if (theft && !theft.reported) this.pendingCalls.set(car.slot,3);
+    }
     this.candT = this.bindT = 0;
     for (const h of this.riderRigs) h.group.visible = false;
     this.mesh.begin(); this.mesh.end();
   }
-  private off(p: Ped) { p.on = false; p.body = undefined; if (p.rig >= 0) { this.rigs[p.rig].p = null; this.rigs[p.rig].h.group.visible = false; p.rig = -1; } }
+  private off(p: Ped) {
+    if (p.driver && p.driver.phase!=='reported') this.pendingCalls.set(p.driver.slot,3);
+    p.on=false;
+    p.body=undefined;
+    p.driver=undefined;
+    if (p.rig<0) return;
+    const r=this.rigs[p.rig];
+    hidePhone(r.h);
+    r.p=null;
+    r.h.group.visible=false;
+    p.rig=-1;
+  }
 
   /** 保留座舱里那个人的身高和衣着。人群已满也不能挤掉镜头里的其他行人。 */
-  driverOut(c:Car, pos:THREE.Vector3, k:number) {
-    const {x,y,z}=pos, s=this.hs[k];
+  driverOut(c:Car, driver:DriverResponse, k:number) {
+    const {body}=driver, {x,y,z}=body, s=this.hs[k];
     const t=clamp(c.hs,c.e.s0,c.e.s1), q=this.nav.pose(c.e.r,t,c.dir,0,this.q);
     const side=(z-q.z)*q.ux-(x-q.x)*q.uz>=0 ? 1 : -1;
-    const sideOfCar=Math.sign((x-c.x)*Math.cos(c.yaw)-(z-c.z)*Math.sin(c.yaw));
-    const yaw=c.yaw+sideOfCar*Math.PI/2;
+    const yaw=body.yaw ?? c.yaw;
+    this.pendingCalls.delete(driver.slot);
     const p:Ped={
-      on:true,k,s,e:c.e,dir:c.dir,side,lat:0,t,x,y,z,yaw,v:0,pace:1.58,phase:0,
+      on:true,k,s,e:c.e,dir:c.dir,side,lat:0,t,x,y,z,yaw,v:0,pace:1.58,phase:driver.gait,
       phone:false,umb:UMB[k%UMB.length],rig:-1,d:0,wait:0,scan:0,seek:0,dodge:0,
-      body:walkerAt(pos,yaw,s),path:[],startled:.75,
+      body,path:[],driver,
     };
-    // 先向外退让，再接回同一侧人行道，不能从车身中间横穿过去。
-    const dx=Math.sin(yaw), dz=Math.cos(yaw);
-    const u=x+dx*.95, v=z+dz*.95;
-    if (Math.abs(this.city.heightAt(u,v,y)-y)<.45 && !this.blocked(u,v,y,.36) &&
-        !this.city.wet(u,v) && this.city.ray(x,y+.5,z,u,y+.5,v)===1) p.path.push([u,v]);
     const i=this.list.findIndex((v,i)=>i>=this.max && !v.on);
     if (i<0) this.list.push(p);
     else this.list[i]=p;
@@ -306,20 +327,23 @@ export class Peds {
     } else p.path.push([q.x,q.z]);
   }
 
-  private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number, traffic: Traffic, car?: VehicleBody) {
+  private move(p: Ped, dt: number, px: number, py: number, pz: number, radius: number, traffic: Traffic, car?: VehicleBody, slot?:number) {
     const C = this.city;
-    if (p.startled) {
-      p.startled=Math.max(0,p.startled-dt);
-      if (p.startled>.36) {
-        p.yaw=dampAngle(p.yaw,Math.atan2(px-p.x,pz-p.z),10,dt);
-        p.v=0;
+    const pursuit=p.driver?.update(dt,p,slot,car,this.onDriverEvent);
+    if (p.driver && !pursuit) {
+      if (!p.driver.done) {
+        p.yaw=dampAngle(p.yaw,p.driver.facing,10,dt);
+        p.v=p.wait=p.dodge=0;
         return;
       }
+      hidePhone(this.rigs[p.rig].h);
+      p.driver=undefined;
+      this.resume(p);
     }
     p.scan -= dt;
     p.seek -= dt;
-    let q = this.target(p);
-    if (this.searches > 0 && (p.wait > .3 || (p.scan <= 0 && !p.path.length))) {
+    let q = pursuit ?? this.target(p);
+    if (!pursuit && this.searches > 0 && (p.wait > .3 || (p.scan <= 0 && !p.path.length))) {
       p.scan = .4 + p.k*.012;
       if (Math.abs(p.y-C.ground(p.x,p.z)) < .6 &&
           (p.wait > .3 || !this.paths.clear(p.x,p.z,[q.x,q.z],.38))) {
@@ -335,7 +359,7 @@ export class Peds {
     const dx = q.x-p.x, dz = q.z-p.z, D = Math.hypot(dx,dz);
     // 被撞离路点后允许从眼前的实际落点走回去，远处脱离道路图再回收。
     if (!p.path.length && D>14 && p.d>47) { this.off(p); return; }
-    let pace = p.pace * (this.rain ? 1.35 : 1);
+    let pace = pursuit?.pace ?? p.pace * (this.rain ? 1.35 : 1);
     let ax = dx/(D||1), az = dz/(D||1);
     const mx = px-p.x, mz = pz-p.z, md = p.d;
     const dodge = car ? this.dodge(p,car,dt,ax,az) : (p.dodge = 0);
@@ -370,8 +394,14 @@ export class Peds {
         (other && car && Math.abs(p.y-car.y)<1.5 && pushBody(o,.35,car)))) {
       o.x = p.x; o.z = p.z;
     }
-    // 让路和绕行时也不走下路沿，躲车除外。
-    if (!dodge && !carHit && !other && Math.abs(p.y-C.ground(p.x,p.z)) < .6 && C.lane(o.x,o.z) && !C.lane(p.x,p.z)) {
+    if (pursuit && !carHit && !other) {
+      const y=C.heightAt(o.x,o.z,p.y);
+      if (Math.abs(y-p.y)>.5 || C.wet(o.x,o.z) && !C.deckAt(o.x,o.z,y)) {
+        o.x=p.x; o.z=p.z;
+      }
+    }
+    // 普通行人绕行不下路沿。追车时允许在路上跨过车道边界，仍服从上面的实体阻挡。
+    if (!pursuit && !dodge && !carHit && !other && Math.abs(p.y-C.ground(p.x,p.z)) < .6 && C.lane(o.x,o.z) && !C.lane(p.x,p.z)) {
       o.x = p.x; o.z = p.z;
     }
     const moved = Math.hypot(o.x-p.x,o.z-p.z);
@@ -381,7 +411,14 @@ export class Peds {
     p.x = o.x; p.z = o.z;
   }
 
-  update(dt: number, px: number, py: number, pz: number, cam: THREE.Camera, traffic: Traffic, me: { r: number; v: number; body?: VehicleBody }): Block[] {
+  update(dt: number, px: number, py: number, pz: number, cam: THREE.Camera, traffic: Traffic, me: { r: number; v: number; body?: VehicleBody; slot?:number }): Block[] {
+    for (const [slot,left] of this.pendingCalls) {
+      if (left>dt) this.pendingCalls.set(slot,left-dt);
+      else {
+        this.pendingCalls.delete(slot);
+        this.onDriverEvent(slot,'reported');
+      }
+    }
     this.paths.blockingCar = Math.abs(me.v)<.6 ? me.body : undefined;
     this.searches = 2;
     this.candT -= dt;
@@ -420,6 +457,7 @@ export class Peds {
       if (p.d > 150) { this.off(p); continue; }
       if (body?.reaction) {
         const h = this.rigs[p.rig].h;
+        if (p.driver) hidePhone(h);
         impactPose(h,body,this.city,dt);
         p.v = 0;
         p.phase = h.phase;
@@ -427,7 +465,7 @@ export class Peds {
         continue;
       }
       const x = p.x, z = p.z;
-      this.move(p,dt,px,py,pz,me.r,traffic,me.body);
+      this.move(p,dt,px,py,pz,me.r,traffic,me.body,me.slot);
       if (!p.on) continue;
       const ground = this.city.heightAt(p.x,p.z,p.y);
       p.y = Math.abs(ground-p.y) > 1.6 ? ground : damp(p.y,ground,14,dt);
@@ -443,7 +481,7 @@ export class Peds {
         this.sp.center.set(p.x, p.y+1, p.z);
         if (!this.fr.intersectsSphere(this.sp)) continue;
       }
-      const umbrella = this.rain && this.city.ceilingAt(p.x,p.z,p.y) === Infinity;
+      const umbrella = !p.driver && this.rain && this.city.ceilingAt(p.x,p.z,p.y) === Infinity;
       const base = p.rig < 0 ? ground : p.y;
       const floor = footGround(this.city,p,p.yaw,p.s,ground);
       if (p.rig < 0) {
@@ -453,7 +491,7 @@ export class Peds {
         M.person(p.k,p.d > 45,p.x,base,p.z,p.yaw,p.s,clip,p.phase,across,along);
       } else {
         const h = this.rigs[p.rig].h;
-        h.bracing = !!(p.dodge || p.startled);
+        h.bracing = !!p.dodge;
         h.action = p.phone && !umbrella && !h.bracing ? 'phone' : 'move';
         h.hold = umbrella ? 1 : 0;
         h.group.position.set(p.x,base,p.z);
@@ -463,6 +501,7 @@ export class Peds {
         const glance = h.bracing ? clamp(a*.55,-.85,.85) : p.d < 3.5 && Math.abs(a) < 1.2 ? a*.7 : 0;
         h.lookYaw = damp(h.lookYaw,glance,h.bracing ? 10 : 5,dt);
         h.update(dt,p.v,floor);
+        if (p.driver) driverGesture(h,p.driver);
       }
       if (umbrella) M.addUmbrella(p.x,base,p.z,p.yaw,p.s,p.umb);
     }
@@ -506,8 +545,8 @@ export class Peds {
   }
   private bind() {
     // 动态姿态需要骨架。优先复用已有的近景名额，低画质下也能显示倒地和起身。
-    const active = this.list.filter(p => p.on && (p.body?.reaction || p.startled));
-    const near = this.list.filter(p => p.on && p.d<26 && !p.body?.reaction && !p.startled)
+    const active = this.list.filter(p => p.on && (p.body?.reaction || p.driver));
+    const near = this.list.filter(p => p.on && p.d<26 && !p.body?.reaction && !p.driver)
       .sort((a,b) => a.d-b.d).slice(0,Math.max(0,this.rigCount-active.length));
     const keep = new Set([...active,...near]);
     while (this.rigs.length<keep.size) this.addRig();

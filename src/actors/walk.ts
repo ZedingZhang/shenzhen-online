@@ -33,13 +33,13 @@ function soleHeight(out: typeof left, floor: FootGround, x: number, z: number, r
 }
 
 function step(out: typeof left, side: number, t: number, w: number, shift: number, floor: FootGround,
-              stride: number, run: number) {
+              stride: number, run: number, stanceWidth=.092) {
   // 支撑期后移的距离等于身体前进的距离。跑步主要延长腾空和摆腿时间，不能把腿拉到步幅那么长。
   const stance = lerp(.783,.87,run)/stride;
   const swing = clamp((t-stance)/(1-stance));
   // 收腿再前摆，避免脚在腾空时伸得太远，把骨盆向下拽。
   const sweep = smooth(0,1,swing) + 5*run*(.5-swing)*(swing*(1-swing))**2;
-  const z = -.008 + shift + w*(lerp(.324,.30,run)+stride*(sweep-t)), x = side*.092;
+  const z = -.008 + shift + w*(lerp(.324,.30,run)+stride*(sweep-t)), x = side*stanceWidth;
   const arc = Math.sin(Math.PI*swing);
   const lift = w*lerp(.067*arc*arc,arc*(.6+.4*arc)*(.23+.065*Math.cos(Math.PI*swing)),run);
   // 快跑时更早蹬地，脚跟抬高后再向前摆腿。
@@ -70,6 +70,21 @@ function step(out: typeof left, side: number, t: number, w: number, shift: numbe
   }
   out.lift = lift;
   out.pos.y = y+lift+.0015;
+}
+
+/** 下蹲发力，双脚一前一后撑住身体。骨盆可以向前探，足底仍按坡面定位。 */
+export function braceFeet(bones:THREE.Bone[],floor:FootGround,weight:number,retreat=0) {
+  for (const side of sides) {
+    const out=side>0 ? left : right;
+    // 后脚先撤、前脚再跟。用骨盆后移量抵消支撑脚的滑动，摆动脚留出离地高度。
+    const swing=side>0 ? smooth(.34,1,retreat) : smooth(0,.66,retreat);
+    const shift=side*.135*weight+.68*(retreat-swing);
+    step(out,side,0,0,shift,floor,1,0,.092+.073*weight);
+    const {pos,rot}=out;
+    pos.y+=.085*Math.sin(Math.PI*swing);
+    plantFoot(bones,side,pos.x,pos.y,pos.z);
+    bones[side>0 ? B.footL : B.footR].quaternion.multiply(rot);
+  }
 }
 
 /** 从踏板收脚到站立。插值脚踝位置再反解膝盖，低座椅起身时鞋底也不会扫进路面。 */
