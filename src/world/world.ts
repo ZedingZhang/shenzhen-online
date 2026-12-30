@@ -5,6 +5,7 @@ import type { DeckOut, Mesh, TileOut } from './tilegen';
 import type { Req } from './worker';
 import { TileBlocks } from './tileBlocks';
 import { bitsMaterial, env, facadeMaterial, groundMaterial, marksMaterial, railMaterial, toGeometry } from './materials';
+import { wearMaterial } from './roadWear';
 import { staticBounds } from './geometry';
 import { Water, WATER_Y } from './water';
 import { RainCover } from './rainCover';
@@ -32,7 +33,7 @@ export class World {
   private fixed = staticGroup();
   scene = skipHidden(new THREE.Scene()); sky: Sky; water: Water; trees = new Trees(); grass: Grass; props = new Props(); solids: Solids; landmarks: Landmarks; /** 地表类别图（4 米一格），地图界面也用 */ cover!: Uint8Array; coverW = 0; coverH = 0;
   private readonly rainCover = new RainCover();
-  readonly facade = facadeMaterial(); private ground = groundMaterial(this.props.lamps,this.rainCover); private groundDS: THREE.MeshStandardMaterial; private marks = marksMaterial(this.props.lamps); private bits = bitsMaterial(); private rail = railMaterial();
+  readonly facade = facadeMaterial(); private ground = groundMaterial(this.props.lamps,this.rainCover); private groundDS: THREE.MeshStandardMaterial; private marks = marksMaterial(this.props.lamps); private wear = wearMaterial(); private bits = bitsMaterial(); private rail = railMaterial();
   private detail: Detail[] = [];
   private tiles = new Map<number, Tile>();
   private blocks: TileBlocks;
@@ -319,6 +320,7 @@ export class World {
     add(m.decks?.deck, this.groundDS, 5200);
     add(m.decks?.rail, this.rail, 1400);
     add(m.decks?.marks, this.marks, 900, false);
+    add(m.decks?.wear, this.wear, 175, false);
   }
   /** 有真实店名或剧情招牌的门口，随机店招让开 */
   reserve: { x: number; z: number }[] = [];
@@ -359,7 +361,7 @@ export class World {
       g.add(e);
       return e;
     };
-    add(o.ground, this.ground); add(o.under, this.ground); add(o.water, this.water.inland, false, false); add(o.marks, this.marks); add(o.relief, this.facade, true); add(o.bits, this.bits, true); o.trees = this.clearTrees(o.trees, ox, oz); this.trees.add(o.t, o.trees, ox, oz); o.signs = this.clearSigns(o.signs, ox, oz);
+    add(o.ground, this.ground); add(o.under, this.ground); add(o.water, this.water.inland, false, false); add(o.marks, this.marks); add(o.wear, this.wear, false, false); add(o.relief, this.facade, true); add(o.bits, this.bits, true); o.trees = this.clearTrees(o.trees, ox, oz); this.trees.add(o.t, o.trees, ox, oz); o.signs = this.clearSigns(o.signs, ox, oz);
     // 车位先做碰撞筛选，再用同一份结果创建模型和阴影。
     this.solids.add(o, ox, oz);
     this.props.build(o, g, ox, oz);

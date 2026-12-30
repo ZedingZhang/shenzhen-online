@@ -8,9 +8,11 @@ import { clamp, hash2, makeRng } from '../util/math';
 
 /** 地面材质里额外的面：路缘石、石砌护岸、混凝土桥体 */
 export const WALL = { curb: 30, bank: 31, deck: 32 } as const;
+/** 路面旧化层的类别，与 roadWear.ts 的着色器一致 */
+export const WEAR = { street: 0, deck: 1, lane: 2, tactile: 3 } as const;
 export const ROOF = 20; // 立面材质里表示屋顶的样式号
 export interface Mesh { pos: Float32Array; nor: Int8Array; idx: Uint16Array | Uint32Array; [k: string]: Float32Array | Int8Array | Uint16Array | Uint32Array | Uint8Array }
-export interface TileOut { /** 雨棚立柱，局部 x、底高、局部 z、高度 */ posts?: Float32Array; t: number; ground: Mesh | null; under: Mesh | null; water: Mesh | null; marks: Mesh | null; relief: Mesh | null; bits: Mesh | null; rail: Mesh | null; raster: Uint8Array; /** x,y,z,缩放,朝向,树种 */ trees: Float32Array; /** x,y,z,朝向,变体；parked 另附俯仰和横滚 */ props: Record<PropKind, Float32Array>; /** x,y,z,nx,nz,宽,高,招牌号 */ signs: Float32Array }
+export interface TileOut { /** 雨棚立柱，局部 x、底高、局部 z、高度 */ posts?: Float32Array; t: number; ground: Mesh | null; under: Mesh | null; water: Mesh | null; marks: Mesh | null; /** 路面旧化层 */ wear: Mesh | null; relief: Mesh | null; bits: Mesh | null; rail: Mesh | null; raster: Uint8Array; /** x,y,z,缩放,朝向,树种 */ trees: Float32Array; /** x,y,z,朝向,变体；parked 另附俯仰和横滚 */ props: Record<PropKind, Float32Array>; /** x,y,z,nx,nz,宽,高,招牌号 */ signs: Float32Array }
 export type PropKind = 'lamp' | 'bench' | 'bin' | 'parked' | 'bikes' | 'light' | 'ac' | 'planter' | 'stop';
 export const SIGN_N = 96;
 
@@ -165,6 +167,24 @@ function box(o: Out, x: number, z: number, y0: number, y1: number, sx: number, s
   if (top) { const k = o.v(A[0], y1, A[1], 0, 1, 0); o.v(B[0], y1, B[1], 0, 1, 0); o.v(D[0], y1, D[1], 0, 1, 0); o.v(E[0], y1, E[1], 0, 1, 0); for (let i = 0; i < 4; i++) o.ex.col.push(...col); o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); }
 }
 const GREY: [number, number, number] = [150, 148, 142], WHITE: [number, number, number] = [214, 214, 210];
+/** 城中村窗上的雨篷：蓝色和绿色彩钢、褪色的铁皮、灰色阳光板 */
+const AWNING: [number, number, number][] = [[62,96,132],[70,112,92],[128,92,72],[150,154,154]];
+
+/** 高层住宅屋顶的装饰构架：立柱托起一圈横梁，从街上能透过它看见天空。 */
+function roofFrame(b: Building, y: number, ox: number, oz: number, bits: Out) {
+  const h = 3.4+b.seed*2.2;
+  edges(b.rings[0],false,(ax,az,bx,bz,nx,nz,L) => {
+    if (L<4.5) return;
+    const ux = (bx-ax)/L, uz = (bz-az)/L, yaw = Math.atan2(nx,nz), n = Math.max(1,Math.round((L-.6)/4.6));
+    for (let i=0; i<=n; i++) {
+      const s = .3+(L-.6)*i/n;
+      box(bits,ax+ux*s-nx*.3-ox,az+uz*s-nz*.3-oz,y,y+h,.34,.34,yaw,WHITE,false);
+    }
+    const x = (ax+bx)/2-ox, z = (az+bz)/2-oz;
+    box(bits,x-nx*.3,z-nz*.3,y+h,y+h+.5,L,.55,yaw,WHITE);
+    box(bits,x-nx*.3,z-nz*.3,y+h*.56,y+h*.56+.18,L-.6,.16,yaw,WHITE);
+  });
+}
 
 /** 桥下净空足够时保留原路灯，否则改用 3.82 米庭院灯。模型与碰撞读取同一份数据。 */
 function fitLights(city: City, lights: number[], ox: number, oz: number, signal: boolean) {
@@ -254,29 +274,33 @@ function dressBuildings(city: City, list: Building[], ox: number, oz: number, ra
   const headroom = (x:number,z:number,ux:number,uz:number,half:number) => CURB + 2.3 + Math.max(
     city.ground(x-ux*half,z-uz*half),city.ground(x,z),city.ground(x+ux*half,z+uz*half));
   for (const b of list) {
-    if (b.part===BuildingPart.Support || b.part===BuildingPart.Platform || b.style === Style.Canopy || b.style === Style.Tank) continue;
+    // 跨街底座上面还压着楼，只挂店招
+    const under = b.part===BuildingPart.Support;
+    if (b.part===BuildingPart.Platform || b.style === Style.Canopy || b.style === Style.Tank) continue;
     const rnd = makeRng(b.id * 7 + 3), y1 = b.base + b.h, res = b.style === Style.Tower || b.style === Style.Slab || b.style === Style.Village;
     // 女儿墙：沿屋顶边内外两面
-    if (b.style !== Style.Temple) b.rings.forEach((r, h) => edges(r, h > 0, (ax, az, bx, bz, nx, nz, L) => {
-      if (L < 0.6) return; const ph = b.h > 60 ? 1.6 : 1.1; const q = (x: number, z: number, k: number): [number, number] => [x - ox - nx * k, z - oz - nz * k], a = q(ax, az, 0), c = q(bx, bz, 0), a2 = q(ax, az, 0.25), c2 = q(bx, bz, 0.25);
+    if (b.style !== Style.Temple && !under) b.rings.forEach((r, h) => edges(r, h > 0, (ax, az, bx, bz, nx, nz, L) => {
+      if (L < 0.6) return; const ph = b.style === Style.Glass && b.h > 70 ? 3.6 : b.h > 60 ? 1.6 : 1.1; const q = (x: number, z: number, k: number): [number, number] => [x - ox - nx * k, z - oz - nz * k], a = q(ax, az, 0), c = q(bx, bz, 0), a2 = q(ax, az, 0.25), c2 = q(bx, bz, 0.25);
       wallQuad(relief, a[0], a[1], c[0], c[1], y1, y1 + ph, nx, nz, L, b.h, [b.style, b.seed, b.h, L]); const k = bits.count; for (const [p, y, n] of [[a, y1 + ph, 1], [c, y1 + ph, 1], [c2, y1 + ph, 1], [a2, y1 + ph, 1], [c2, y1, 0], [a2, y1, 0], [a2, y1 + ph, 0], [c2, y1 + ph, 0]] as [number[], number, number][]) { bits.v(p[0], y, p[1], n ? 0 : -nx, n, n ? 0 : -nz); bits.ex.col.push(...WHITE); } bits.idx.push(k, k + 1, k + 2, k, k + 2, k + 3, k + 4, k + 5, k + 6, k + 4, k + 6, k + 7);
     }));
     // 屋顶机房与水箱
-    if (b.area > 60 && b.min < 3) { const n = Math.min(6, 1 + Math.floor(b.area / 500)); for (let i = 0; i < n * 3 && i < 12; i++) { const x = b.box[0] + rnd() * (b.box[2] - b.box[0]), z = b.box[1] + rnd() * (b.box[3] - b.box[1]), w = 2 + rnd() * 4, d = 2 + rnd() * 3.4; if (![[-w, -d], [w, -d], [w, d], [-w, d]].every(([p, q]) => inRing(b.rings[0], x + p * 0.7, z + q * 0.7))) continue; box(bits, x - ox, z - oz, y1, y1 + 1.4 + rnd() * (b.h > 50 ? 4 : 2.2), w, d, 0, rnd() < 0.3 && b.style === Style.Village ? [70, 110, 150] : GREY); } }
+    if (b.area > 60 && b.min < 3 && !under) { const n = Math.min(6, 1 + Math.floor(b.area / 500)); for (let i = 0; i < n * 3 && i < 12; i++) { const x = b.box[0] + rnd() * (b.box[2] - b.box[0]), z = b.box[1] + rnd() * (b.box[3] - b.box[1]), w = 2 + rnd() * 4, d = 2 + rnd() * 3.4; if (![[-w, -d], [w, -d], [w, d], [-w, d]].every(([p, q]) => inRing(b.rings[0], x + p * 0.7, z + q * 0.7))) continue; box(bits, x - ox, z - oz, y1, y1 + 1.4 + rnd() * (b.h > 50 ? 4 : 2.2), w, d, 0, rnd() < 0.3 && b.style === Style.Village ? [70, 110, 150] : GREY); } }
+    if (b.style === Style.Tower && !under && b.h > 42 && b.area > 140 && b.seed*7%1 < .68) roofFrame(b,y1,ox,oz,bits);
     if (b.min > 3) continue;
     b.rings.forEach((r, h) => { if (h) return; edges(r, false, (ax, az, bx, bz, nx, nz, L) => {
       const ux = (bx - ax) / L, uz = (bz - az) / L;
       // 住宅：等间距外挑阳台，整条拉通，立面着色器画出逐层栏板
-      if ((b.style === Style.Tower || b.style === Style.Slab) && L > 7 && b.h > 12) { const n = Math.max(1, Math.floor(L / 8.4)), st = L / n, w = Math.min(4.2, st * 0.5), d = 1.25, bottom = b.style === Style.Tower ? 4.6 : 3.1; for (let i = 0; i < n; i++) { const s = (i + 0.5) * st - w / 2, px = ax + ux * s - ox, pz = az + uz * s - oz, qx = px + ux * w, qz = pz + uz * w, fx = nx * d, fz = nz * d, fa: [number, number, number, number] = [12, b.seed, b.h, w], fs: [number, number, number, number] = [12, b.seed, b.h, d]; const top = b.h - 0.6, ye = b.base + top;
+      if (!under && (b.style === Style.Tower || b.style === Style.Slab) && L > 7 && b.h > 12) { const n = Math.max(1, Math.floor(L / 8.4)), st = L / n, w = Math.min(4.2, st * 0.5), d = 1.25, bottom = b.style === Style.Tower ? 4.6 : 3.1; for (let i = 0; i < n; i++) { const s = (i + 0.5) * st - w / 2, px = ax + ux * s - ox, pz = az + uz * s - oz, qx = px + ux * w, qz = pz + uz * w, fx = nx * d, fz = nz * d, col = 12+(Math.floor(rnd()*23))*.02, fa: [number, number, number, number] = [col, b.seed, b.h, w], fs: [number, number, number, number] = [col, b.seed, b.h, d]; const top = b.h - 0.6, ye = b.base + top;
         const x = ax + ux * (s+w/2), z = az + uz * (s+w/2);
         const y0 = Math.max(b.base+bottom,headroom(x,z,ux,uz,w/2),headroom(x+fx,z+fz,ux,uz,w/2)), v0 = y0-b.base;
         if (y0 >= ye) continue;
         wallQuad(relief, px + fx, pz + fz, qx + fx, qz + fz, y0, ye, nx, nz, w, v0, fa); wallQuad(relief, px, pz, px + fx, pz + fz, y0, ye, -ux, -uz, d, v0, fs); wallQuad(relief, qx + fx, qz + fz, qx, qz, y0, ye, ux, uz, d, v0, fs); const k = bits.count; for (const [x, z] of [[px, pz], [px + fx, pz + fz], [qx + fx, qz + fz], [qx, qz]]) { bits.v(x, ye, z, 0, 1, 0); bits.ex.col.push(...WHITE); } bits.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); for (const [x, z] of [[px, pz], [px + fx, pz + fz], [qx + fx, qz + fz], [qx, qz]]) { bits.v(x, y0, z, 0, -1, 0); bits.ex.col.push(...GREY); } bits.idx.push(k + 4, k + 6, k + 5, k + 4, k + 7, k + 6); } }
       // 城中村与老楼的外墙挂机不能伸进行人头部空间。
       const firstAC = ac.length;
-      if ((b.style === Style.Village || b.style === Style.Slab) && L > 3) {
+      if (!under && (b.style === Style.Village || b.style === Style.Slab) && L > 3) {
         const fl = Math.min(9,Math.floor((b.h-3)/3.05)), n = Math.floor(L/3.2);
-        for (let f=0; f<fl; f++) for (let i=0; i<n; i++) {
+        // 一层半高的位置是门头，外机从二楼挂起
+        for (let f=1; f<fl; f++) for (let i=0; i<n; i++) {
           if (rnd() > .34) continue;
           const s = (i+.5)*L/n+1.05;
           if (s > L-.5) continue;
@@ -284,9 +308,28 @@ function dressBuildings(city: City, list: Building[], ox: number, oz: number, ra
           if (y-.28 >= headroom(x,z,ux,uz,.41)) ac.push(x-ox,y,z-oz,Math.atan2(nx,nz),0);
         }
       }
+      // 城中村窗上的雨篷，与着色器里的窗格对齐。底层留给店招，外机仍挂在窗侧。
+      if (!under && b.style === Style.Village && L > 4 && b.h > 7) {
+        const n = Math.max(1,Math.floor(L/3.1+.5)), nf = Math.max(1,Math.floor(b.h/3.05+.5)), cw = L/n, ch = b.h/nf, tint = AWNING[Math.floor(rnd()*AWNING.length)];
+        for (let f=1; f<Math.min(nf-1,8); f++) for (let i=0; i<n; i++) {
+          if (rnd() > .2) continue;
+          const s = (i+.5)*cw, x = ax+ux*s+nx*.26, z = az+uz*s+nz*.26, y = b.base+(f+.84)*ch;
+          if (y >= headroom(x,z,ux,uz,cw*.3)) box(bits,x-ox,z-oz,y,y+.05,cw*.6,.52,Math.atan2(nx,nz),tint);
+        }
+      }
       // 临街店招
-      if (L < 4 || b.h < 3.4) return; const o4 = S(ax + ux * L * 0.5 + nx * 4 - ox, az + uz * L * 0.5 + nz * 4 - oz), o9 = S(ax + ux * L * 0.5 + nx * 9 - ox, az + uz * L * 0.5 + nz * 9 - oz), st = [Surf.Walk, Surf.Road, Surf.Plaza, Surf.Path]; const front = st.includes(o4) || st.includes(o9); if (!front) return;
-      const p = b.style === Style.Village ? 0.85 : b.style === Style.Slab ? 0.66 : b.style === Style.Mall ? 0.7 : b.style === Style.Tower ? 0.42 : b.style === Style.Office ? 0.36 : 0; if (!p) return; const n = Math.floor(L / 5.2), w = L / Math.max(1, n);
+      if (L < 4 || b.h < 3.4) return; const o4 = S(ax + ux * L * 0.5 + nx * 4 - ox, az + uz * L * 0.5 + nz * 4 - oz), o9 = S(ax + ux * L * 0.5 + nx * 9 - ox, az + uz * L * 0.5 + nz * 9 - oz), st = [Surf.Walk, Surf.Road, Surf.Plaza, Surf.Path, Surf.Base, Surf.Parking, Surf.Residential]; const front = st.includes(o4) || st.includes(o9); if (!front) return;
+      const p = b.style === Style.Village ? 0.94 : b.style === Style.Slab ? 0.86 : b.style === Style.Mall ? 0.8 : b.style === Style.Tower ? 0.74 : b.style === Style.Office ? 0.36 : 0; if (!p) return; const n = Math.floor(L / 5.2), w = L / Math.max(1, n);
+      // 店招上方的通长挑檐，把底商和楼上住宅分开
+      if (!under && b.style !== Style.Office && b.style !== Style.Mall && b.h > 7) {
+        const deep = b.style === Style.Village ? .55 : 1, x = ax+ux*L/2+nx*deep/2, z = az+uz*L/2+nz*deep/2;
+        const y = Math.max(b.base+3.98,headroom(x,z,ux,uz,L/2)+1.5);
+        box(bits,x-ox,z-oz,y,y+.2,L-.06,deep,Math.atan2(nx,nz),b.style === Style.Village ? GREY : WHITE);
+        // 檐底朝下的一面
+        const k = bits.count, a = Math.atan2(nx,nz), c = Math.cos(a), q = Math.sin(a);
+        for (const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,1]]) { bits.v(x-ox+u*(L/2-.03)*c+v*deep/2*q,y,z-oz-u*(L/2-.03)*q+v*deep/2*c,0,-1,0); bits.ex.col.push(...GREY); }
+        bits.idx.push(k,k+1,k+2,k,k+2,k+3);
+      }
       const firstSign = signs.length;
       const sign = (s:number,d:number,width:number,height:number,level:number,code:number,vertical=false) => {
         const x = ax+ux*s+nx*d, z = az+uz*s+nz*d;
@@ -319,7 +362,10 @@ function dressBuildings(city: City, list: Building[], ox: number, oz: number, ra
 type Color = [number,number,number];
 class Marks {
   o = new Out([], ['col']);
-  constructor(private city: City, private ox: number, private oz: number, private flat: boolean) {}
+  protected lift = .012;
+  constructor(protected city: City, protected ox: number, protected oz: number, private flat: boolean) {}
+  /** 写入每个顶点除位置以外的数据，x、z 是瓦片内坐标 */
+  protected vertex(_x: number,_z: number,col: Color) { this.o.ex.col.push(...col); }
   bar(x: number,z: number,ux: number,uz: number,len: number,w: number,col: Color) {
     const a = ux*len/2, b = uz*len/2, c = -uz*w/2, d = ux*w/2;
     this.poly([x-a-c,z-b-d,x-a+c,z-b+d,x+a+c,z+b+d,x+a-c,z+b-d],col);
@@ -334,8 +380,8 @@ class Marks {
       for (let i=0; i<q.length; i+=2) {
         const x = q[i]+ox, z = q[i+1]+oz;
         const y = (span && deckHeight(span,x,z)) ?? city.ground(x,z);
-        o.v(q[i],y+.012,q[i+1],0,1,0);
-        o.ex.col.push(...col);
+        o.v(q[i],y+this.lift,q[i+1],0,1,0);
+        this.vertex(q[i],q[i+1],col);
       }
       for (let i=2; i<q.length/2; i++) o.tri(k,k+i-1,k+i);
     };
@@ -366,12 +412,32 @@ class Marks {
     }
   }
 }
+/** 旧化层沿用标线的裁剪和贴地方式，顶点改存沿路里程和横向偏移。 */
+class Wear extends Marks {
+  o = new Out(['uv','fa']);
+  private frame = [0,0,1,0,0];
+  private info: [number,number,number,number] = [0,0,0,0];
+  constructor(city: City, ox: number, oz: number, flat: boolean) { super(city,ox,oz,flat); }
+  /** 之后写入的面都按这一段路换算坐标：起点、方向、起点里程 */
+  along(x: number,z: number,ux: number,uz: number,station: number,info: [number,number,number,number],lift = .014) {
+    this.frame = [x-this.ox,z-this.oz,ux,uz,station];
+    this.info = info;
+    this.lift = lift;
+  }
+  protected vertex(x: number,z: number) {
+    const [ax,az,ux,uz,s] = this.frame, dx = x-ax, dz = z-az;
+    this.o.ex.uv.push(s+dx*ux+dz*uz,dz*ux-dx*uz);
+    this.o.ex.fa.push(...this.info);
+  }
+}
 const WHT: [number, number, number] = [232, 232, 226], YEL: [number, number, number] = [236, 178, 44];
 /** 车道线：返回一条路各条线的横向位置（右为正）、是否虚线、颜色 */
 export function laneLines(r: Road): [number, boolean, [number, number, number]][] {
   if (r.kind === K.service || r.kind === K.living || r.lanes < 1) return []; const o: [number, boolean, [number, number, number]][] = [], n = r.lanes, back = n > 1 ? laneCount(r, -1) : 0, lw = (r.w - 0.8) / n;
   for (let i = 1; i < n; i++) { const s = -r.w / 2 + 0.4 + i * lw; if (i === back) { if (n >= 4) o.push([s - 0.14, false, YEL], [s + 0.14, false, YEL]); else o.push([s, n === 2 && r.kind > 4, YEL]); } else o.push([s, true, WHT]); }
-  if (r.kind <= 4 || r.kind >= 9) o.push([-r.w / 2 + 0.32, false, r.oneway && r.kind <= 4 ? YEL : WHT], [r.w / 2 - 0.32, false, WHT]); return o;
+  // 市区干道贴着路缘画黄色禁停线，高速、快速路和匝道仍是白色边线。
+  const curb = r.kind >= 2 && r.kind <= 4 ? YEL : WHT;
+  if (r.kind <= 4 || r.kind >= 9) o.push([-r.w / 2 + 0.32, false, r.oneway && r.kind <= 4 ? YEL : curb], [r.w / 2 - 0.32, false, curb]); return o;
 }
 type Approach = { r: Road; i: number };
 const junctions = new WeakMap<City,Map<number,Approach[]>>();
@@ -428,6 +494,73 @@ export function junctionCuts(city: City,r: Road): Junction[] {
   return out;
 }
 
+/** 导向箭头的凸多边形，坐标为前进方向米数、向右米数。总长 6 米。 */
+const SHAFT = [[0,-.09],[0,.09],[3.7,.09],[3.7,-.09]], HEAD = [[3.6,-.36],[3.6,.36],[6,0]];
+const TURN = [[2.1,-.02],[1.75,.09],[3.05,.74],[3.35,.62]], TIP = [[2.35,.62],[3.95,.62],[3.1,1.2]];
+const LONE = [[0,-.09],[0,.09],[2.9,.09],[2.9,-.09]];
+const mirror = (p: number[][]) => p.map(([a,b]) => [a,-b]);
+const ARROWS = {
+  ahead: [SHAFT,HEAD],
+  left: [LONE,mirror(TURN),mirror(TIP)],
+  right: [LONE,TURN,TIP],
+  aheadLeft: [SHAFT,HEAD,mirror(TURN),mirror(TIP)],
+  aheadRight: [SHAFT,HEAD,TURN,TIP],
+};
+type Arrow = { i: number; /** 箭尾在本段内的里程 */ s: number; dir: number; off: number; shape: number[][][] };
+const arrowCache = new WeakMap<Road,Arrow[]>();
+/** 停止线前每条车道一枚导向箭头。整枚箭头落在同一段折线里，不在弯折处断开。 */
+export function laneArrows(city: City,r: Road): Arrow[] {
+  const saved = arrowCache.get(r);
+  if (saved) return saved;
+  const out: Arrow[] = [];
+  arrowCache.set(r,out);
+  if (r.kind<1 || r.kind>K.tertiary) return out;
+  const starts = [0];
+  for (let i=2; i<r.p.length; i+=2) starts.push(starts.at(-1)!+Math.hypot(r.p[i]-r.p[i-2],r.p[i+1]-r.p[i-1]));
+  for (const [a,b,main] of junctionCuts(city,r)) for (const dir of [1,-1]) {
+    const n = laneCount(r,dir), stop = dir>0 ? a-.6 : b+.6;
+    if (!main || n<2) continue;
+    // 停止线前 7 米起找放得下的直段，太远就不再代表这个路口。
+    for (const gap of [7,10,14,19]) {
+      const tip = stop-dir*gap, tail = tip-dir*6, lo = Math.min(tip,tail), hi = Math.max(tip,tail);
+      if (lo<4 || hi>r.len-4) continue;
+      const i = starts.findIndex((v,j) => j+1<starts.length && v+.2<=lo && starts[j+1]-.2>=hi);
+      if (i<0 || r.spans?.[i]) continue;
+      for (let lane=0; lane<n; lane++) {
+        const [left,right] = laneEdges(r,dir,lane);
+        const shape = lane===0 ? n>2 ? ARROWS.left : ARROWS.aheadLeft : lane===n-1 ? ARROWS.aheadRight : ARROWS.ahead;
+        out.push({ i,s:tail-starts[i],dir,off:(left+right)/2,shape });
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+/** 沿路铺旧化层。路口内各条路互相重叠，只留给不断开的路段。 */
+function roadWear(city: City,wear: Wear,r: Road,x0: number,z0: number,x1: number,z1: number,deck?: Deck) {
+  const p = r.p, side = r.side!, pad = r.w, cuts = junctionCuts(city,r), hw = r.w/2-.02;
+  const minor = r.kind===K.service || r.kind===K.living;
+  const info: [number,number,number,number] = [r.w,Math.max(1,r.lanes || Math.round(r.w/3.4)),hash2(r.id,41),deck ? WEAR.deck : minor ? WEAR.lane : WEAR.street];
+  let station = 0;
+  for (let i=0; i<(deck?.b ?? p.length/2-1); i++) {
+    const k = i*2, ax = p[k], az = p[k+1], bx = p[k+2], bz = p[k+3], L = Math.hypot(bx-ax,bz-az), start = station;
+    station += L;
+    const span = r.spans?.[i];
+    if (L<.05 || !!span!==!!deck || (deck && i<deck.a)) continue;
+    if (Math.min(ax,bx)>x1+pad || Math.max(ax,bx)<x0-pad || Math.min(az,bz)>z1+pad || Math.max(az,bz)<z0-pad) continue;
+    wear.along(ax,az,(bx-ax)/L,(bz-az)/L,start,info);
+    const at = (t: number,off: number) => {
+      const a = lineOffset(r,i,off)*(1-t), b = lineOffset(r,i+1,off)*t;
+      return [ax+(bx-ax)*t+side[k]*a+side[k+2]*b,az+(bz-az)*t+side[k+1]*a+side[k+3]*b];
+    };
+    visible(cuts.map(([a,b]): Interval => [(a-start)/L,(b-start)/L]).filter(([a,b]) => b>0 && a<1),(t,u) => {
+      if ((u-t)*L<.05) return;
+      wear.poly([...at(t,-hw),...at(t,hw),...at(u,hw),...at(u,-hw)],WHT,span);
+    });
+  }
+}
+
 function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,z1: number,deck?: Deck) {
   const lines = laneLines(r);
   if (!lines.length && !(r.oneway && r.kind!==K.service && r.kind!==K.living)) return;
@@ -477,6 +610,14 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
         paint(Math.max(0,(at-.2-start)/L),Math.min(1,(at+.2-start)/L),offset-width/2,offset+width/2,WHT,true);
       }
     }
+    if (!deck) for (const q of laneArrows(city,r)) if (q.i===i) for (const part of q.shape) {
+      const ring = part.map(([a,b]) => [q.s+q.dir*a,q.dir*(q.off+b)]);
+      let area = 0;
+      ring.forEach(([s,o],j) => { const [u,v] = ring[(j+1)%ring.length]; area += s*v-u*o; });
+      // 与 paint 的绕序一致，正面朝上
+      if (area>0) ring.reverse();
+      m.poly(ring.flatMap(([s,o]) => { const v = point(s/L,o); return [v[0],v[2]]; }),WHT);
+    }
     for (const [off,dash,col] of lines) {
       const blocked: Interval[] = gaps.map(([a,b])=>[fraction(a,off),fraction(b,off)]);
       const edge = Math.abs(off)>r.w/2-.45;
@@ -522,14 +663,14 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
 
 // ================================================================ 桥面
 export interface DeckOut {
-  deck: Mesh | null; rail: Mesh | null; marks: Mesh | null;
+  deck: Mesh | null; rail: Mesh | null; marks: Mesh | null; wear: Mesh | null;
   /** 每段混凝土防撞墙的中心线两端（世界坐标 xyz）、半厚和高度。 */
   barriers: Float32Array;
 }
 /** 一片区域里的所有桥、匝道和天桥，常驻显示 */
 export function deckMesh(city: City, ids: number[], ox: number, oz: number): DeckOut {
   const barriers: number[] = [];
-  const o = new Out(['uv'], ['surf']), rail = new Out(['uv']), m = new Marks(city, ox, oz, true);
+  const o = new Out(['uv'], ['surf']), rail = new Out(['uv']), m = new Marks(city, ox, oz, true), wear = new Wear(city, ox, oz, true);
   const quad = (p: number[][], n: [number, number, number], uv: number[], surf: number) => { const k = o.count; p.forEach((q, i) => { o.v(q[0] - ox, q[1], q[2] - oz, ...n); o.ex.uv.push(uv[i * 2], uv[i * 2 + 1]); o.ex.surf.push(surf); }); const e = p[1].map((v, i) => v - p[0][i]), f = p[2].map((v, i) => v - p[0][i]), cr = (e[1] * f[2] - e[2] * f[1]) * n[0] + (e[2] * f[0] - e[0] * f[2]) * n[1] + (e[0] * f[1] - e[1] * f[0]) * n[2]; if (cr >= 0) o.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); else o.idx.push(k, k + 2, k + 1, k, k + 3, k + 2); }; // 按法线校正正反面
   for (const id of ids) {
     const d = city.decks[id], r = city.roads[d.road], car = r.kind<CAR_KINDS;
@@ -630,9 +771,12 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
       }
       run += L;
     }
-    if (car) roadMarks(city,m,r,-Infinity,-Infinity,Infinity,Infinity,d);
+    if (car) {
+      roadMarks(city,m,r,-Infinity,-Infinity,Infinity,Infinity,d);
+      roadWear(city,wear,r,-Infinity,-Infinity,Infinity,Infinity,d);
+    }
   }
-  return { deck: o.build(), rail: rail.build(), marks: m.o.build(), barriers: Float32Array.from(barriers) };
+  return { deck: o.build(), rail: rail.build(), marks: m.o.build(), wear: wear.o.build(), barriers: Float32Array.from(barriers) };
 }
 function pillar(quad: (p: number[][], n: [number, number, number], uv: number[], s: number) => void, x: number, z: number, y0: number, y1: number, a: number, b: number, rot: number) { const c = Math.cos(rot), s = Math.sin(rot), N = 8; for (let i = 0; i < N; i++) { const q0 = (i / N) * Math.PI * 2, q1 = ((i + 1) / N) * Math.PI * 2, P = (q: number): [number, number] => { const u = (Math.cos(q) * b) / 1.6, v = (Math.sin(q) * a) / 1.6; return [x + u * c + v * s, z - u * s + v * c]; }, A = P(q0), B = P(q1), m = (q0 + q1) / 2, nx = Math.cos(m) * c + Math.sin(m) * s, nz = -Math.cos(m) * s + Math.sin(m) * c; quad([[A[0], y0, A[1]], [A[0], y1, A[1]], [B[0], y1, B[1]], [B[0], y0, B[1]]], [nx, 0, nz], [i * 0.5, y0, i * 0.5, y1, i * 0.5 + 0.5, y1, i * 0.5 + 0.5, y0], WALL.deck); } }
 
@@ -686,7 +830,7 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   for (let j = 0; j < cn; j++) for (let i = 0; i < cn; i++) { const C = city.cell; let ok = true, sum = 0; for (let b = 0; b < C && ok; b += 5) for (let a = 0; a < C; a += 5) { const s = raster[(j * C + b) * BRES + i * C + a]; if (s === Surf.Sea || s === Surf.Water) { ok = false; break; } sum = s; } if (!ok) continue; const k = under.count; for (const [a, b] of [[0, 0], [0, 1], [1, 1], [1, 0]]) { const x = (i + a) * C, z = (j + b) * C; under.v(x, city.ground(x + ox, z + oz) - 0.12, z, 0, 1, 0); under.ex.uv.push(x, z); under.ex.surf.push(sum === Surf.Road ? Surf.Base : sum); } under.idx.push(k, k + 1, k + 2, k, k + 2, k + 3); }
 
   // 标线与斑马线
-  const m = new Marks(city, ox, oz, flat), x1 = ox + T, z1 = oz + T, S = (x: number, z: number): Surf => { const i = Math.floor(x - ox), j = Math.floor(z - oz); return i < 0 || j < 0 || i >= BRES || j >= BRES ? Surf.Base : raster[j * BRES + i]; }, roads = [...city.roadsIn(ox, oz, x1, z1)].map((i) => city.roads[i]), In = (x: number, z: number) => x >= ox && z >= oz && x < x1 && z < z1;
+  const m = new Marks(city, ox, oz, flat), wear = new Wear(city, ox, oz, flat), x1 = ox + T, z1 = oz + T, S = (x: number, z: number): Surf => { const i = Math.floor(x - ox), j = Math.floor(z - oz); return i < 0 || j < 0 || i >= BRES || j >= BRES ? Surf.Base : raster[j * BRES + i]; }, roads = [...city.roadsIn(ox, oz, x1, z1)].map((i) => city.roads[i]), In = (x: number, z: number) => x >= ox && z >= oz && x < x1 && z < z1;
   const trees: number[] = [], P: Record<PropKind, number[]> = { lamp: [], bench: [], bin: [], parked: [], bikes: [], light: [], ac: [], planter: [], stop: [] };
   const free = (x: number, z: number, r = 1) => !city.insideBuilding(x, z, r), y = (x: number, z: number) => city.ground(x, z) + CURB, tree = (x: number, z: number, s: number, k: number) => trees.push(x - ox, y(x, z), z - oz, s, rnd() * 6.28, k);
   // 路面栅格有时与楼角相交。检测车头和车尾，车身放不下的车位不生成模型和碰撞盒。
@@ -720,6 +864,8 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
       if (r.kind === K.steps || r.len < 40) continue; walk(r, 27, 9, (x, z, ux, uz, i) => { const s = i % 2 ? 1 : -1, px = x - uz * s * (r.w / 2 + 0.7), pz = z + ux * s * (r.w / 2 + 0.7), q = S(px, pz); if (!In(px, pz) || (q !== Surf.Grass && q !== Surf.Wood)) return; if (i % 3 === 0) P.bench.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); else P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 1); }); continue;
     }
     if (r.kind !== K.service) roadMarks(city, m, r, ox, oz, x1, z1);
+    roadWear(city, wear, r, ox, oz, x1, z1);
+    if (r.kind >= 2 && r.kind <= K.tertiary) tactile(city, wear, r, S);
     const big = r.kind <= 4, cuts = junctionCuts(city, r), side = r.w / 2, lone = (at: number, e: number) => cuts.some(([a, b]) => at > a - e && at < b + e);
     if (r.kind < 2 || (r.kind >= 9 && r.kind <= 13)) walk(r, 38, 16, (x, z, ux, uz, i, at) => { const e = side + 0.9, px = x - uz * e, pz = z + ux * e, q = S(px, pz); if (!In(px, pz) || lone(at, 1) || q === Surf.Road || q === Surf.Sea || q === Surf.Water || !free(px, pz, 0.4)) return; void i; P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); });
     const lights = () => {
@@ -804,7 +950,33 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
       keepClear(P.parked,PARKED_STRIDE,2.45);
     }
   }
-  const F = (a: number[]) => Float32Array.from(a); return { t, posts:posts.length ? F(posts) : undefined, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };
+  const F = (a: number[]) => Float32Array.from(a); return { t, posts:posts.length ? F(posts) : undefined, ground: g.build(), under: under.build(), water: w.build(), marks: m.o.build(), wear: wear.o.build(), relief: relief.build(), bits: bits.build(), rail: null, raster, trees: F(trees), props: Object.fromEntries(Object.entries(P).map(([k, v]) => [k, F(v)])) as TileOut['props'], signs: F(signs) };
+}
+/** 人行道靠路一侧的盲道。每米检查脚下，遇到路口、绿地和公交站台外的地面就断开。 */
+function tactile(city: City, wear: Wear, r: Road, surface: (x: number,z: number) => Surf) {
+  const p = r.p, off = r.w/2+2.45, half = .3, cuts = junctionCuts(city,r);
+  let station = 0;
+  for (let k=0; k+3<p.length; k+=2) {
+    const ax = p[k], az = p[k+1], dx = p[k+2]-ax, dz = p[k+3]-az, L = Math.hypot(dx,dz), start = station;
+    station += L;
+    if (L<.4 || r.deck?.[k/2]) continue;
+    const ux = dx/L, uz = dz/L, n = Math.ceil(L), step = L/n;
+    for (const side of [-1,1]) {
+      const c = side*off, at = (s: number,o: number) => [ax+ux*s-uz*o,az+uz*s+ux*o];
+      let from = -1;
+      for (let j=0; j<=n; j++) {
+        const s = (j+.5)*step, ok = j<n && !cuts.some(([a,b]) => start+s>a-1 && start+s<b+1) &&
+          [-half,half].every(e => { const [x,z] = at(s,c+e); return surface(x,z)===Surf.Walk; });
+        if (ok) { if (from<0) from = j; continue; }
+        // 折线拐点处接着铺，只丢掉两头都断开的零碎小段
+        if (from>=0 && (j-from>2 || from===0 || j===n)) {
+          wear.along(...at(0,c) as [number,number],ux,uz,start,[half*2,1,hash2(r.id,side),WEAR.tactile],CURB+.014);
+          wear.poly([...at(from*step,c-half),...at(from*step,c+half),...at(j*step,c+half),...at(j*step,c-half)],WHT);
+        }
+        from = -1;
+      }
+    }
+  }
 }
 /** 沿路每隔 step 米回调一次 */
 function walk(r: Road, step: number, from: number,

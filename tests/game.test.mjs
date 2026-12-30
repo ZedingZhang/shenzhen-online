@@ -5159,3 +5159,53 @@ test('黑场等目的地街区装完再揭开，一直装不完时到上限也�
   assert.deepEqual(await run(()=>!left--),[380,250,30,30,30]);
   assert.equal((await run(()=>false)).reduce((a,b)=>a+b),380+250+1500);
 });
+
+test('路面旧化层贴着车道铺，盲道只落在人行道上，类别和坐标都有效', async () => {
+  const { WEAR } = await load('world/tilegen');
+  const city = City.from(...mapFiles(),false), t = city.tileOf(262,951), tile = buildTile(city,t);
+  const { pos, uv, fa, idx } = tile.wear;
+  assert.ok(idx.length>300);
+  let paving = 0;
+  for (let i=0; i<pos.length/3; i++) {
+    const [x,y,z] = pos.subarray(i*3,i*3+3), [w,lanes,seed,kind] = fa.subarray(i*4,i*4+4);
+    assert.ok(x>=-.001 && z>=-.001 && x<=city.tile+.001 && z<=city.tile+.001 && Number.isFinite(y));
+    assert.ok(w>0 && lanes>=1 && seed>=0 && seed<=1 && Number.isFinite(uv[i*2]));
+    // 弯道外侧按斜接点略微放宽
+    assert.ok(Math.abs(uv[i*2+1])<=w/2*1.55+.01,`偏离中线 ${uv[i*2+1]}，路宽 ${w}`);
+    if (kind===WEAR.tactile) paving++;
+  }
+  assert.ok(paving>40);
+  // 每个盲道三角形的重心都在人行道栅格上，比车道高一级路缘
+  const n = city.tile;
+  for (let k=0; k<idx.length; k+=3) {
+    const v = [idx[k],idx[k+1],idx[k+2]];
+    if (fa[v[0]*4+3]!==WEAR.tactile) continue;
+    const at = a => (pos[v[0]*3+a]+pos[v[1]*3+a]+pos[v[2]*3+a])/3;
+    const x = at(0), z = at(2);
+    assert.equal(tile.raster[Math.min(n-1,Math.floor(z))*n+Math.min(n-1,Math.floor(x))],Surf.Walk);
+    near(at(1)-city.ground(x+city.bounds[0]+t%city.nx*n,z+city.bounds[1]+Math.floor(t/city.nx)*n),.164,.03);
+  }
+});
+
+test('导向箭头画在各自车道内，整枚位于停止线之前', async () => {
+  const { laneArrows, junctionCuts } = await load('world/tilegen');
+  const { laneEdges, laneCount } = await load('world/roadShape');
+  const city = City.from(...mapFiles(),false);
+  let checked = 0;
+  for (const r of city.roads) if (r.kind<=4) for (const q of laneArrows(city,r)) {
+    let start = 0;
+    for (let i=0; i<q.i; i++) start += Math.hypot(r.p[i*2+2]-r.p[i*2],r.p[i*2+3]-r.p[i*2+1]);
+    const tail = start+q.s, tip = tail+q.dir*6;
+    assert.ok(Math.min(tail,tip)>3.9 && Math.max(tail,tip)<r.len-3.9);
+    assert.ok(junctionCuts(city,r).some(([a,b]) => { const d = q.dir>0 ? a-tip : tip-b; return d>6 && d<21; }));
+    const lanes = Array.from({length:laneCount(r,q.dir)},(_,i)=>laneEdges(r,q.dir,i));
+    const lane = lanes.find(([a,b])=>q.off>a && q.off<b);
+    assert.ok(lane);
+    for (const part of q.shape) for (const [a,b] of part) {
+      assert.ok(a>=0 && a<=6);
+      assert.ok(q.off+b>lane[0]+.1 && q.off+b<lane[1]-.1,`道路 ${r.id} 的箭头压线`);
+    }
+    checked++;
+  }
+  assert.ok(checked>1000,String(checked));
+});

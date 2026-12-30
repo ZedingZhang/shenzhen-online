@@ -91,8 +91,11 @@ export const forestTex = () => memo('forest', () => {
   return { map: tex(c), normalMap: normalFrom(n2, S, 4) };
 });
 export const asphaltTex = () => memo('asphalt', () => {
-  const S = 512, n1 = fractal(S, 4, 4, 31), n2 = fractal(S, 128, 3, 32, 0.8);
-  return { map: tex(paint(S, (i) => { const v = 78 + n1[i] * 22 + (n2[i] - 0.5) * 46; return [v, v, v * 1.025]; })), normalMap: normalFrom(n2, S, 1.6) };
+  // 晒旧的沥青发灰，表面露出浅色石子。灰度参照南海大道、东滨路的日间照片。
+  const S = 512, n1 = fractal(S, 4, 4, 31), n2 = fractal(S, 128, 3, 32, 0.8), r = makeRng(33);
+  const c = paint(S, (i) => { const v = 104 + n1[i] * 20 + (n2[i] - 0.5) * 50; return [v, v, v]; }), g = c.getContext('2d')!;
+  for (let i = 0; i < 5200; i++) { const v = r() < 0.7 ? 150 + r() * 50 : 52 + r() * 24; g.fillStyle = `rgba(${v},${v * 0.98},${v * 0.94},${0.2 + r() * 0.34})`; g.fillRect(r() * S, r() * S, 1 + r() * 1.3, 1 + r() * 1.3); }
+  return { map: tex(c), normalMap: normalFrom(n2, S, 1.3) };
 });
 export const concreteTex = () => memo('concrete', () => {
   const S = 512, n1 = fractal(S, 3, 5, 41), n2 = fractal(S, 64, 3, 42, 0.8);
@@ -111,8 +114,8 @@ function pavers(key: string, cols: number, rows: number, base: RGB[], joint: RGB
     return { map: tex(c), normalMap: normalFrom(h, S, 2.2) };
   });
 }
-export const pavingTex = () => pavers('paving', 8, 16, [hex('#a89f92'), hex('#b3aa9c'), hex('#9b9388')], hex('#6b665d'), 51);
-export const plazaTex = () => pavers('plaza', 4, 4, [hex('#c0b8aa'), hex('#b9b0a1'), hex('#c9c2b4')], hex('#8a8478'), 52);
+export const pavingTex = () => pavers('paving', 8, 16, [hex('#968f87'), hex('#a19a91'), hex('#8c857e'), hex('#9a948d'), hex('#918a82'), hex('#b2aca3')], hex('#66625b'), 51);
+export const plazaTex = () => pavers('plaza', 4, 8, [hex('#b3b0aa'), hex('#aaa7a1'), hex('#bbb8b2'), hex('#a19e99')], hex('#7f7c76'), 52, 1.5);
 export const deckTex = () => pavers('deck', 4, 8, [hex('#b9b5ac'), hex('#aeaaa1'), hex('#c2beb4')], hex('#7e7a72'), 53);
 export const rubberTex = () => memo('rubber', () => { const S = 256, n = fractal(S, 64, 3, 61, 0.9); return { map: tex(paint(S, (i) => { const k = 0.8 + n[i] * 0.4; return [172 * k, 74 * k, 56 * k]; })), normalMap: normalFrom(n, S, 1.5) }; });
 export const turfTex = () => memo('turf', () => { const S = 512, n = fractal(S, 64, 3, 71, 0.8); return { map: tex(paint(S, (i, _x, y) => { const k = 0.8 + n[i] * 0.4, s = y < S / 2 ? 1 : 0.88; return [74 * k * s, 124 * k * s, 56 * k * s]; })), normalMap: normalFrom(n, S, 2) }; });
