@@ -5,7 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { plateParts } from './plates';
 import { CAR_AXLES, CAR_SIZE } from './vehicleSize';
 import { boxG, loft, surface, tag, type G } from './geometry';
-import { across, sparseAcross, carEnd, contour, JOIN, tailTip } from './carEnds';
+import { across, sparseAcross, carEnd, contour, JOIN, sideInset, tailTip } from './carEnds';
 import { profiles, type Passenger, type Point as P } from './carDesign';
 import { fixedWheels, simpleWheels } from './carWheels';
 import { doorPanel, hinge, joinPanels } from './carDoor';
@@ -15,6 +15,9 @@ const CHROME=0xb3bdc4, TRIM=0x141b23, GLASS=0x1d2d3c, WHITE=0xffffff, SEAM=0x384
 const AXLE=CAR_AXLES.front, R=.389;
 const mix=(a:number,b:number,t:number)=>a+(b-a)*t;
 export type Shell = [paint:G,trim:G,windows:G];
+const sillOf=(type:'sedan'|'suv'|'taxi')=>type==='suv' ? .198 : .163;
+// 中距离车身只取门槛、下沿、腰线和窗台四道。
+const LEAN=[0,2,6,contour.length-1];
 const shells=new Map<Passenger,Shell>();
 const fleet=new Map<Passenger,[G,G]>(), simplified=new Map<Passenger,[G,G]>();
 
@@ -61,7 +64,8 @@ function beltLine(model: Passenger) {
 const handleZ=(model: Passenger)=>profiles[model].roof[5][0]+.174;
 export function frontHandle(model:Passenger) {
   const z=handleZ(model), {w,h}=beltLine(model).belt(z);
-  return new THREE.Vector3(w+.009,h-.091,z);
+  const inset=sideInset(1-.091/(h-sillOf(profiles[model].type)));
+  return new THREE.Vector3(w+.009-inset,h-.091,z);
 }
 
 function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
@@ -69,7 +73,7 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
   const US=detail ? across : sparseAcross;
   const shape=profiles[model], suv=shape.type==='suv', taxi=model==='taxi';
   const tall=model==='suv' || taxi;
-  const satin=model==='sedan' || tall, sill=suv ? .198 : .163;
+  const satin=model==='sedan' || tall, sill=sillOf(shape.type);
   const paint: G[]=[], trim: G[]=[], windows: G[]=[];
   const metal=(g:G)=>paint.push(tag(g,WHITE));
   const part=(g:G,c=TRIM,lamp=0)=>trim.push(tag(g,c,lamp));
@@ -120,14 +124,23 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
       const low=d>R+.00001 ? sill : .335+Math.sqrt(Math.max(0,R*R-d*d));
       const arch=THREE.MathUtils.smoothstep(low,sill,.43);
       return contour.map(([inset,t],i)=>{
-        const flare=i<4 ? mix(inset,i===1 ? -.005 : .002,arch) : inset;
-        return [(w-flare)*s,mix(low,h,t),z];
+        const flare=i<5 ? mix(inset,i===1 ? -.005 : .002,arch) : inset;
+        // 轮拱上方只把被切到的截线往上推，腰线尽量保持平直。
+        return [(w-flare)*s,Math.max(mix(sill,h,t),low+t*.11),z];
       });
     }
+    // 某一高度上的侧面 X 坐标，供贴在车侧的零件使用。
+    const skin=(z:number,y:number,off:number)=>{
+      const {w,h}=belt(z);
+      return s*(w-sideInset((y-sill)/(h-sill))+off);
+    };
     const rows=zs.map(side);
     const flank=[...ends[0](s),...rows,...ends[1](s).reverse()];
-    metal(surface(detail ? flank : flank.map(r=>[r[0],r[2],r[5],r[7]]),s<0));
-    door(paint,post,pivot);
+    // 近景在腰线处拆开法线，折边才清楚。
+    for (const rows of detail ? [flank.map(r=>r.slice(0,7)),flank.map(r=>r.slice(6))] : [flank.map(r=>LEAN.map(i=>r[i]))]) {
+      metal(surface(rows,s<0));
+      door(paint,post,pivot);
+    }
     for (const a of [-AXLE,AXLE]) {
       const edge=rows.filter(r=>Math.abs(r[0][2]-a)<.405);
       // 折回的轮眉、上方的弧形内衬和内侧封板，低机位或转向时也看不到穿透车厢的空隙。
@@ -135,6 +148,14 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
       part(surface(edge.map(([[,y,z]]):P[]=>[[.638*s,.15,z],[.638*s,y,z]]),s<0),0x0e1116);
       if (detail) part(surface(edge.map(([[x,y,z],[x1,y1]]):P[]=>[
         [x+.002*s,y,z],[x1+.002*s,Math.min(y+(suv ? .038 : .013),y1),z]]),s<0),suv ? TRIM : SEAM);
+    }
+    // 前后唇从保险杠转角接到轮拱。
+    if (detail) for (const e of [-1,1]) {
+      const lip=[AXLE+.404,JOIN].map(z=>[0,e<0 ? .066 : .055].map((t):P=>{
+        const y=mix(sill,belt(e*z).h,t);
+        return [skin(e*z,y,.006),y-(t ? 0 : .004),e*z];
+      }));
+      part(surface(lip,s*e<0));
     }
     // 门窗下缘和车顶边缘之间做连续的侧玻璃，D 柱和前风挡边框盖住切口。
     const edge=(i:number,k:number,offset=0): P=>{
@@ -201,7 +222,7 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     if (taxi) {
       // 蓝色车腰下的白色大门板，随车身收分，不盖住轮拱开口。
       const livery=rows.filter(r=>Math.abs(r[0][2])<1.03);
-      const white=detail ? [1,2,3,4] : [0,2,5];
+      const white=detail ? [1,2,3,4] : LEAN.slice(0,3);
       part(surface(livery.map(r=>white.map(i=>{
         const [x,y,z]=r[i];
         return [x+s*.004,y,z] as P;
@@ -214,16 +235,16 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
       metal(boxG(.224,.09,.154,(width+.067)*s,belt(.734).h+.085,.738));
       box(.048,.062,2,(width-.041)*s,sill+.022,0);
       for (const z of [-.945,handleZ(model)]) {
-        const {w,h}=belt(z);
-        part(surface([z-.086,z+.086].map(v=>[[s*(w+.008),h-.119,v],[s*(w+.008),h-.088,v]]),s<0),SEAM);
+        const {h}=belt(z);
+        part(surface([z-.086,z+.086].map(v=>[[skin(z,h-.119,.008),h-.119,v],[skin(z,h-.088,.008),h-.088,v]]),s<0),SEAM);
       }
       continue;
     }
     // 充电口或油箱盖沿后翼子板铺设，避开后门和轮拱。
     if (s===(sport ? 1 : -1) && !taxi) {
       const port=[-1.84,-1.827,-1.692,-1.676].map((z,i)=>{
-        const {w,h}=belt(z), d=i===0 || i===3 ? .032 : .059;
-        return [[s*(w+.007),h-.105-d,z],[s*(w+.007),h-.105+d,z]] as P[];
+        const {h}=belt(z), d=i===0 || i===3 ? .024 : .046;
+        return [[skin(z,h-.09-d,.004),h-.09-d,z],[skin(z,h-.09+d,.004),h-.09+d,z]] as P[];
       });
       part(surface(port,s<0),SEAM);
       metal(surface(port.map(([a,b],i)=>{
@@ -233,20 +254,21 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     }
     // 门板切缝逐段落在实际侧面上，后门沿着轮拱上缘收进。把手下沿有窄阴影。
     for (const z of [-1.155,cab[6][0],.937]) {
-      const seam=[-.006,.006].map(dz=>[1,2,3,4,5,6,7].map((i):P=>{
+      const seam=[-.0045,.0045].map(dz=>contour.slice(1).map((_,k):P=>{
+        const i=k+1;
         const t=contour[i][1], w=z+dz+(z<-1 ? Math.max(0,.848-t)*.302 : -.04*(1-t));
         const [x,y]=side(w)[i];
-        return [x+s*.009,y,w];
+        return [x+s*.005,y,w];
       }));
       part(surface(seam,s<0),SEAM);
     }
     for (const z of [-.945,cab[6][0]+.174]) {
-      const {w,h}=belt(z);
-      box(.015,.033,.186,(w+.002)*s,h-.096,z,TRIM);
+      const {h}=belt(z), x=skin(z,h-.091,0), chrome=model==='suv';
+      box(.013,.039,.183,x,h-.099,z,TRIM);
       if (z>post) door(trim);
-      const handle=boxG(.018,.019,.153,(w+.009)*s,h-.091,z);
-      if (satin) part(handle,CHROME); else metal(handle);
-      if (z>post) door(satin ? trim : paint);
+      const handle=boxG(.02,.021,.161,x+.009*s,h-.091,z);
+      if (chrome) part(handle,CHROME); else metal(handle);
+      if (z>post) door(chrome ? trim : paint);
     }
     // 侧裙、外后视镜的底座、镜壳、镜片和转向灯。
     box(.06,suv ? .102 : .054,2.043,(width-.049)*s,sill+.018,0);
@@ -255,7 +277,7 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     const m0=trim.length, m1=paint.length;
     // 支臂从门上的三角座斜向伸入镜壳，镜面向驾驶位内收。
     part(new THREE.CylinderGeometry(.027,.046,.226,8).rotateZ(-s*.94).translate((width-.029)*s,my-.078,.725));
-    const mirror=(g:G)=>g.rotateY(s*.387).translate(mx*s,my,.72);
+    const mirror=(g:G)=>g.scale(.86,1.08,1).rotateY(s*.387).translate(mx*s,my,.72);
     const n=driving ? 20 : 10;
     part(mirror(loft([[-.079,.116,-.061,.043],[-.043,.129,-.066,.044],[.052,.114,-.055,.024]],.63,n)));
     const shell=mirror(loft([[-.055,.126,-.032,.05],[.012,.137,-.037,.062],[.081,.103,-.029,.041],
@@ -277,11 +299,9 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
     // 尾灯在后翼子板的延伸段也参与刹车。
     const [,lo,hi]=tailTip(model);
     const tail=[-JOIN,-2.01,-1.895,-1.812].map((z,i)=>{
-      const {w,h}=belt(z), y=mix(sill,h,(lo+hi)*.5+.016*i);
+      const {h}=belt(z), y=mix(sill,h,(lo+hi)*.5+.016*i);
       const r=[(hi-lo)*(h-sill)/2,.023,.014,.002][i];
-      const inset=contour[4][0]*(1-((lo+hi)*.5-contour[4][1])/(contour[5][1]-contour[4][1]));
-      const x=s*(w+(i ? .009 : .017-inset));
-      return [[x,y-r,z],[x,y+r,z]] as P[];
+      return [y-r,y+r].map((v):P=>[skin(z,v,i ? .009 : .017),v,z]);
     });
     part(surface(tail,s<0),0xcd1321,2);
     if (model==='suv') {
@@ -354,8 +374,17 @@ function build(model: Passenger, level: 'driver'|'near'|'medium'): Shell {
       [finZ-.02,.012,finY+.042,finY+.058]],.59,8));
   }
   trim.push(...plateParts(shape.type,driving));
+  grounded(paint,sill);
   if (driving) return [joinPanels(paint),joinPanels(trim),joinPanels(windows)];
   return [mergeGeometries(paint)!,mergeGeometries(trim)!,mergeGeometries(windows)!];
+}
+
+// 车身下缘照不到天光，越靠近路面越暗。写进顶点颜色，近景、中景和驾驶车同样生效。
+export function grounded(paint:G[],sill:number) {
+  for (const {attributes:{position,color}} of paint) for (let i=0;i<position.count;i++) {
+    const k=mix(.66,1,THREE.MathUtils.smoothstep(position.getY(i),sill-.03,sill+.36));
+    color.setXYZ(i,color.getX(i)*k,color.getY(i)*k,color.getZ(i)*k);
+  }
 }
 
 // 车顶灯箱的前后两面用同一组笔画拼出 TAXI，背面也能正读。

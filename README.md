@@ -24,7 +24,7 @@ npm run dev
 
 首次进入时，游戏从精细画质开始，持续掉帧会自动调低一档。要固定画质，可在设置里选择流畅、均衡或精细。之前保存的手动画质会保留。
 
-[建筑和道路的实景对照](docs/realism.md) · [实机截图、性能对照和复测方法](docs/optimization.md) · [拖动查看同机位前后对照](docs/optimization/compare.html)（下载项目后用浏览器打开）。
+[建筑、道路和车辆的实景对照](docs/realism.md) · [实机截图、性能对照和复测方法](docs/optimization.md) · [拖动查看同机位前后对照](docs/optimization/compare.html)（下载项目后用浏览器打开）。
 
 开发时用 `npm test` 检查物理、碰撞、地图与渲染资源。安装 Chrome 或 Edge 后，运行 `npm run benchmark` 可以在独立浏览器里测试南头街景、科苑路雨夜和深圳湾。
 

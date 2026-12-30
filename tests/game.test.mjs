@@ -548,7 +548,7 @@ test('按车辆身份选择七种车身，挪车、换色、读档和切换远�
       assert.equal(near,back);
       const tris=mesh=>mesh.geometry.attributes.position.count/3;
       assert.ok(tris(near)>tris(medium)*2 && tris(medium)>tris(far)*3);
-      assert.ok(tris(near)<6500 && tris(medium)<1800 && tris(far)<300);
+      assert.ok(tris(near)<7600 && tris(medium)<1800 && tris(far)<300);
     }
   }
   assert.deepEqual([...seen].sort(),Object.keys(profiles).sort());
@@ -5208,4 +5208,79 @@ test('导向箭头画在各自车道内，整枚位于停止线之前', async ()
     checked++;
   }
   assert.ok(checked>1000,String(checked));
+});
+
+test('厢式车和公交的车轮着地、车牌朝外，风挡没有被车身挡住，外形不超出碰撞尺寸', async () => {
+  const { van, distantVan } = await load('world/van');
+  const { bus } = await load('world/bus');
+  const { carGeometry } = await load('world/vehicles');
+  const { CAR_SIZE, VAN_AXLES, BUS_AXLES } = await load('world/vehicleSize');
+  const { driverSeat } = await load('actors/driving');
+  const { Raycaster } = await import('three');
+  for (const [type,shell,axles] of [['van',van(),VAN_AXLES],['bus',bus(),BUS_AXLES]]) {
+    const [hl,hw,height]=CAR_SIZE[type], [paint,trim]=shell;
+    const p=paint.attributes.position;
+    for (let i=0;i<p.count;i++) {
+      assert.ok(Math.abs(p.getX(i))<=hw+.01 && Math.abs(p.getZ(i))<=hl+.01,type);
+      assert.ok(p.getY(i)>=.2 && p.getY(i)<=height+.01,type);
+    }
+    const feet=new Set(), all=carGeometry(type)[1].attributes.position;
+    for (let i=0;i<all.count;i++) {
+      assert.ok(all.getY(i)>=-1e-6);
+      if (all.getY(i)<1e-6) feet.add(Math.sign(all.getX(i))+','+(all.getZ(i)>0 ? axles.front : axles.rear));
+    }
+    assert.equal(feet.size,4);
+    const meshes=[paint,trim].map(g=>new Mesh(g,new MeshBasicMaterial())), {position,glow}=trim.attributes;
+    for (const s of [-1,1]) {
+      const id=s===1 ? 10 : 11, y=position.getY(glow.array.indexOf(id))-.07; // 首个顶点在牌面上沿
+      const hit=new Raycaster(new Vector3(0,y,s*(hl+1)),new Vector3(0,0,-s)).intersectObjects(meshes)[0];
+      assert.equal(hit.object,meshes[1]);
+      assert.equal(glow.getX(hit.face.a),id,type);
+    }
+    // 从司机眼睛向前看，中间和左右都能直接看到路面。
+    const seat=driverSeat(type), eye=new Vector3(seat.x,seat.y+.72,seat.z+.05);
+    for (const [x,y] of [[0,0],[0,-.16],[-.3,-.05],[.16,-.02]]) {
+      const hit=new Raycaster(eye,new Vector3(x,y,1).normalize()).intersectObjects(meshes);
+      assert.equal(hit.length,0,type+' 视线 '+[x,y]);
+    }
+  }
+  for (const g of distantVan()) {
+    const p=g.attributes.position;
+    for (let i=0;i<p.count;i++) assert.ok(Math.abs(p.getZ(i))<=2.72 && Math.abs(p.getX(i))<=.98 && p.getY(i)<=2.11);
+  }
+});
+
+test('车门把手贴在车侧漆面上，拉门的手不会悬空', async () => {
+  const { driverShell, frontHandle } = await load('world/sedan');
+  const { profiles } = await load('world/carDesign');
+  const { van } = await load('world/van');
+  const { Raycaster } = await import('three');
+  const check=(name,paint,h)=>{
+    const ray=new Raycaster(new Vector3(2,h.y-.05,h.z),new Vector3(-1,0,0));
+    const hit=ray.intersectObject(new Mesh(paint,new MeshBasicMaterial()))[0];
+    assert.ok(hit && h.x-hit.point.x>-.012 && h.x-hit.point.x<.03,name+' '+(h.x-hit?.point.x));
+  };
+  for (const model of Object.keys(profiles)) check(model,driverShell(model)[0],frontHandle(model));
+  check('van',van()[0],new Vector3(.949,.989,.612));
+});
+
+test('平台配色的电动车带保温箱，通勤车不带，远近切换保持一致', () => {
+  const pool=new CarPool(['scooter'],8);
+  for (const z of [4,100]) {
+    pool.begin(new Vector3());
+    for (const [i,color] of [0xf2c230,0x2a8fe0,0xf4f4f4,0x2b2f36].entries())
+      pool.add('scooter',i,0,z,0,0,0,color,true,false,i+1);
+    pool.end();
+    const active=pool.group.children.filter(m=>m.visible);
+    assert.deepEqual(active.map(m=>m.count),[2,2]);
+    const [box,plain]=active.map(m=>{
+      const p=m.geometry.attributes.position;
+      let top=0;
+      for (let i=0;i<p.count;i++) if (p.getZ(i)<-.5) top=Math.max(top,p.getY(i));
+      assert.ok(p.count/3<2400);
+      for (const lamp of [1,2]) assert.ok(m.geometry.attributes.glow.array.includes(lamp));
+      return top;
+    });
+    assert.ok(box>1.2 && plain<.9);
+  }
 });

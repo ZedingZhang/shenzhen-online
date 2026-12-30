@@ -123,6 +123,78 @@ function makeScooter() {
     wheel: wheels(), cargo: insulatedCase() };
 }
 
+/** 车流里的电动车。沿用主角那辆的轴距、坐垫、车把和前后灯位置，圆管与圆角改用低面数，
+ *  整车合成一批。外卖车多一只与车身同色的保温箱。返回 [喷漆部分, 其余部分]。 */
+export function streetScooter(courier: boolean): [G,G] {
+  const paint: G[] = [], trim: G[] = [];
+  const panel = (g: G) => paint.push(tag(g,0xffffff));
+  const part = (g: G,c = INK,glow = 0) => trim.push(tag(g,c,glow));
+  const rod = (a: P,b: P,r: number,c = INK) => {
+    const start = new THREE.Vector3(...a), dir = new THREE.Vector3(...b).sub(start);
+    part(new THREE.CylinderGeometry(r,r,dir.length(),5,1,true)
+      .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),dir.clone().normalize()))
+      .translate(start.x+dir.x/2,start.y+dir.y/2,start.z+dir.z/2),c);
+  };
+  // 低踏板和尾部护板连成一体，坐垫前低后高。
+  panel(loft([[-.17,.19,.176,.272],[.4,.19,.176,.272],[.45,.15,.2,.3]],.3,10));
+  part(boxG(.35,.012,.54,0,.279,.127),RUBBER);
+  panel(loft([[-.767,.093,.56,.659],[-.726,.153,.53,.698],[-.575,.187,.514,.722],
+    [-.34,.181,.439,.724],[-.233,.173,.233,.717],[-.106,.163,.205,.675],[-.063,.131,.249,.464]],.55,14));
+  part(loft([[-.672,.126,.692,.725],[-.568,.175,.678,.792],[-.41,.184,.683,.815],
+    [-.219,.17,.68,.796],[-.107,.126,.66,.78],[-.034,.083,.69,.721]],.57,12),RUBBER);
+  // 前围、前挡泥板、车把罩。
+  panel(loft([[.18,.144,-.447,-.305],[.25,.194,-.506,-.342],[.46,.202,-.532,-.389],
+    [.665,.194,-.59,-.401],[.823,.168,-.595,-.425],[.897,.122,-.555,-.44]],.53,12).rotateX(-Math.PI/2));
+  panel(new THREE.TorusGeometry(.261,.028,5,10,Math.PI*.73)
+    .rotateZ(.31).rotateY(-Math.PI/2).scale(2.74,1,1).translate(0,R,.63));
+  panel(loft([[.365,.13,.975,1.085],[.42,.16,.955,1.108],[.52,.158,.958,1.1],[.556,.12,.975,1.08]],.5,12));
+  rod([0,.87,.49],[0,1,.467],.043,RIM);
+  part(boxG(.235,.095,.02,0,1.031,.559));
+  part(boxG(.205,.066,.014,0,1.028,.57),CREAM,1);
+  part(boxG(.17,.014,.012,0,1.068,.572),0xb5d9e6,6);
+  part(boxG(.14,.012,.07,0,1.112,.43),RUBBER);
+  // 尾灯、牌照和挡泥板。
+  part(boxG(.26,.05,.05,0,.632,-.757),0xd81d21,2);
+  part(boxG(.25,.17,.016,0,.44,-.79));
+  part(boxG(.19,.08,.008,0,.462,-.801),0x9ed8bd);
+  part(boxG(.31,.028,.33,0,.828,-.672),RIM);
+  for (const s of [-1,1]) {
+    rod([.055*s,.995,.488],[.223*s,1.067,.325],.022,SILVER);
+    rod([.205*s,1.067,.325],[.345*s,1.067,.325],.024,RUBBER);
+    rod([.185*s,1.066,.341],[.304*s,1.059,.38],.009,SILVER);
+    rod([.19*s,1.072,.363],[.254*s,1.225,.388],.009);
+    part(loft([[.372,.052,1.216,1.28],[.386,.066,1.208,1.289],[.404,.045,1.222,1.274]],.8,10).translate(.272*s,0,0),RUBBER);
+    part(new THREE.CircleGeometry(.045,10).scale(1.2,.72,1).rotateY(Math.PI).translate(.272*s,1.249,.37),0x8195a2);
+    rod([.081*s,R,.63],[.081*s,.558,.527],.024,SILVER);
+    rod([.146*s,.534,-.618],[.089*s,.247,-.545],.026,RIM);
+    rod([.142*s,.68,-.53],[.142*s,.815,-.6],.017,SILVER);
+    part(boxG(.05,.034,.036,.157*s,1.018,.516),ORANGE);
+    part(boxG(.05,.036,.036,.154*s,.635,-.728),ORANGE);
+    part(boxG(.011,.03,.134,.183*s,.62,-.369));
+    // 轮胎截面和带辐条的轮毂，两侧各一面。
+    for (const z of [-.545,.63]) {
+      const disc = (r: number,x: number,n: number,c: number) =>
+        part(new THREE.CircleGeometry(r,n).rotateY(s*Math.PI/2).translate(s*x,R,z),c);
+      disc(.148,.034,14,INK);
+      disc(.07,.052,10,RIM);
+      for (let i=0;i<4;i++) part(boxG(.01,.28,.017,s*.036,0,0).rotateX(i*Math.PI/4).translate(0,R,z),SILVER);
+    }
+  }
+  for (const z of [-.545,.63])
+    part(new THREE.TorusGeometry(.19,.056,6,18).rotateY(Math.PI/2).translate(0,R,z),TYRE);
+  if (courier) {
+    panel(loft([[-.87,.225,.86,1.21],[-.85,.243,.842,1.228],[-.48,.243,.842,1.228],[-.46,.225,.86,1.21]],.12,16));
+    part(boxG(.5,.05,.405,0,1.225,-.665));
+    part(boxG(.44,.05,.008,0,.93,-.873),CREAM);
+    for (const s of [-1,1]) {
+      part(boxG(.006,.05,.34,s*.245,.93,-.665),CREAM);
+      part(boxG(.008,.34,.03,s*.243,1.03,-.53));
+      part(boxG(.008,.34,.03,s*.243,1.03,-.8));
+    }
+  }
+  return [merge(paint),merge(trim)];
+}
+
 let geometry: ReturnType<typeof makeScooter> | undefined;
 export class Scooter {
   private fork = new THREE.Group();

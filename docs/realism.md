@@ -1,6 +1,6 @@
-# 建筑和道路的实景对照
+# 建筑、道路和车辆的实景对照
 
-立面和路面全部由程序生成，没有使用照片贴图。样式按 Wikimedia Commons 上标注了街道和拍摄日期的照片归纳，照片只用来观察，没有放进仓库。
+立面、路面和车身全部由程序生成，没有使用照片贴图。样式按 Wikimedia Commons 上标注了街道和拍摄日期的照片归纳，照片只用来观察，没有放进仓库。
 
 | 改前 | 改后 |
 | --- | --- |
@@ -34,3 +34,29 @@ RTX 3060，1920 × 1080，精细档，解除帧率限制，各测一轮 90 帧�
 | 深圳湾 | 4.89 → 4.96 毫秒 | 350 → 372 | 135 万 → 139 万 |
 
 旧化层只输出一个与画面相乘的系数，光照、阴影和湿路倒影沿用原有路面，170 米外不再绘制。
+
+## 车辆
+
+| 改前 | 改后 |
+| --- | --- |
+| ![厢式车改前](realism/van-before.jpg) | ![厢式车改后](realism/van-after.jpg) |
+| ![公交车改前](realism/bus-before.jpg) | ![公交车改后](realism/bus-after.jpg) |
+| ![电动车改前](realism/moto-before.jpg) | ![电动车改后](realism/moto-after.jpg) |
+
+| 实景 | 做法 | 参考照片 |
+| --- | --- | --- |
+| 小型厢式货车机盖短而圆，灯组斜着包到翼子板，货厢压出假窗，车侧贴红白反光条 | [厢式车](../src/world/van.ts)按弧面重做前脸、侧围和尾门 | [五菱荣光加长版前](https://commons.wikimedia.org/wiki/File:Wuling_Rongguang_Extended_Version_%28front%29.jpg)、[后](https://commons.wikimedia.org/wiki/File:Wuling_Rongguang_Extended_Version_%28rear%29.jpg)，[五菱 EV50](https://commons.wikimedia.org/wiki/File:Wuling_EV50_002.jpg) |
+| 纯电公交前脸是整块黑色面罩，大风挡连着路牌，圆形灯组分列两角，车顶有空调和电池罩 | [公交车](../src/world/bus.ts)重做弧形前脸、灯组、弯臂后视镜、车顶罩和前后路牌 | [M473 路](https://commons.wikimedia.org/wiki/File:Shenzhen_Bus_Route_M473_%28Aug_19%2C_2024%29.jpg)、[M413 路](https://commons.wikimedia.org/wiki/File:%28CHN-Guangdong%29_Eastern_Bus_%E7%B2%A4B79977D_M413_2024-05-24.jpg)、[比亚迪 K8](https://commons.wikimedia.org/wiki/File:31789D_SBG_61_K8%E4%B8%80%E6%89%B9.jpg) |
+| 轿车有清楚的肩线，轮毂大、轮辋有深度，车窗偏灰 | [车侧截面](../src/world/carEnds.ts)加肩线，[轮毂](../src/world/carWheels.ts)加轮辋筒和刹车盘，玻璃去掉偏蓝的底色 | [秦 PLUS EV](https://commons.wikimedia.org/wiki/File:BYD_Qin_Plus_EV_005.jpg)、[秦 PLUS DM-i](https://commons.wikimedia.org/wiki/File:BYD_Qin_Plus_DM-i_001.jpg) |
+
+[车流里的电动车](../src/world/scooter.ts)沿用主角那辆的比例，没有另找照片。黄、蓝两种平台配色的车后座带保温箱。
+
+车辆改动前后各测一轮，条件同上：
+
+| 场景 | GPU 中位数，改前 → 改后 | 绘制次数 | 三角形 |
+| --- | --- | --- | --- |
+| 南头街景 | 4.14 → 4.13 毫秒 | 276 → 272 | 126 万 → 123 万 |
+| 科苑路雨夜 | 5.25 → 5.29 毫秒 | 330 → 345 | 131 万 → 135 万 |
+| 深圳湾 | 4.97 → 5.00 毫秒 | 372 → 373 | 139 万 → 139 万 |
+
+两轮的车流数量不同（街景 90 辆和 78 辆，雨夜 60 辆和 52 辆），街景三角形变少是因为车少了。28 米内的乘用车由约 6000 个三角形增至约 7000 个，厢式车由 3958 个增至 7176 个，公交车由 3392 个增至 7418 个，更远处仍用简化模型。

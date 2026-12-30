@@ -4,12 +4,14 @@ import type { Vector3 } from 'three';
 import type { CarType } from './vehicleSize';
 
 export type Passenger = 'sedan' | 'suv' | 'taxi' | 'sport' | 'aero' | 'coupe' | 'crossover';
-export type Model = Passenger | Exclude<CarType, 'sedan' | 'suv' | 'taxi'>;
+export type VehicleModel = Passenger | Exclude<CarType, 'sedan' | 'suv' | 'taxi'>;
+/** 车流批次还区分带保温箱的外卖电动车。 */
+export type Model = VehicleModel | 'courier';
 export type Point = [number, number, number];
-export type WheelStyle = 'split' | 'blade' | 'turbine' | 'spoke';
+export type WheelStyle = 'split' | 'blade' | 'turbine' | 'spoke' | 'steel';
 
 // 车辆身份沿用号牌，换色、挪车和读档不会改变外形。纯电 D 牌使用两组低风阻车身。
-export function modelFor(type: CarType, plate: Vector3): Model {
+export function modelFor(type: CarType, plate: Vector3): VehicleModel {
   if (plate.x !== 1 || (plate.y & 31) !== 13) return type;
   if (type === 'sedan') return plate.z & 1 ? 'sport' : 'aero';
   if (type === 'suv') return plate.z & 1 ? 'crossover' : 'coupe';

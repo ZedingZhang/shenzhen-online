@@ -7,9 +7,21 @@ import { CAR_SIZE } from './vehicleSize';
 const INK = 0x11151c, GRILLE = 0x13191f, EDGE = 0x53606b, SILVER = 0xbac7ce;
 const LENS = 0x243446, GLINT = 0x7794ae, LED = 0xe6f4ff, RED = 0xd01721, WINE = 0x490d1b;
 export const JOIN = 2.105;
-// [腰线以内的距离，相对车身高度，保险杠中间的凹进量]
-export const contour: Point[] = [[.069,0,.042],[.031,.105,.016],[.014,.28,0],[.012,.56,.003],
+// 保险杠断面 [最宽处以内的距离，相对车身高度，中间的凹进量]
+const bumper: Point[] = [[.069,0,.042],[.031,.105,.016],[.014,.28,0],[.012,.56,.003],
   [.005,.764,.011],[0,.871,.017],[.014,.962,.038],[.054,1,.06]];
+// 车侧断面 [最宽处以内的距离，相对车身高度]。.79 处是贯穿车门的腰线，上方向内收，
+// 下方到门槛之间微微内凹，侧面在日光下分成一明一暗两层。
+export const contour: [inset:number,t:number][] = [[.069,0],[.031,.105],[.012,.25],[.017,.43],[.014,.62],
+  [.004,.765],[0,.79],[.011,.825],[.017,.9],[.023,.965],[.054,1]];
+function sample(rows: number[][], t: number, column: number) {
+  let i=1;
+  while (i<rows.length-1 && rows[i][1]<t) i++;
+  const a=rows[i-1], b=rows[i], k=(t-a[1])/(b[1]-a[1]);
+  return a[column]+(b[column]-a[column])*k;
+}
+/** 门把手、充电口盖和侧灯按各自高度贴合侧面。 */
+export const sideInset = (t: number) => sample(contour,t,0);
 const bends = [0,.266,.46,.627,.76,.86,.93,.977,.996,1];
 export const across = [...bends.slice(1).reverse().map(u=>-u),...bends];
 
@@ -25,10 +37,9 @@ export function carEnd(model: Passenger, front: boolean, width: number, height: 
   const rise = front ? data.nose-height : .043;
   const face = (u:number, v:number, depth = 0): Point => {
     const k = Math.min(v,1), a = Math.abs(u);
-    let i=1;
-    while (i<contour.length-1 && contour[i][1]<k) i++;
-    const [x0,y0,z0] = contour[i-1], [x1,y1,z1] = contour[i];
-    const t = (k-y0)/(y1-y0), inset=x0+(x1-x0)*t, recess=z0+(z1-z0)*t;
+    // 腰线从翼子板末端向保险杠拐角淡出，不与灯组和进气口的边缘打架。
+    const smooth = sample(bumper,k,0), inset = smooth+(sideInset(k)-smooth)*a**16;
+    const recess = sample(bumper,k,2);
     const crown = 1-u*u;
     const x = u*(width-inset), y=base+k*(height-base)+rise*k*k*crown;
     const z = reach-recess*crown-(reach-JOIN)*(.42*a*a+.58*(1-Math.sqrt(1-a**8)));
@@ -124,8 +135,8 @@ function headlights(model: Passenger, band: Stripe) {
   const blade = model==='sport' || model==='coupe';
   const grille = model==='sedan' || model==='suv' || model==='taxi';
   // 防擦前唇和低位进气口。两侧留出独立导流孔。
-  band([[0,0,.071],[.46,0,.072],[.76,0,.062],[.86,.01,.098],[.93,.022,.107],[.977,.047,.082],[1,.07,.08]],INK,.011);
-  band([[0,.068,.086],[.46,.068,.086],[.76,.064,.081],[.86,.092,.112],[.93,.102,.116]],raised ? SILVER : EDGE,.016);
+  band([[0,0,.071],[.46,0,.072],[.76,0,.069],[.86,0,.066],[.93,0,.062],[.977,0,.058],[1,0,.055]],INK,.011);
+  band([[0,.068,.086],[.46,.068,.086],[.76,.066,.082],[.86,.064,.078],[.93,.061,.072]],raised ? SILVER : EDGE,.016);
   if (grille) {
     const wide=model==='suv', cab=model==='taxi';
     const top=wide ? .79 : cab ? .58 : .72;
@@ -198,7 +209,7 @@ function taillights(model: Passenger, band: Stripe) {
   const halo = model==='sport' || model==='coupe';
   const full = model==='crossover', tip=tailTip(model);
   // 压低后裙，在轮胎前方收口。反光片和银色护板沿保险杠圆角绕到两侧。
-  band([[0,0,.145],[.27,0,.145],[.46,0,.158],[.627,0,.124],[.76,0,.125],[.86,0,.181],[.93,0,.207],[.977,0,.141],[1,0,.085]],INK,.016);
+  band([[0,0,.145],[.27,0,.145],[.46,0,.158],[.627,0,.137],[.76,0,.128],[.86,0,.117],[.93,0,.103],[.977,0,.084],[1,0,.066]],INK,.016);
   band([[0,.096,.124],[.29,.096,.124],[.458,.106,.133],[.622,.072,.098],[.766,.073,.087]],raised ? SILVER : EDGE,.021);
   band([[.604,.217,.237],[.762,.213,.277],[.866,.229,.284],[.938,.248,.281],[.965,.261,.27]],INK,.009);
   band([[.66,.235,.251],[.759,.231,.261],[.866,.247,.268],[.935,.26,.272]],0xa81521,.015);

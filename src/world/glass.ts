@@ -147,6 +147,6 @@ vec3 coatReflection(vec3 view, vec3 n) {
       seat = max(seat,max(shoulders,driver));
     }
     float light = smoothstep(.858,1.,p.y+d.y*1.34)*(1.-smoothstep(1.19,1.48,p.y+d.y*1.55));
-    return mix(vec3(.015,.021,.029),vec3(.074,.104,.127),light*(1.-.88*seat));
+    return mix(vec3(.013,.016,.019),vec3(.079,.091,.097),light*(1.-.88*seat));
   }
 #endif`;

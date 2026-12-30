@@ -7,15 +7,15 @@ import { crumple, panelGeometry, PanelState } from './damageMaterial';
 import { driverShell, streetShell } from './sedan';
 import { caliper, fixedWheels, HUB_TAG, roadWheel } from './carWheels';
 import { distantShell } from './carDistance';
-import { modelFor, profiles, type Model } from './carDesign';
+import { modelFor, profiles, type Model, type VehicleModel } from './carDesign';
 import { registration } from './plates';
 import { plateAtlas, PLATE_GLSL } from './plateAtlas';
 import { cabin, Instruments, steeringWheel } from './cabin';
-import { van } from './van';
+import { distantVan, van } from './van';
 import { bus } from './bus';
 import { joinPanels } from './carDoor';
 import { DRIVER_X, driverSeat, seatLift, WHEEL, wheelTurn } from '../actors/driving';
-import { Scooter } from './scooter';
+import { Scooter, streetScooter } from './scooter';
 import { BUS_RADIUS, playerAxles, TYRE_RADIUS, type Chassis } from '../actors/dynamics';
 import { env } from './materials';
 import { splitDepth } from '../engine/sceneGraph';
@@ -33,16 +33,12 @@ export const CAR_TYPES: CarType[] = ['sedan', 'suv', 'taxi', 'bus', 'van', 'scoo
 function model(t: Model): [G, G] {
   if (t === 'bus') {
     const [paint,trim,glass]=bus();
-    return [paint,joinPanels([trim,glass,...fixedWheels('spoke',BUS_AXLES)])];
+    return [paint,joinPanels([trim,glass,...fixedWheels('steel',BUS_AXLES)])];
   }
-  if (t === 'scooter') {
-    const paint = [loft([[-0.82, 0.1, 0.62, 0.74], [-0.6, 0.15, 0.42, 0.78], [-0.2, 0.15, 0.34, 0.74], [-0.02, 0.13, 0.28, 0.4], [0.36, 0.13, 0.28, 0.38], [0.5, 0.15, 0.36, 0.9], [0.62, 0.12, 0.5, 1.0]], 0.6, 12), new THREE.TorusGeometry(0.27, 0.05, 6, 14, Math.PI * 0.8).rotateY(Math.PI / 2).translate(0, 0.27, 0.72)].map((g) => tag(g, 0xffffff));
-    const w = (z: number) => [tag(new THREE.TorusGeometry(0.21, 0.06, 8, 18).rotateY(Math.PI / 2).translate(0, 0.27, z), 0x17181a), tag(new THREE.CylinderGeometry(0.15, 0.15, 0.07, 12).rotateZ(Math.PI / 2).translate(0, 0.27, z), 0x9aa0a4)];
-    const g = [...w(-0.62), ...w(0.72), tag(boxG(0.26, 0.09, 0.62, 0, 0.8, -0.4), 0x1c1e20), tag(boxG(0.62, 0.04, 0.04, 0, 1.04, 0.46), 0x25282b), tag(boxG(0.14, 0.12, 0.06, 0, 0.92, 0.65), 0xf6f6f0, 1), tag(boxG(0.14, 0.06, 0.05, 0, 0.7, -0.83), 0xa01418, 2), ...[-1, 1].flatMap((s) => [tag(new THREE.CylinderGeometry(0.008, 0.008, 0.2, 5).translate(s * 0.24, 1.14, 0.46), 0x25282b), tag(boxG(0.12, 0.07, 0.02, s * 0.27, 1.25, 0.46), 0x25282b)])]; return [mergeGeometries(paint)!, mergeGeometries(g)!];
-  }
+  if (t === 'scooter' || t === 'courier') return streetScooter(t==='courier');
   if (t === 'van') {
     const [paint,trim,glass]=van();
-    return [paint,joinPanels([trim,glass,...fixedWheels('spoke',VAN_AXLES)])];
+    return [paint,joinPanels([trim,glass,...fixedWheels('steel',VAN_AXLES)])];
   }
   return streetShell(t);
 }
@@ -144,6 +140,7 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         if (vGl > 9.5) roughnessFactor = .52;
         else if (vGl < -.5) roughnessFactor = .28 - .08 * uWet;
+        else if (vGl > 7.5) roughnessFactor = .25;
         else if (vGl > .5) roughnessFactor = .16;`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
         if (vGl > 9.5) metalnessFactor = .05;
@@ -164,9 +161,13 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
               diffuseColor.a *= mix(.09,1.,smoothstep(.68,1.84,length(vViewPosition)));
               float fresnel = .19 + .47 * edge;
             #else
-              float fresnel = (.16 + .43 * edge) * (1. - smoothstep(24.,62.,length(vViewPosition)));
+              float fresnel = (.1 + .52 * edge) * (1. - smoothstep(24.,62.,length(vViewPosition)));
             #endif
-            if (fresnel > .001) totalEmissiveRadiance += streetGlass(reflected,wp) * vec3(.76,.91,1.) * fresnel;
+            if (fresnel > .001) {
+              // 贴膜玻璃本身偏灰，只留一点天色，不把整块风挡染蓝。
+              vec3 street = streetGlass(reflected,wp);
+              totalEmissiveRadiance += mix(vec3(dot(street,vec3(.25,.6,.15))),street,.45) * vec3(.93,.98,1.) * fresnel;
+            }
           }
         #endif
         if (vGl > 9.5) {
@@ -178,7 +179,11 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
           vec3 e = vec3(0.);
           if (vGl < 1.5) e = vec3(1., .98, .91) * (.16 + 4.2 * light);
           else if (vGl < 2.5) e = vec3(1., .005, .012) * (.035 + .72 * light + 1.13 * vLamp.y);
-          else if (vGl < 3.5) e = vec3(.6, .8, 1.) * (.12 + 1.65 * uNight);
+          else if (vGl < 3.5) {
+            // 顶灯、路牌和示廓灯按各自的颜色发光。
+            vec3 hue = diffuseColor.rgb/max(max(diffuseColor.r,diffuseColor.g),max(diffuseColor.b,.01));
+            e = hue * vec3(.72,.86,1.) * (.12 + 1.65 * uNight);
+          }
           else if (vGl < 4.5) e = vec3(2.5) * vLamp.z;
           else if (vGl < 5.5) e = vec3(1.88, .006, .012) * vLamp.y;
           else if (vGl < 6.5) e = vec3(.75, .91, 1.) * (1.25 + light * 1.6);
@@ -189,6 +194,9 @@ function trimMaterial(lamp = new THREE.Vector3(), glass?: GlassView, plate = new
   return m;
 }
 export const PAINTS = [0xf4f5f6, 0xf4f5f6, 0xe9ebec, 0x1b1d20, 0x1b1d20, 0x8f959b, 0x5c6268, 0x26415f, 0x8c1f24, 0x2f5147, 0xc9b38e, 0x7ea6c4];
+
+// 平台配色的电动车后座带保温箱，其余是普通通勤车。
+const COURIER = new Set([0xf2c230,0x2a8fe0]);
 
 export const streetColor = (code: number) => PAINTS[Math.floor(code * 7.3) % PAINTS.length];
 export const streetPaint = (car:StreetCar) => car.traffic ? car.traffic.color : streetColor(car.code);
@@ -217,7 +225,7 @@ export class CarMesh {
   private transform = new THREE.Matrix4();
 
   readonly registration: THREE.Vector3;
-  readonly model: Model;
+  readonly model: VehicleModel;
   constructor(readonly type: CarType, color: number, plateKey = color, fleet = false) {
     this.registration = registration(type,plateKey);
     const model = this.model = modelFor(type,this.registration);
@@ -260,7 +268,7 @@ export class CarMesh {
     this.wheel.rotation.x = WHEEL.rake;
     this.body.add(this.wheel);
     this.alloy = trimMaterial(this.lamp,undefined,this.registration);
-    const wheel = model==='van' || model==='bus' ? 'spoke' : profiles[model].wheel;
+    const wheel = model==='van' || model==='bus' ? 'steel' : profiles[model].wheel;
     this.wheels = new THREE.InstancedMesh(roadWheel(wheel,type==='bus',!fleet || wheel==='blade'), this.alloy, 4);
     this.wheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.wheels.castShadow = this.wheels.receiveShadow = true;
@@ -377,19 +385,22 @@ export class CarMesh {
 
 /** 远处仍可看见车窗和前后灯，车身、玻璃、轮胎合并为一次绘制。 */
 function distantCar(t: Model): G {
-  if (t!=='bus' && t!=='van' && t!=='scooter') return distantShell(t);
-  const [l,w,h] = CAR_SIZE[t], parts: G[] = [];
+  if (t!=='bus' && t!=='van' && t!=='scooter' && t!=='courier') return distantShell(t);
+  if (t==='van') return mergeGeometries(distantVan())!;
+  const courier=t==='courier', [l,w,h] = CAR_SIZE[courier ? 'scooter' : t], parts: G[] = [];
   const body = (g: G) => tag(g, 0xffffff, -1);
-  if (t === 'scooter') {
-    parts.push(body(boxG(.3, .38, 1.38, 0, .5, -.02)), tag(boxG(.31, .1, .55, 0, .75, -.3), 0x232329));
-    for (const s of [-1, 1]) parts.push(tag(boxG(.12, .5, .5, 0, .25, s * .62), 0x15161a));
-    parts.push(body(boxG(.3, .5, .2, 0, .71, .55)), tag(boxG(.18, .12, .04, 0, .86, .65), 0xffffff, 1), tag(boxG(.16, .08, .03, 0, .62, -.72), 0x9b1315, 2));
+  if (t === 'scooter' || courier) {
+    parts.push(body(boxG(.35,.32,.62,0,.57,-.42)), body(boxG(.36,.09,.6,0,.22,.13)), tag(boxG(.33,.1,.56,0,.76,-.38),0x232329));
+    parts.push(body(boxG(.36,.6,.13,0,.56,.46)), tag(boxG(.66,.05,.05,0,1.06,.34),0x232329));
+    if (courier) parts.push(body(boxG(.49,.39,.39,0,1.04,-.665)));
+    for (const z of [-.545,.63]) parts.push(tag(new THREE.CylinderGeometry(.246,.246,.1,8).rotateZ(Math.PI/2).translate(0,.246,z),0x15161a));
+    parts.push(tag(boxG(.21,.08,.03,0,1.03,.56),0xffffff,1), tag(boxG(.24,.06,.03,0,.63,-.76),0x9b1315,2));
   } else {
     const belt=h*.5, end=l*.95;
     parts.push(body(loft([[-l,w*.86,.3,belt-.04],[-end,w,.2,belt+.08],[end,w,.2,belt],[l,w*.83,.29,belt-.12]],.27,8)));
-    const rz=-l*.96, fz=l*(t==='van' ? .53 : .94);
+    const rz=-l*.96, fz=l*.94;
     parts.push(tag(loft([[-end,w*.8,belt,h-.1],[rz,w*.86,belt,h-.04],[fz,w*.86,belt-.02,h-.04],
-      [l*.99,w*.8,belt-.08,t==='bus' ? h-.12 : belt+.02]],.28,8),0x263340,8+cabinLift(t)));
+      [l*.99,w*.8,belt-.08,h-.12]],.28,8),0x263340,8+cabinLift(t)));
     parts.push(body(boxG(w*1.52,.085,fz-rz,0,h-.06,(rz+fz)/2)));
     for (const s of [-1,1]) {
       for (const a of [-1,1]) parts.push(tag(new THREE.CylinderGeometry(.39,.39,.23,8).rotateZ(Math.PI/2)
@@ -405,7 +416,7 @@ function batchGeometry(model: Model, medium: boolean) {
   const cache = medium ? simple : bodies;
   let geo=cache.get(model);
   if (!geo) {
-    const [a,b]=medium && model!=='scooter' && model!=='bus' && model!=='van'
+    const [a,b]=medium && model!=='scooter' && model!=='courier' && model!=='bus' && model!=='van'
       ? streetShell(model,true) : carGeometry(model);
     geo=mergeGeometries([a,b])!;
     (geo.getAttribute('glow').array as Float32Array).fill(-1,0,a.getAttribute('position').count);
@@ -489,7 +500,7 @@ export class CarPool {
     const d2=pos.distanceToSquared(this.eye), near=d2<72**2;
     // 远景省去车牌和内饰，仍由同一个车辆身份选择外观。只细分近处受损车的车壳。
     const levels=this.levels.get(t)!;
-    const model=t==='scooter' ? t : modelFor(t,registration(t,plateKey,this.reg));
+    const model=t==='scooter' ? COURIER.has(color) ? 'courier' : t : modelFor(t,registration(t,plateKey,this.reg));
     const damaged=near && !!damage && t!=='scooter';
     const medium=near && !damaged && d2>=28**2 && (t==='sedan' || t==='suv' || t==='taxi');
     const map=!near ? levels.far : damaged ? levels.damaged : medium ? levels.medium : levels.near;

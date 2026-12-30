@@ -47,8 +47,8 @@ export function plateParts(type: CarType, detailed = false) {
     let y: number, z: number;
     if (type==='bus') { y = front ? .68 : .76; z = 5.318; }
     else if (type==='van') {
-      y = front ? (detailed ? .39 : .55) : .626;
-      z = detailed ? (front ? 2.748 : 2.713) : 2.718;
+      y = front ? .415 : .965;
+      z = front ? 2.715 : 2.669;
     } else {
       const lift = type==='suv' ? .105 : type==='taxi' ? .047 : 0;
       y = (front ? .427 : .516) + lift;
