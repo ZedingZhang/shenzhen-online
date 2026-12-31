@@ -32,6 +32,7 @@ export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: 
   damage?: Damage; rider?: Walker; fallen?: FallenBike; pickup?: number; path?: [number,number][];
   next?: Turn;
   reversal?: Reversal;
+  arcStep?: number;
   bend?: Reversal | null;
   dodge?: Maneuver;
   makeRoom?: Car;
@@ -447,6 +448,14 @@ export class Traffic {
     this.contacts.finish(this.city,this.solids);
     for (const c of this.local) {
       const a = c.body!;
+      // 圆弧用弦向速度积分位置。下一帧恢复切向速度，别把弦与切线的夹角累积成侧滑。
+      // 只修正控制器给出的分量，保留求解器产生的实际冲量。
+      if (c.arcStep) {
+        const half=c.arcStep/2, chord=c.v*Math.sin(half)/half;
+        a.vx+=c.v*Math.sin(c.yaw)-chord*Math.sin(c.yaw-half);
+        a.vz+=c.v*Math.cos(c.yaw)-chord*Math.cos(c.yaw-half);
+        c.arcStep=0;
+      }
       c.damage = a.damage;
       const r = a.rider?.reaction;
       if (r && r.kind!=='stumble') {
@@ -498,6 +507,10 @@ export class Traffic {
   private chooseOffset(c:Car,q:At) {
     const y = this.yAt(q,q.x,q.z), limit = c.e.r.w*.5-HW(c.type);
     const clear = (k:number) => this.clearance(q.x+q.uz*k,y,q.z-q.ux*k,q.ux,q.uz,c.type,.26);
+    // 进掉头区前及早回正，避免仍在为身后或对面车位让行，车尾扫过路缘。
+    const endTurn=c.next?.back;
+    if (endTurn && !endTurn.resume && c.type!=='scooter' &&
+        (endTurn.s-c.s)*c.dir<14 && clear(0)) return 0;
     // 扫描一段连续车列，车尾完全驶过后才回到原车道，避免在相邻两个车位间左右摆动。
     if (this.solids && c.e.r.kind>=K.residential && c.e.r.kind<=K.living) {
       const ux=q.ux, uz=q.uz, reach=Math.max(12,Math.abs(c.v)*1.8);
@@ -760,6 +773,11 @@ export class Traffic {
         const busy=this.around(c.x,c.z,1).some(({car:p})=>{
           if (!p || p===c || Math.abs(c.y-p.y)>2) return false;
           if (p.reversal && Math.hypot(plan.x-p.reversal.x,plan.z-p.reversal.z)<hl+HL(p.type)+2) return true;
+          // 邻道车辆正驶入路端支路时，若已来不及停在掉头点前，等它的车尾先通过。
+          if (!plan.resume && p.e===c.e && p.dir===c.dir && p.next && !p.next.back && !p.bend && p.v>.35) {
+            const approach=(c.x-p.x)*Math.sin(plan.yaw)+(c.z-p.z)*Math.cos(plan.yaw);
+            if (approach<hl+HL(p.type)+p.v*p.v/6.8) return true;
+          }
           // 回程车道还在排队时，给上一辆车留下驶离的空间。
           if (p.e!==c.e || p.dir===c.dir || plan.resume) return false;
           const ux=Math.sin(plan.yaw), uz=Math.cos(plan.yaw);
@@ -877,7 +895,7 @@ export class Traffic {
       // 路线只给出目标速度，不直接覆盖碰撞留下的横移和旋转。
       const a = c.body ??= new VehicleBody();
       a.set(c.type,c,yaw,speed,a.lateral*Math.exp(-5*dt),a.omega*Math.exp(-6*dt));
-      if (angle) a.face(c.yaw);
+      if (angle) { a.face(c.yaw); c.arcStep=angle; }
       a.damage = c.damage;
       if (c.type==='scooter') mountRider(a,c.rider ??= walkerAt(c,c.yaw,1));
       this.local.push(c);

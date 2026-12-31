@@ -1,10 +1,14 @@
 // 让正常车流控制器通过真实路口。固定绿灯和下一出口，检查碰撞修正之前的完整车身。
-export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,VehicleContacts,Contact,carSpeed,laneCount,road=1}) {
+export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,VehicleContacts,Contact,carSpeed,laneCount,road=1,camera}) {
   const body = new VehicleBody(), walls = new VehicleContacts(), hit = new Contact(), car = traffic.cars[0];
   const at=(e,dir,s,off=0,wide=false)=>nav.pose(e.r,dir>0 ? e.s0+s : e.s1-s,dir,off,{},wide);
   const routes=traffic.routes, round=n=>Math.round(n*100)/100;
   const lanes=(e,dir,type)=>type==='scooter' ? 1 : laneCount(e.r,dir);
   const count=(hist,key)=>hist[key]=(hist[key] ?? 0)+1;
+  if (camera) {
+    traffic.setMax(1);
+    traffic.density=0;
+  }
   let reach;
   const key=(e,d)=>e.id*2+Number(d<0);
   nav.stops=()=>[];
@@ -64,6 +68,22 @@ export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,Vehic
   };
   traffic.avoidContact=c=>{ crash=contact(c); };
 
+  // 以掉头点的道路横断面为基准，检查最远的车角。路口加宽处按实际铺装和桥面复核。
+  function curb(c,p) {
+    const ux=Math.sin(c.yaw), uz=Math.cos(c.yaw), sin=Math.sin(p.yaw), cos=Math.cos(p.yaw);
+    body.setTraffic(c.type,c,c.yaw,c.v);
+    const side=(c.x-p.x)*cos-(c.z-p.z)*sin-p.approach;
+    const a=body.hl*(ux*cos-uz*sin), b=body.hw*(uz*cos+ux*sin);
+    if (Math.abs(side)+Math.abs(a)+Math.abs(b)<=p.halfWidth+.01) return 0;
+    for (const i of [-1,1]) for (const j of [-1,1]) {
+      const past=Math.abs(side+a*i+b*j)-p.halfWidth;
+      if (past<=.01) continue;
+      const x=c.x+ux*i*body.hl+uz*j*body.hw, z=c.z+uz*i*body.hl-ux*j*body.hw;
+      if (city.surface(x,z)!==road && city.roadHeight(x,z,c.y)===null) return past;
+    }
+    return 0;
+  }
+
   function trial(a,b,lane,type,fps=20,dbg=false,through=false) {
     const {e,dir}=a, sc=type==='scooter', wide=type==='van'||type==='bus', ut=e===b.e && !b.terminal;
     const c=car, start=through ? {e,dir,lane,next:b,remain:e.len-.02,length:e.len-.02} : approach(e,dir,lane,type,b);
@@ -86,7 +106,7 @@ export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,Vehic
     const debug=[];
     let dist=0, reverse=false, away=0;
     function result(err,value) {
-      return {err,r:e.r.id,t:b.e.r.id,a:e.id,b:b.e.id,dir,d:b.dir,lane,x:round(c.x),z:round(c.z),y:round(c.y),
+      return {err,fps,r:e.r.id,t:b.e.r.id,a:e.id,b:b.e.id,dir,d:b.dir,lane,x:round(c.x),z:round(c.z),y:round(c.y),
         type,dot:round(b.dot),through,reverse,ex:round(value),dist:round(dist),start:round(start.length),trace:dbg ? debug : undefined};
     }
     if (contact(c)) {
@@ -98,7 +118,16 @@ export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,Vehic
     crash=undefined; exit=b; entered=false; passed=0;
     for (let i=0;i<fps*(35+start.length/3);i++) {
       const {x,z,y,yaw}=c;
-      traffic.drive(c,1/fps,i/fps,x+70,z);
+      if (camera) {
+        const turn=c.reversal;
+        traffic.update(1/fps,i/fps,x,z,camera,[]);
+        if (c.damage || c.fallen || c.body?.impact>.01) return result('impact',c.body?.impact ?? 0);
+        const plan=c.reversal ?? turn;
+        if (plan?.halfWidth) {
+          const past=curb(c,plan);
+          if (past) return result('curb',past);
+        }
+      } else traffic.drive(c,1/fps,i/fps,x+70,z);
       const ds=Math.hypot(c.x-x,c.z-z);
       dist+=ds;
       if (dbg && (i%Math.max(1,Math.floor(fps/4))===0 || crash))

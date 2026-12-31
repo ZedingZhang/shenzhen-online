@@ -40,7 +40,8 @@ export class TrafficGaps {
       if (p && plan && p.e===c.e && p.dir===c.dir) {
         const distance=(plan.x-c.x)*ux+(plan.z-c.z)*uz;
         const gap=distance-hl-TRAFFIC_SIZE[p.type][0]-1.5;
-        if (distance>-.5 && gap<this.lead) {
+        // 邻道短车的掉头点更靠前，它可能早已越过长车的起点，仍挡在长车的倒车弧上。
+        if ((distance>-.5 || p.waiting===c) && gap<this.lead) {
           this.lead=gap; this.leader=p; this.speed=0; this.me=false;
         }
         continue;

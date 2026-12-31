@@ -1,6 +1,7 @@
 // 全图车流回归。固定绿灯逐个出口行驶，再沿完整长路段驶入弯道。
 import { readFileSync } from 'node:fs';
 import { createServer } from 'vite';
+import { PerspectiveCamera } from 'three';
 import { mixedTraffic } from './mixed-traffic.mjs';
 import { createTrials } from './traffic-trials.mjs';
 
@@ -43,12 +44,15 @@ if (process.argv.includes('--mixed')) {
   console.log(JSON.stringify(totals));
   if (totals.failures) process.exitCode=1;
 } else {
+  const close=process.argv.includes('--uturn');
   const {survey,summary,allNodes,roads}=createTrials({
+    camera:close ? new PerspectiveCamera() : undefined,
     city,nav,traffic,solids,barriers,VehicleBody,VehicleContacts,Contact,carSpeed,laneCount,road:Surf.Road,
   });
   for (const type of ['bus','van','scooter','sedan','suv','taxi']) {
-    for (const through of [false,true]) {
-      const failures=survey(type,undefined,20,through);
+    const passes=close ? [20,30,60,120].map(fps=>[fps,false]) : [[20,false],[20,true]];
+    for (const [fps,through] of passes) {
+      const failures=survey(type,close ? (_a,_b,group)=>group==='ut' : undefined,fps,through);
       for (const failure of failures.slice(0,30)) console.error(JSON.stringify(failure));
     }
   }

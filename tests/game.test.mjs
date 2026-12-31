@@ -5982,21 +5982,21 @@ test('多车道末端连续有车掉头时，邻道久候的厢式车也应有�
   assert.ok(through && turned && suv.dir<0 && suv.x>2894,'厢式车和 SUV 都应驶离');
 });
 
-test('学苑大道和乾丰二路两侧车道的公交掉头时，前后角都留在路缘内',async ()=>{
+async function checkTurnCorners(type,roads,lanes) {
   const {sim,cam,place,check,nav}=await trafficScene();
   const {CAR_SIZE}=await load('world/vehicleSize');
   const {carSpeed}=await load('world/nav');
-  const [hl,hw]=CAR_SIZE.bus,c=sim.cars[0];
-  for (const [id,dir] of [[23254,1],[23254,-1],[21557,1]]) {
+  const [hl,hw]=CAR_SIZE[type],c=sim.cars[0];
+  for (const [id,dir] of roads) {
     const edges=nav.edgesOf(id), e=dir>0 ? edges.at(-1) : edges.find(t=>t.s1>30);
-    const s=dir>0 ? e.s1-26 : e.s0+26;
-    for (const lane of [0,1]) for (const [fps,far] of [[20,70],[30,70],[60,0]]) {
+    const dist=Math.min(26,e.len-.01), s=dir>0 ? e.s1-dist : e.s0+dist;
+    for (const lane of lanes) for (const [fps,far] of [[20,70],[30,70],[60,70],[20,0],[30,0],[60,0]]) {
       sim.clear();
-      place(c,'bus',id,s,Math.min(carSpeed(e.r),11),dir,lane);
+      place(c,type,id,s,Math.min(carSpeed(e.r),type==='bus' ? 11 : 13,Math.sqrt(6.8*(dist-6))),dir,lane);
       const x=c.x+far,z=c.z;
       cam.position.set(x,c.y+5,z);
       let plan;
-      const info=[id,dir,lane,fps].join('/');
+      const info=[type,id,dir,lane,fps,far].join('/');
       for (let i=0;i<fps*35 && c.dir===dir;i++) {
         sim.update(1/fps,i/fps,x,z,cam,[]);
         check(c);
@@ -6005,9 +6005,58 @@ test('学苑大道和乾丰二路两侧车道的公交掉头时，前后角都�
         const side=(c.x-plan.x)*Math.cos(plan.yaw)-(c.z-plan.z)*Math.sin(plan.yaw)-plan.approach;
         const span=hl*Math.abs(Math.sin(c.yaw-plan.yaw))+hw*Math.abs(Math.cos(c.yaw-plan.yaw));
         const edge=Math.abs(side)+span-e.r.w/2;
-        assert.ok(edge<=.001,info+' 公交扫过路缘 '+edge+' 米');
+        assert.ok(edge<=.001,info+' 车角扫过路缘 '+edge+' 米');
       }
       assert.ok(plan && c.dir===-dir,info+' 未完成掉头');
     }
+  }
+}
+
+test('学苑大道和乾丰二路两侧车道的公交掉头时，前后角都留在路缘内',async ()=>{
+  await checkTurnCorners('bus',[[23254,1],[23254,-1],[21557,1]],[0,1]);
+});
+
+test('厢式车在短路、斜接路口和 6.2 米窄路掉头时，换挡前后车角都在路缘内',async ()=>{
+  await checkTurnCorners('van',[[10080,1],[22023,1],[15091,1],[15117,1],[1525,1],[1525,-1],[2005,-1]],[0]);
+});
+
+test('学苑大道公交开始倒车时，已超过公交掉头起点的邻道骑手也能退让',async ()=>{
+  const {sim,cam,place,check}=await trafficScene(2);
+  const [bus,bike]=sim.cars;
+  for (const [fps,far] of [[60,0],[20,0],[30,70]]) {
+    sim.clear();
+    place(bus,'bus',23254,554.02,.2);
+    place(bike,'scooter',23254,552.56,0);
+    const x=bus.x+far,z=bus.z;
+    cam.position.set(x,bus.y+5,z);
+    let gaveWay=false;
+    for (let i=0;i<fps*35 && !(bike.dir<0 && bike.x>2894);i++) {
+      sim.update(1/fps,i/fps,x,z,cam,[]);
+      check(bus); check(bike);
+      if (bus.reversal && bike.v<-.1) gaveWay=true;
+    }
+    assert.ok(gaveWay && bus.dir<0 && bike.dir<0 && bike.x>2894,'骑手应为公交车尾留出空间，随后两车都应驶离');
+  }
+});
+
+test('邻道厢式车已来不及刹停时，准备掉头的骑手等它先转入支路',async ()=>{
+  const {sim,cam,place,check}=await trafficScene(2);
+  const [bike,van]=sim.cars;
+  for (const [fps,far] of [[60,0],[20,0],[30,70]]) {
+    sim.clear();
+    place(bike,'scooter',23254,547.23,.69);
+    place(van,'van',23254,547.31,1.27);
+    Object.assign(bike,{s:550.47,x:2880.53,z:-6908.68,yaw:-1.57});
+    Object.assign(van,{s:552.82,x:2884.67,z:-6904.29,yaw:-1.58,stuck:5.18});
+    van.next=sim.routes.choices(van).find(o=>o.e.r.id===23205);
+    const x=bike.x+far,z=bike.z;
+    cam.position.set(x,bike.y+5,z);
+    let passed=false;
+    for (let i=0;i<fps*25 && !(passed && bike.dir<0 && bike.x>2894);i++) {
+      sim.update(1/fps,i/fps,x,z,cam,[]);
+      check(van); check(bike);
+      if (van.e.r.id===23205 && van.z>-6896) passed=true;
+    }
+    assert.ok(passed && bike.dir<0 && bike.x>2894,'转入支路的厢式车和掉头的骑手应先后驶离');
   }
 });

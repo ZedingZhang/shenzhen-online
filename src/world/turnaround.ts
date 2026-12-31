@@ -74,7 +74,7 @@ export class Turnarounds {
     const width=plan.halfWidth!;
     const [hl,hw]=TRAFFIC_SIZE[type];
     const radius=this.radius(type);
-    let best=Infinity, chosen:number[]|undefined;
+    let best=Infinity, reach=Infinity, chosen:number[]|undefined;
     // 路端首选一把或三把。长车前后角会扫上人行道时才分两次倒车。
     for (const delta of [0,-.15,.15,-.3,.3,-.45,.45]) {
       const offset=aim+delta;
@@ -95,12 +95,39 @@ export class Turnarounds {
           if (span>=best) break;
         }
         const score=span+Math.abs(delta)*.24;
-        if (score<best) { best=score; chosen=lengths; }
+        if (score<best) { best=score; reach=span; chosen=lengths; }
         if (!first && !delta && span<width-.015) return;
       }
       if (best<width-.055) break;
     }
-    if (chosen) return {radius,hand:1,lengths:chosen};
+    if (chosen) return {radius,hand:1,lengths:chosen,reach};
+  }
+
+  /** 斜着驶入窄路时，以路缘为换挡界限，最后一把回正到回程车道。
+   * 在道路局部坐标下每步转过固定角度，倒挡时沿圆弧反向行驶。 */
+  private constrained(plan:Reversal,type:CarType,side:number,yaw:number,margin:number) {
+    const radius=this.radius(type), [hl,hw]=TRAFFIC_SIZE[type];
+    const width=plan.halfWidth!, lengths:number[]=[];
+    let angle=Math.atan2(Math.sin(yaw-plan.yaw),Math.cos(yaw-plan.yaw));
+    let start=angle, z=side-plan.approach, x=0, sign=1;
+    for (;angle<Math.PI;) {
+      const next=Math.min(Math.PI,angle+.018/radius);
+      const dz=radius*(Math.cos(angle)-Math.cos(next));
+      const extent=hl*Math.abs(Math.sin(next))+hw*Math.abs(Math.cos(next));
+      if (dz>0 && sign*z+dz+extent>width-margin) {
+        if ((angle-start)*radius<.25 || lengths.length>=12) return;
+        lengths.push(sign*(angle-start)*radius);
+        sign=-sign;
+        start=angle;
+      }
+      z+=sign*dz;
+      x+=sign*radius*(Math.sin(next)-Math.sin(angle));
+      if (Math.abs(z)+extent>width-.005) return;
+      angle=next;
+    }
+    if (sign<0 || z<.55 || Math.abs(z-plan.offset)>1.25 || Math.abs(x)>2.5 || (angle-start)*radius<.75) return;
+    lengths.push((angle-start)*radius);
+    return {lengths,radius,hand:1};
   }
 
   private path(type:CarType,x:number,y:number,z:number,yaw:number,offset:number,hand=1) {
@@ -117,7 +144,14 @@ export class Turnarounds {
     const aim=plan.offset-plan.hand*side*.5;
     if (plan.halfWidth && aim<this.radius(type)) {
       const narrow=this.fit(plan,type,aim,side,yaw);
-      if (narrow && this.clear(type,x,y,z,yaw,narrow.radius,narrow.lengths,1)) return {...plan,...narrow};
+      const clear=narrow && this.clear(type,x,y,z,yaw,narrow.radius,narrow.lengths,1);
+      if (narrow && (!clear || narrow.reach>plan.halfWidth-.012)) {
+        for (const margin of [.06,.04,.08,.015,.1,.12,.15,.2,.03]) {
+          const path=this.constrained(plan,type,side,yaw,margin);
+          if (path && this.clear(type,x,y,z,yaw,path.radius,path.lengths,1)) return {...plan,...path};
+        }
+      }
+      if (narrow && clear) return {...plan,...narrow};
     }
     for (const delta of [0,-.25,.25,-.5,.5,-.75,.75]) {
       const d=Math.max(.25,aim+delta);
@@ -186,7 +220,8 @@ export class Turnarounds {
     // 外侧车道的长车提前向内收，车尾外摆量由转弯圆心到外侧后角的距离决定。
     const halfWidth=e.r.w/2, r0=this.radius(type);
     const swing=Math.hypot(r0+hw,hl)-r0;
-    const d=Math.max(.7,Math.min(offset,halfWidth-(bus ? swing+.7 : hw+.2)));
+    const insetSide=bus ? swing+.7 : van ? swing+(e.len<18 ? .78 : .56) : hw+.2;
+    const d=Math.max(.7,Math.min(offset,halfWidth-insetSide));
     const clearance=Math.hypot(Math.max(d,this.radius(type))+hw,hl)+.1;
     const inset=Math.max(clearance,sc ? d+1 : bus ? 10 : van ? 6.2 : 5.5);
     const end=dir>0 ? e.s1 : e.s0;
@@ -201,7 +236,10 @@ export class Turnarounds {
       const {x,z}=p, yaw=Math.atan2(p.ux,p.uz), y=Number.isFinite(p.y) ? p.y : this.city.ground(x,z);
       // 选址时保留宽弧试转的余量，等车实际到达起点时再根据路宽收紧转向。
       const path=this.path(type,x,y,z,yaw,d);
-      if (path) return {s,x,z,yaw,offset:d,approach:d,halfWidth,...path,leg:0,distance:0,pause:0};
+      if (!path) continue;
+      // 路弯内侧可能有路灯或桥柱。车身要横过来的位置也要能容纳窄弧。
+      if (van && path.lengths.length>3 && !this.clear(type,x,y,z,yaw,r0,arcs(r0,d,62),1)) continue;
+      return {s,x,z,yaw,offset:d,approach:d,halfWidth,...path,leg:0,distance:0,pause:0};
     }
   }
 }
