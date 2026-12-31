@@ -1312,6 +1312,104 @@ test('大冲深南大道回转匝道在两处斑马线前落地，行人双向�
   for (const {p,z,dir} of walkers) assert.ok((p.z-z)*dir>3.5);
 });
 
+test('全图步行与骑行路线不穿防撞墙，同层步道的栏杆让出接入口', async () => {
+  const { Nav } = await load('world/nav'), { deckMesh } = await load('world/tilegen');
+  const { CAR_KINDS, CURB } = await load('world/city'), { deckHeight } = await load('world/roadShape');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), solids = new Solids(city);
+  const rails = new Cells(24), cars = [];
+  for (const [i,d] of city.decks.entries()) {
+    if (city.roads[d.road].kind<CAR_KINDS) { cars.push(i); continue; }
+    const p = deckMesh(city,[i],0,0).rail?.pos;
+    if (!p) continue;
+    // 栏杆没有实体碰撞，单独检验实际生成的每个四边形底边。
+    for (let j=0; j<p.length; j+=12) {
+      const [x,y,z,u,h,v] = p.subarray(j,j+6);
+      rails.add([Math.min(x,u),Math.min(z,v),Math.max(x,u),Math.max(z,v)],
+        {road:d.road,x,y,z,dx:u-x,dy:h-y,dz:v-z});
+    }
+  }
+  for (let i=0; i<cars.length; i+=80) solids.addBarriers(deckMesh(city,cars.slice(i,i+80),0,0).barriers);
+  let paths = 0, crossings = 0;
+  const q = {}, body = {};
+  for (const r of city.roads) if (r.kind>=CAR_KINDS) {
+    paths++;
+    if (r.crossing) crossings++;
+    for (const offset of r.crossing ? [-.85,0,.85] : [0]) {
+      for (let s=0; s<r.len+.2; s+=.2) {
+        nav.pose(r,Math.min(s,r.len),1,offset,q);
+        if (!city.dGrid.at(q.x,q.z).length) continue;
+        const y = Number.isNaN(q.y) ? city.ground(q.x,q.z)+CURB : q.y;
+        body.x = q.x; body.z = q.z;
+        if (solids.push(body,y,.34)) assert.fail(`步道 ${r.id} 的 ${s.toFixed(1)} 米处撞到防撞墙`);
+        if (r.crossing && city.dGrid.at(q.x,q.z).some(d=>city.roads[d.road].kind<CAR_KINDS &&
+            Math.abs((deckHeight(d,q.x,q.z) ?? Infinity)-y)<.55))
+          assert.ok(!city.lane(q.x,q.z,y),`斑马线 ${r.id} 的 ${s.toFixed(1)} 米处不能通行`);
+      }
+    }
+    for (let i=0; i+3<r.p.length; i+=2) {
+      const x = r.p[i], z = r.p[i+1], u = r.p[i+2], v = r.p[i+3], dx = u-x, dz = v-z;
+      for (const rail of rails.near(Math.min(x,u),Math.min(z,v),Math.max(x,u),Math.max(z,v))) {
+        const det = dx*rail.dz-dz*rail.dx;
+        if (rail.road===r.id || Math.abs(det)<.01) continue;
+        const t = ((rail.x-x)*rail.dz-(rail.z-z)*rail.dx)/det, a = ((rail.x-x)*dz-(rail.z-z)*dx)/det;
+        if (a<0 || a>1 || t<0 || t>1) continue;
+        const px = x+dx*t, pz = z+dz*t, span = r.spans?.[i/2];
+        const y = (span && deckHeight(span,px,pz)) ?? city.ground(px,pz)+CURB;
+        const gap = rail.y+a*rail.dy-y;
+        assert.ok(gap<=-1.1 || gap>1.7,`步道 ${r.id} 与 ${rail.road} 的栏杆相交`);
+      }
+    }
+  }
+  assert.ok(paths>=12518 && crossings>=1812);
+});
+
+test('架空斑马线贴合桥面，行人双向走过后能回到步道，车道两侧的护栏仍挡车', async () => {
+  const { deckMesh } = await load('world/tilegen');
+  const city = City.from(...mapFiles(),false), solids = new Solids(city);
+  const ids = city.decks.flatMap((d,i)=>d.road===1091 || d.road===1163 ? [i] : []);
+  const {deck,marks,barriers} = deckMesh(city,ids,0,0);
+  solids.addBarriers(barriers);
+  const {crowd,nav,tick} = await streetCrowd(city,solids,undefined,2);
+  const r = city.roads[1163], [a,b] = nav.edgesOf(r.id), mid = nav.pose(r,a.s1,1,0,{});
+  const t = city.tileOf(mid.x,mid.z), tile = buildTile(city,t);
+  city.raster.set(t,tile.raster);
+  assert.ok(mid.y>city.ground(mid.x,mid.z)+4);
+  let stripes = 0;
+  for (let s=a.s1-3; s<a.s1+3; s+=.1) {
+    const q = nav.pose(r,s,1,0,{});
+    const road = surfacesAt(deck,q.x,q.z).filter(v=>v.surf===Surf.Road);
+    assert.ok(road.length && !surfacesAt(deck,q.x,q.z).some(v=>v.surf===Surf.Path));
+    near(q.y,road[0].y,.002);
+    if (surfacesAt(marks,q.x,q.z).some(v=>Math.abs(v.y-q.y-.012)<.002)) stripes++;
+  }
+  assert.ok(stripes>20 && stripes<48);
+  for (const dir of [1,-1]) {
+    const p = crowd.list[dir===1 ? 0 : 1], s = a.s1-dir*6, q = nav.pose(r,s,dir,0,{});
+    Object.assign(p,{on:true,e:dir===1?a:b,dir,t:s,lat:0,pace:1.4,v:1.4,x:q.x,z:q.z,y:q.y,yaw:Math.atan2(q.ux,q.uz)});
+  }
+  for (let i=0; i<9*30; i++) {
+    tick(mid.x+15,mid.z);
+    for (const p of crowd.list) assert.ok(p.on && !city.lane(p.x,p.z,p.y) && Math.abs(p.y-mid.y)<1.2);
+  }
+  for (const [i,p] of crowd.list.entries())
+    assert.ok(((p.x-mid.x)*mid.ux+(p.z-mid.z)*mid.uz)*(i ? -1 : 1)>4);
+  assert.ok(barriers.length>8);
+  for (let i=0; i<barriers.length; i+=8) {
+    const [x,y,z,u,h,v] = barriers.subarray(i,i+6);
+    assert.ok(solids.push({x:(x+u)/2,z:(z+v)/2},(y+h)/2,.3));
+  }
+});
+
+test('沿河绿道穿过桥下保留净高，路面和两岸分层', async () => {
+  const city = City.from(...mapFiles(),false);
+  for (const [x,z] of [[-4659.86,-15.88],[-4691.8,-2030.7],[-4663.85,-6.57],[-4700.25,-2038.16],
+      [1276,1972],[1285,1974],[-2344,5021],[2086,-1495]]) {
+    const ground = city.ground(x,z), ceiling = city.ceilingAt(x,z,ground);
+    assert.ok(Number.isFinite(ceiling) && ceiling-ground>2.1,`${x},${z} 净空 ${ceiling-ground}`);
+    assert.ok(!city.deckAt(x,z,ground));
+  }
+});
+
 test('行人遇到楼墙会绕行，走不通就掉头，碰撞阻止移动时脚步和速度同时停止', async () => {
   const road = { id:0,kind:16,w:3,p:[0,-40,0,40],n:[0,0,1,1] };
   let width = 2;
@@ -1828,15 +1926,11 @@ test('老存档打开后继续主线，新存档能恢复订单和导航，损�
 
 test('工业二路树和灯杆之间的短拐点不能在下一帧被导航裁掉', async () => {
   const { Game } = await load('game/game');
-  const C = City.from(...mapFiles(),false), solids = new Solids(C);
+  // 望海路桥下留出步行净空后，原来的树和灯杆已不在此处。固定原场景的碰撞位置和半径。
+  const C = {...flatCity(),bounds:[-2600,4800,-2216,5184],nx:1,nz:1}, solids = new Solids(C);
   const x = -2396.3921, z = 5035.6411, y = C.ground(x,z);
-  const ids = new Set();
-  for (const dx of [-35,35]) for (const dz of [-35,35]) ids.add(C.tileOf(x+dx,z+dz));
-  for (const t of ids) {
-    const tile = buildTile(C,t);
-    C.raster.set(t,tile.raster);
-    solids.add(tile,C.bounds[0]+(t%C.nx)*C.tile,C.bounds[1]+Math.floor(t/C.nx)*C.tile);
-  }
+  solids.add({t:0,trees:[-2404.7758,0,5029.3767,1.093,0,0,-2396.7845,0,5035.2995,1.03,0,0],
+    props:{lamp:[-2396.841,0,5036.1991,0,0],light:[],parked:[],bin:[],bench:[],stop:[]}},0,0);
   const goal = [-2407.2,5028.8], finish = [-2862.05,4678.3];
   for (const mode of ['foot','bike']) {
     const footPath = new FootPath(C,solids);
@@ -4790,7 +4884,8 @@ test('瓦片压缩后的反折轮廓不会把千平方米的草地三角形画�
 test('临海大道、海秀路和春园路加宽桥头接回沥青，后海大桥保留水面和两侧护栏', async () => {
   const {Nav} = await load('world/nav'), {deckMesh} = await load('world/tilegen');
   const city = City.from(...mapFiles(),false), nav = new Nav(city);
-  for (const [x,z] of [[-4659.86,-15.88],[-4691.8,-2030.7],[3701.346,-8749.679]]) {
+  // 临海大道和海秀路的坡脚已退到沿河步道以外，仍取加宽断面的外侧。
+  for (const [x,z] of [[-4732.69,113.94],[-4743.13,-2093.47],[3701.346,-8749.679]]) {
     const t = city.tileOf(x,z), tile = buildTile(city,t);
     const u = x-city.bounds[0]-t%city.nx*city.tile, v = z-city.bounds[1]-Math.floor(t/city.nx)*city.tile;
     const faces = surfacesAt(tile.ground,u,v);
@@ -5023,8 +5118,8 @@ test('低桥下的岸墙和路缘不冒出车道，桥外石岸仍接到人行�
   const { WALL } = await load('world/tilegen'), { CURB } = await load('world/city');
   const { deckHeight } = await load('world/roadShape');
   const city = City.from(...mapFiles(),false);
-  // 临海大道、海秀路两岸，以及南坪快速的引道。
-  for (const [x,z,river] of [[-4663.85,-6.57,true],[-4700.25,-2038.16,true],[3264.78,-4719.83,false]]) {
+  // 临海大道、梦海大道贴近河岸的低桥，以及南坪快速的引道。
+  for (const [x,z,river] of [[-4722.17,-1349.54,true],[-4207.33,-1785.28,true],[3264.78,-4719.83,false]]) {
     const t = city.tileOf(x,z), { pos:p, surf } = buildTile(city,t).ground;
     const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
     let below = 0, outside = 0;

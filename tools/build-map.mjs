@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import { surfacePolygons } from './surface-polygons.mjs';
 import { gradeRoads, gradeTerrain } from './road-profile.mjs';
+import { spaceWalks } from './walkways.mjs';
 import { assignLanes, taggedLanes } from './road-lanes.mjs';
 import { lineOffset, prepareRoads } from '../src/world/roadShape.ts';
 import { clearStreetFronts, openStreetPassages, sidewalkWidth } from './street-fronts.mjs';
@@ -180,11 +181,25 @@ log('道路', roads.length, '车道', assignLanes(roads.filter(r => r.car)));
 const waterCells = cellMask(f => f.c===C.water);
 fillRings(seaC.map(fromC),X0-CELL/2,Z0-CELL/2,CELL,RW,RH,(i,j)=>{waterCells[j*RW+i]=1;});
 gradeTerrain(roads,H,waterCells);
+const walkEnds = new Map();
 // 桥与天桥：先找它跨过了什么，给跨越点定净空，再沿路网按最大坡度向两侧放坡
 {
   const segs = new Grid(60), rail = raw('rail.json').filter((e) => e.type === 'way' && !e.tags.tunnel && ['rail', 'subway', 'light_rail'].includes(e.tags.railway)).map((e) => ({ rail: true, layer: Math.max(e.tags.bridge ? 1 : 0, Number(e.tags.layer) || 0), p: e.geometry.map((g) => proj(g.lon, g.lat)) })).filter((e) => e.layer === 0);
   for (const r of [...roads.filter((q) => q.car || q.kind === 15), ...rail]) for (let i = 1; i < r.p.length; i++) { const [a, b] = [r.p[i - 1], r.p[i]]; segs.add([Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])], { r, a, b }); }
   let fake = -1; const req = new Map(), crossings = []; let nx = 0;
+  // 步行路网的断头路不能接到禁止步行的快速路匝道中央。只断开没有其他出口的端点，
+  // 避免继承匝道标高，让地面步道留在高架下。
+  const blocked = new Set(), usable = new Map();
+  for (const r of roads) for (const n of r.n) {
+    if ([0,9,10].includes(r.kind)) blocked.add(n);
+    else usable.set(n,(usable.get(n) ?? 0)+1);
+  }
+  for (const r of roads) if (r.sidewalk) for (const k of [0,r.n.length-1]) {
+    if (blocked.has(r.n[k]) && usable.get(r.n[k])===1) {
+      walkEnds.set(fake,r.n[k]);
+      r.n[k] = fake--;
+    }
+  }
   for (const r of roads.filter((q) => q.bridge || q.layer > 0)) {
     const np = [r.p[0]], nn = [r.n[0]];
     for (let i = 1; i < r.p.length; i++) {
@@ -230,21 +245,15 @@ const nid = new Map(), ni = (n) => { let i = nid.get(n); if (i === undefined) { 
 const roadNodes = new Map();
 for (const r of roads) {
   const nn = [];
-  r.n.forEach((n,i)=>{ if (!i || i===r.n.length-1 || nodeUse.get(n)>1) nn.push(i,ni(n)); });
+  r.n.forEach((n,i)=>{ if (!i || i===r.n.length-1 || nodeUse.get(n)>1) nn.push(i,ni(walkEnds.get(n) ?? n)); });
   roadNodes.set(r,nn);
 }
-/** 切成贴地段和架空段 */
-const groundLines = [], decks = [];
-for (const r of roads) {
-  let start = 0;
-  const elevated = i => r.bridge || r.up[i]>0 || r.up[i+1]>0;
-  for (let i=1; i<r.p.length; i++) {
-    if (i<r.p.length-1 && elevated(i)===elevated(start)) continue;
-    if (elevated(start)) decks.push({r,a:start,b:i});
-    else groundLines.push({r,p:r.p.slice(start,i+1)});
-    start = i;
-  }
+// 新增的步道端点排在路网末尾，保留所有原节点编号。
+for (const [r,nn] of roadNodes) if (r.sidewalk) for (const k of [0,nn.length-2]) {
+  const id = r.n[nn[k]];
+  if (walkEnds.has(id)) nn[k+1] = ni(id);
 }
+const elevated = (r,i) => r.bridge || r.up[i]>0 || r.up[i+1]>0;
 function bridgeSections() {
   const sections = new Map();
   for (const r of roads) if (r.car) {
@@ -253,15 +262,25 @@ function bridgeSections() {
     for (let k=2;k<p.length;k+=2) len += Math.hypot(p[k]-p[k-2],p[k+1]-p[k-1]);
     sections.set(r,{kind:r.kind,oneway:r.oneway,lanes:r.lanes,w:Math.round(r.width*10)/10,n:roadNodes.get(r),p,len});
   }
-  for (const {r,a,b} of decks) if (r.car) {
-    const s = sections.get(r);
-    s.deck ??= new Uint8Array(r.p.length-1);
-    s.deck.fill(1,a,b);
+  for (const [r,s] of sections) if (r.bridge || r.hi) {
+    s.deck = Uint8Array.from(r.up.slice(1),(_,i)=>Number(elevated(r,i)));
   }
   prepareRoads([...sections.values()],CAR);
   return sections;
 }
 const sections = bridgeSections(), landings = new Grid(TILE), rampEnds = new Set();
+spaceWalks(roads,sections,roadNodes,hAt);
+/** 切成贴地段和架空段 */
+const groundLines = [], decks = [];
+for (const r of roads) {
+  let start = 0;
+  for (let i=1; i<r.p.length; i++) {
+    if (i<r.p.length-1 && elevated(r,i)===elevated(r,start)) continue;
+    if (elevated(r,start)) decks.push({r,a:start,b:i});
+    else groundLines.push({r,p:r.p.slice(start,i+1)});
+    start = i;
+  }
+}
 // 引道的坡脚也铺沥青。按离地高度截到桥下，避免低矮的一端被 15 厘米高的人行道横穿。
 // 在瓦片分区时扣除水域，水上和岸上共用桥面，但不把桥底的河道填平。
 for (const {r,a,b} of decks) if (r.car) {

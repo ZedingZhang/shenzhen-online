@@ -3,6 +3,7 @@ import { clamp } from '../util/math';
 import { readInitialMapFile } from './tileBlocks';
 import { decodeHeights } from './mapPacking';
 import { K, deckHeight, deckSegment, prepareRoads, type DeckSeg } from './roadShape';
+import { joinWalks } from './walkways';
 export type { DeckSeg } from './roadShape';
 
 /** 地表类别，与 tools/build-map.mjs 的 C 一致 */
@@ -139,6 +140,7 @@ export class City {
         this.dGrid.add(seg.box,seg);
       }
     }
+    joinWalks(this,this.dGrid,ZEBRA);
     this.lines = j.lines.map(([name, color, stops]) => ({ name, color, stops })); this.stations = j.stations.map((s) => ({ ...s, lines: this.lines.map((l, i) => (l.stops.includes(s.name) ? i : -1)).filter((i) => i >= 0) }));
     this.places = j.places.map((p) => ({ name: S(p[0]), x: p[1], z: p[2], kind: p[3], r: p[4] ?? 0 }));
     if (withPois) j.pois.forEach(([kind, n, x, z]) => { const q = this.doorOf(x, z); if (q || kind === 'sight' || kind === 'museum') this.pois.push({ id: this.pois.length, kind, name: S(n), x, z, ...(q ?? { dx: x, dz: z, nx: 0, nz: 1, b: -1 }) }); });
@@ -169,8 +171,26 @@ export class City {
   tileOf(x: number, z: number) { const i = Math.floor((x - this.bounds[0]) / this.tile), j = Math.floor((z - this.bounds[1]) / this.tile); return i < 0 || j < 0 || i >= this.nx || j >= this.nz ? -1 : j * this.nx + i; }
   /** 脚下的地表类别；瓦片还没加载时按硬地处理 */
   surface(x: number, z: number): Surf { const t = this.tileOf(x, z), r = this.raster.get(t); if (!r) return Surf.Base; const lx = x - this.bounds[0] - (t % this.nx) * this.tile, lz = z - this.bounds[1] - Math.floor(t / this.nx) * this.tile; return r[Math.min(BRES - 1, Math.floor(lz)) * BRES + Math.min(BRES - 1, Math.floor(lx))]; }
-  /** 地面上行人不该走的机动车道。斑马线、生活街道和小区内部路除外。街区还没装好时分不清路面，也不能走。 */
-  lane(x: number, z: number) {
+  /** 行人不该走的机动车道。传入脚底高度时，先检查同层的桥面和通行净空。 */
+  lane(x: number, z: number, y?: number) {
+    if (y!==undefined) {
+      let car = false, path = false;
+      for (const d of this.dGrid.at(x,z)) {
+        const h = deckHeight(d,x,z);
+        if (h===null || h<y-.65 || h>y+2.75) continue;
+        const kind = this.roads[d.road].kind;
+        if (kind>=CAR_KINDS) { if (h<=y+.75) path = true; continue; }
+        if (h>y+.75) return true;
+        if (kind===K.service || kind===K.living) { path = true; continue; }
+        car = true;
+        if (d.walks) for (const {a,b,L,half} of d.walks) {
+          const dx = b[0]-a[0], dz = b[2]-a[2];
+          const t = clamp(((x-a[0])*dx+(z-a[2])*dz)/(L*L));
+          if ((x-a[0]-dx*t)**2+(z-a[2]-dz*t)**2<=(half+.2)**2) return false;
+        }
+      }
+      if (car || path) return car;
+    }
     if (!this.raster.has(this.tileOf(x,z))) return true;
     if (this.surface(x,z) !== Surf.Road) return false;
     let shared = false, main = false;

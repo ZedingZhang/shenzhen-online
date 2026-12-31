@@ -4,6 +4,7 @@ import { ShapeUtils, Vector2 } from 'three';
 import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, ZEBRA, inRing, type Building, type Deck, type Road } from './city';
 import { deckHeight, deckPlane, laneCount, laneEdges, lineOffset, type DeckSeg, type Point } from './roadShape';
 import { divider, lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
+import { clipDeck, cut, railCuts, walkCuts } from './walkways';
 import { clamp, hash2, makeRng } from '../util/math';
 
 /** 地面材质里额外的面：路缘石、石砌护岸、混凝土桥体 */
@@ -77,10 +78,6 @@ function followGrade(city: City,ox: number,oz: number,d: DeckSeg,p: number[],emi
     if (high.length>=6) emit(high);
     if (low.length>=6) emit(low);
   });
-}
-/** 半平面裁剪：保留 a*x+b*z+c>=0 */
-function cut(p: number[], a: number, b: number, c: number): number[] {
-  const o: number[] = [], n = p.length; for (let i = 0, j = n - 2; i < n; j = i, i += 2) { const d0 = a * p[j] + b * p[j + 1] + c, d1 = a * p[i] + b * p[i + 1] + c; if (d0 >= -1e-7 !== d1 >= -1e-7) { const t = d0 / (d0 - d1); o.push(p[j] + (p[i] - p[j]) * t, p[j + 1] + (p[i + 1] - p[j + 1]) * t); } if (d1 >= -1e-7) o.push(p[i], p[i + 1]); } return o;
 }
 function facesOf(rings: ArrayLike<number>[], ox = 0, oz = 0) {
   const contours = rings.map(r => {
@@ -366,9 +363,11 @@ class Marks {
   constructor(protected city: City, protected ox: number, protected oz: number, private flat: boolean) {}
   /** 写入每个顶点除位置以外的数据，x、z 是瓦片内坐标 */
   protected vertex(_x: number,_z: number,col: Color) { this.o.ex.col.push(...col); }
-  bar(x: number,z: number,ux: number,uz: number,len: number,w: number,col: Color) {
+  bar(x: number,z: number,ux: number,uz: number,len: number,w: number,col: Color,span?: DeckSeg) {
     const a = ux*len/2, b = uz*len/2, c = -uz*w/2, d = ux*w/2;
-    this.poly([x-a-c,z-b-d,x-a+c,z-b+d,x+a+c,z+b+d,x+a-c,z+b-d],col);
+    const p = [x-a-c,z-b-d,x-a+c,z-b+d,x+a+c,z+b+d,x+a-c,z+b-d];
+    const q = span ? clipDeck(p,span) : p;
+    if (q.length>=6) this.poly(q,col,span);
   }
   /** 四边形用世界坐标表示。跨瓦片的实线各自裁到瓦片边界，不按某一端归属。 */
   poly(p: number[],col: Color,span?: DeckSeg) {
@@ -622,6 +621,7 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
       const blocked: Interval[] = gaps.map(([a,b])=>[fraction(a,off),fraction(b,off)]);
       const edge = Math.abs(off)>r.w/2-.45;
       overlaps(city,near,r,point(0,off),point(1,off),edge?'edge':'lane',blocked);
+      if (span?.walks) walkCuts(span,point(0,off),point(1,off),blocked);
       // 落到对向一侧、或离分界线放不下一辆车的车道线不画。
       if (!edge) centers.forEach((c,j)=>{
         if (c!==undefined && off<c+1.2) blocked.push([(j-.5)/steps,(j+.5)/steps]);
@@ -652,6 +652,7 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
       const a = from!+.14, b = to!+.14, blocked: Interval[] = gaps.map(([x,y])=>[(fraction(x,a)-t)/(u-t),(fraction(y,a)-t)/(u-t)]);
       const p0 = point(t,a), p1 = point(u,b);
       overlaps(city,middle.rest,r,p0,p1,'edge',blocked);
+      if (span?.walks) walkCuts(span,p0,p1,blocked);
       visible(blocked,(lo,hi)=>{
         const corner = (s: number,w: number) => point(t+(u-t)*s,a+(b-a)*s+w);
         const q = [corner(lo,-.065),corner(lo,.065),corner(hi,.065),corner(hi,-.065)];
@@ -684,7 +685,26 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
       const dn = (p: number[], q: number) => [p[0], p[1] - q, p[2]], surf = car ? Surf.Road : Surf.Path;
       const ll = (p: number[]) => [p[0] - ox, p[2] - oz];
       const steps = r.kind===K.steps || (r.kind===K.footway && Math.abs(yb-ya)>L*.23);
-      if (steps && Math.abs(yb-ya)>.3) { // 台阶
+      if (seg.walks) for (const {a,b,L,station} of seg.walks) {
+        if (station===undefined) continue;
+        const ux = (b[0]-a[0])/L, uz = (b[2]-a[2])/L;
+        for (let s=Math.ceil(station/.95)*.95-station; s<L; s+=.95)
+          m.bar(a[0]+ux*s,a[2]+uz*s,ux,uz,.48,ZEBRA,WHT,seg);
+      }
+      if (seg.joined) {
+        for (const face of seg.joined.faces) for (const sign of [1,-1]) {
+          const start = o.count;
+          for (const v of face) {
+            o.v(v[0]-ox,sign===1 ? v[1] : v[1]-th,v[2]-oz,0,sign,0);
+            o.ex.surf.push(sign===1 ? surf : WALL.deck);
+            o.ex.uv.push(...ll(v));
+          }
+          for (let i=2; i<face.length; i++) {
+            if (sign===1) o.tri(start,start+i-1,start+i);
+            else o.tri(start,start+i,start+i-1);
+          }
+        }
+      } else if (steps && Math.abs(yb-ya)>.3) { // 台阶
         const n = Math.max(1, Math.round(Math.abs(yb - ya) / 0.16)), mix = (p: number[], q: number[], t: number) => [p[0] + (q[0] - p[0]) * t, 0, p[2] + (q[2] - p[2]) * t]; const up = yb > ya; for (let s = 0; s < n; s++) { const t0 = s / n, t1 = (s + 1) / n, y = ya + (yb - ya) * (up ? t1 : t0), yy = ya + (yb - ya) * (up ? t0 : t1), a0 = mix(A0, B0, t0), a1 = mix(A1, B1, t0), b0 = mix(A0, B0, t1), b1 = mix(A1, B1, t1); a0[1] = a1[1] = b0[1] = b1[1] = y; quad([a0, a1, b1, b0], [0, 1, 0], [...ll(a0), ...ll(a1), ...ll(b1), ...ll(b0)], Surf.Path); const e0 = up ? a0 : b1, e1 = up ? a1 : b0, ux = ((bx - ax) / L) * (up ? -1 : 1), uz = ((bz - az) / L) * (up ? -1 : 1); quad([[e0[0], yy, e0[2]], [e1[0], yy, e1[2]], [e1[0], y, e1[2]], [e0[0], y, e0[2]]].reverse(), [ux, 0, uz], [0, 0.16, r.w, 0.16, r.w, 0, 0, 0], WALL.curb); }
       } else {
         // 两条对角线与 deckHeight 相同，保留中线上的设计标高。
@@ -709,8 +729,11 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
         }
       }
       const gA = city.ground(ax, az), gB = city.ground(bx, bz), low = Math.max(ya - gA, yb - gB) < 3.2; const ta = low ? ya - gA + 1 : th, tb = low ? yb - gB + 1 : th; // 低坡道两侧落地成挡土墙
-      quad([dn(A0, ta), dn(B0, tb), B0, A0].reverse(), [-nx, 0, -nz], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck); quad([dn(B1, tb), dn(A1, ta), A1, B1].reverse(), [nx, 0, nz], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck);
-      if (!low) quad([dn(A0, th), dn(A1, th), dn(B1, th), dn(B0, th)].reverse(), [0, -1, 0], [0, 0, 0, r.w, L, r.w, L, 0], WALL.deck);
+      if (!seg.joined) {
+        quad([dn(A0, ta), dn(B0, tb), B0, A0].reverse(), [-nx, 0, -nz], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck);
+        quad([dn(B1, tb), dn(A1, ta), A1, B1].reverse(), [nx, 0, nz], [run, ya, run + L, yb, run + L, yb - tb, run, ya - ta], WALL.deck);
+        if (!low) quad([dn(A0, th), dn(A1, th), dn(B1, th), dn(B0, th)].reverse(), [0, -1, 0], [0, 0, 0, r.w, L, r.w, L, 0], WALL.deck);
+      }
       // 护栏：车行桥是混凝土防撞墙，天桥是栏杆
       const overWater = d.water?.includes(k);
       const walls = overWater || Math.max(ya-gA,yb-gB)>(car ? .9 : .5) ? neighbors(city,r,k) : null;
@@ -724,6 +747,7 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
           const innerB = mix(q,B,width/Math.abs(lineOffset(r,k+1,s*hw))*(r.inset?.[k+1] ?? 1));
           const cuts: Interval[] = [];
           overlaps(city,walls,r,p,q,'wall',cuts);
+          walkCuts(seg,p,q,cuts);
           // 长引道只在真正升起以后设墙，避免端头砌在人行道或辅路上。
           const u = ya-gA, v = yb-gB;
           if (!overWater) {
@@ -747,13 +771,24 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
             if (t1<1 || k+1===d.b) quad([end,up(end),up(back),back],[nz,0,-nx],[0,0,0,h,width,h,width,0],WALL.deck);
           });
         }
-        else if (walls) {
+        else if (walls || seg.joined) {
           const cuts: Interval[] = [];
-          overlaps(city,walls,r,p,q,'wall',cuts);
+          overlaps(city,walls ?? neighbors(city,r,k),seg.joined ? undefined : r,p,q,'wall',cuts);
+          const at = (t: number): Point => {
+            const x = p[0]+(q[0]-p[0])*t, z = p[2]+(q[2]-p[2])*t;
+            return [x,(seg.joined && deckHeight(seg,x,z)) ?? p[1]+(q[1]-p[1])*t,z];
+          };
+          if (seg.joined) visible(cuts,(a,b)=>{
+            const u = at(a), w = at(b);
+            quad([u,w,dn(w,th),dn(u,th)],[nx*s,0,nz*s],[run,u[1],run+L,w[1],run+L,w[1]-th,run,u[1]-th],WALL.deck);
+          });
+          if (!walls) continue;
+          railCuts(city,seg,p,q,cuts);
           visible(cuts,(a,b)=>{
+            const u = at(a), w = at(b);
             const v = rail.count;
-            for (const [t,h] of [[a,0],[b,0],[b,1],[a,1]]) {
-              rail.v(p[0]+(q[0]-p[0])*t-ox,p[1]+(q[1]-p[1])*t+1.1*h,p[2]+(q[2]-p[2])*t-oz,nx*s,0,nz*s);
+            for (const [pt,t,h] of [[u,a,0],[w,b,0],[w,b,1],[u,a,1]] as const) {
+              rail.v(pt[0]-ox,pt[1]+1.1*h,pt[2]-oz,nx*s,0,nz*s);
               rail.ex.uv.push(run+t*L,h);
             }
             rail.idx.push(v,v+1,v+2,v,v+2,v+3);

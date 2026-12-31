@@ -238,6 +238,57 @@ function rampLandings({p,n},walks) {
   return {forward,backward};
 }
 
+/** 两幅桥面之间放不下安全岛时，过街处须同高。只对已经升起的相邻车道做这一步。 */
+function crossingPairs(roads,walks,ground,level) {
+  const lanes = new Map(), pairs = [];
+  for (const r of roads) if (r.car && r.name) for (const id of r.n) {
+    if (walks.has(id) && level(id)>ground.get(id)+.2) lanes.set(id,r);
+  }
+  for (const r of roads) if (r.crossing && !r.bridge && !r.layer) {
+    let prev;
+    for (let i=0; i<r.n.length; i++) {
+      const id = r.n[i], car = lanes.get(id);
+      if (!car) continue;
+      if (prev && distance(prev.p,r.p[i])<(prev.car.width+car.width)/2+4) {
+        pairs.push([prev.id,id]);
+      }
+      prev = {car,id,p:r.p[i]};
+    }
+  }
+  return pairs;
+}
+
+/** 沿河绿道经常从短桥下穿。既没有交叉口也没有下层车道，仍要留出人、自行车和桥板的净高。 */
+function underpasses(roads,ground,level) {
+  const paths = new Grid(48), links = [];
+  for (const r of roads) if (!r.car && !r.layer && !r.bridge && !r.crossing) {
+    for (let i=1; i<r.p.length; i++) {
+      const [x,z] = r.p[i-1], [u,v] = r.p[i];
+      paths.add([Math.min(x,u),Math.min(z,v),Math.max(x,u),Math.max(z,v)],{r,i,x,z,ux:u-x,uz:v-z});
+    }
+  }
+  for (const bridge of roads) if (bridge.bridge && !bridge.crossing) {
+    for (let i=1; i<bridge.p.length; i++) {
+      const [x,z] = bridge.p[i-1], [u,v] = bridge.p[i], dx = u-x, dz = v-z;
+      const a = bridge.n[i-1], b = bridge.n[i];
+      if (Math.min(level(a)-ground.get(a),level(b)-ground.get(b))>4) continue;
+      for (const s of paths.get([Math.min(x,u),Math.min(z,v),Math.max(x,u),Math.max(z,v)])) {
+        const det = dx*s.uz-dz*s.ux;
+        if (Math.abs(det)<.25*Math.hypot(dx,dz)*Math.hypot(s.ux,s.uz) || !det) continue;
+        const t = ((s.x-x)*s.uz-(s.z-z)*s.ux)/det, h = ((s.x-x)*dz-(s.z-z)*dx)/det;
+        if (t<0 || t>1 || h<0 || h>1) continue;
+        const m = s.r.n[s.i-1], n = s.r.n[s.i];
+        if (a===m || a===n || b===m || b===n) continue;
+        // 与桥头人行道相接的架空引道不是桥下通道。
+        if (level(m)-ground.get(m)>.2 || level(n)-ground.get(n)>.2) continue;
+        const top = ground.get(m)+(ground.get(n)-ground.get(m))*h+3.6;
+        if (level(a)+(level(b)-level(a))*t<top) links.push({a,b,m,n,top});
+      }
+    }
+  }
+  return links;
+}
+
 /** 桥梁与普通道路共用接点。沿接坡传播高度时同时消耗离地高度，不能把山坡下的整片街道抬到空中。 */
 export function gradeRoads(roads, clearance, terrain, buildings, firstSample, crossings = []) {
   const roofs = platforms(buildings,terrain), ground = new Map(), adj = new Map();
@@ -312,6 +363,7 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
   // 先按路网放坡，再将相接的左右幅约束到共同的纵断面，新增高度继续向引道传播。
   const junctions = new Set(), ties = mergeProfiles(roads,junctions), spans = crossingLinks(crossings);
   const level = id => height.get(id) ?? ground.get(id);
+  let pairs = [], paths = [];
   for (let pass=0; pass<26; pass++) {
     if (pass) {
       // 转弯处的两条坡道要有近乎平坦的共用路口。仅处理已架空的短跨，不把地面街道抬上桥。
@@ -324,6 +376,17 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
         }
       }
       if (pass===5) adjustParallel(roads,level,ground,{align:push});
+      if (pass===5) paths = underpasses(roads,ground,level);
+      // 绿道两端的辅路也可能随后升起。复核桥边高度，避免只在桥中心能过人。
+      for (const {a,b,m,n,top} of paths) {
+        const rise = Math.min(3.6,Math.max(0,level(m)-ground.get(m),level(n)-ground.get(n)));
+        push(a,top+rise); push(b,top+rise);
+      }
+      if (pass===6) pairs = crossingPairs(roads,walks,ground,level);
+      for (const [a,b] of pairs) {
+        const top = Math.max(level(a),level(b));
+        push(a,top); push(b,top);
+      }
       // 整个桥跨先取两端之间的直坡，不随中间的地面低谷下凹。随后再约束匝道。
       for (const r of roads) if (r.bridge || r.layer) {
         for (let a=0,b=1; b<r.n.length; b++) {
@@ -352,7 +415,7 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
         link.limit ??= Math.max(level(id)+10,lower+clear);
         push(id,Math.min(link.limit,lower+clear));
       }
-      if (!heap.length && pass>=5) break;
+      if (!heap.length && pass>=6) break;
     }
     while (heap.length) {
       const [y,id] = heap[0], last = heap.pop();

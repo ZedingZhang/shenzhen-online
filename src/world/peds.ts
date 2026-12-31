@@ -1,6 +1,6 @@
 // 行人：沿人行道和步道走动，近处换成带表情的骨骼人物，远处用合批人群。也负责画电动车上的骑手。
 import * as THREE from 'three';
-import { CAR_KINDS, K, Surf, type City, type Road } from './city';
+import { CAR_KINDS, CURB, K, Surf, type City, type Road } from './city';
 import type { At, Edge, Nav } from './nav';
 import type { Block, Car, Traffic } from './traffic';
 import { Human, buildHumanGeometry, randomLook, strideOf } from '../actors/humanoid';
@@ -142,19 +142,21 @@ export class Peds {
     const C = this.city, sidewalk = r.kind < CAR_KINDS && r.kind !== K.living;
     if (!Number.isNaN(q.y)) {
       const deck = C.deckAt(q.x,q.z,q.y);
-      if (deck) return sidewalk && C.roads[deck.road].kind < CAR_KINDS;
+      if (deck) return (sidewalk && C.roads[deck.road].kind < CAR_KINDS) || C.lane(q.x,q.z,q.y);
       if (sidewalk && q.y-C.ground(q.x,q.z) > 1.6) return true;
     }
-    return C.lane(q.x,q.z) || (sidewalk && C.surface(q.x,q.z) === Surf.Median);
+    return C.lane(q.x,q.z,C.ground(q.x,q.z)+CURB) || (sidewalk && C.surface(q.x,q.z) === Surf.Median);
   }
   /** 直接走过去不会踏上机动车道。已经在车道里的人可以先走出来。 */
   private reachable(p: Ped, q: At) {
     const C = this.city;
-    if (Math.abs(p.y-C.ground(p.x,p.z)) > 1) return true;
     const dx = q.x-p.x, dz = q.z-p.z, n = Math.ceil(Math.hypot(dx,dz)/.5);
-    let out = !C.lane(p.x,p.z);
+    let y = p.y, out = !C.lane(p.x,p.z,y);
     for (let i=1; i<=n; i++) {
-      const lane = C.lane(p.x+dx*i/n,p.z+dz*i/n);
+      const x = p.x+dx*i/n, z = p.z+dz*i/n, next = C.heightAt(x,z,y);
+      if (Math.abs(next-y)>.65) return false;
+      y = next;
+      const lane = C.lane(x,z,y);
       if (lane && out) return false;
       if (!lane) out = true;
     }
@@ -401,7 +403,8 @@ export class Peds {
       }
     }
     // 普通行人绕行不下路沿。追车时允许在路上跨过车道边界，仍服从上面的实体阻挡。
-    if (!pursuit && !dodge && !carHit && !other && Math.abs(p.y-C.ground(p.x,p.z)) < .6 && C.lane(o.x,o.z) && !C.lane(p.x,p.z)) {
+    if (!pursuit && !dodge && !carHit && !other &&
+        (Math.abs(C.heightAt(o.x,o.z,p.y)-p.y)>.65 || (C.lane(o.x,o.z,p.y) && !C.lane(p.x,p.z,p.y)))) {
       o.x = p.x; o.z = p.z;
     }
     const moved = Math.hypot(o.x-p.x,o.z-p.z);

@@ -6,6 +6,8 @@ import { CAR_SIZE } from './vehicleSize.ts';
 export const K = { motorway: 0, trunk: 1, primary: 2, secondary: 3, tertiary: 4, residential: 5, unclassified: 6, living: 7, service: 8, motorwayLink: 9, trunkLink: 10, primaryLink: 11, secondaryLink: 12, tertiaryLink: 13, busway: 14, pedestrian: 15, footway: 16, path: 17, cycleway: 18, steps: 19, track: 20 } as const;
 
 export type Point = [number, number, number];
+/** 与车行桥同层的步行通道。station 是斑马线起点在整条步道上的里程。 */
+export type WalkLink = { a: Point; b: Point; L: number; half: number; station?: number };
 
 type Lanes = Pick<Road,'lanes' | 'ahead' | 'oneway' | 'w'>;
 /** 某方向的车道数。只标一条车道的双向路由两个方向各占半幅。 */
@@ -30,6 +32,10 @@ export interface DeckSeg {
   reach: number;
   /** 低引道与地面沥青重叠时，轮胎和标线都跟随上表面。 */
   floor?: (x: number,z: number)=>number;
+  /** 车行桥上的过街口，供标线、护栏和行人共用。 */
+  walks?: WalkLink[];
+  /** 步道接入车行桥后，桥面以内共用沥青，外侧按裁剪后的坡面落脚。 */
+  joined?: { roads: DeckSeg[]; faces: Point[][] };
 }
 
 type Arm = { r: Road; i: number; sign: number; x: number; z: number; length: number };
@@ -283,5 +289,14 @@ export function deckPlane(d: DeckSeg, x: number, z: number): number | null {
 
 export function deckHeight(d: DeckSeg,x: number,z: number): number | null {
   const y = deckPlane(d,x,z);
+  if (y!==null && d.joined) {
+    let top = -Infinity;
+    for (const road of d.joined.roads) top = Math.max(top,deckHeight(road,x,z) ?? -Infinity);
+    if (top>-Infinity) return top;
+    for (const face of d.joined.faces) for (let i=2; i<face.length; i++) {
+      const h = triangle(face[0],face[i-1],face[i],x,z);
+      if (h!==null) return h;
+    }
+  }
   return y!==null && d.floor ? Math.max(y,d.floor(x,z)) : y;
 }
