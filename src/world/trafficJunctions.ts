@@ -4,13 +4,13 @@ import type { Edge, Nav } from './nav';
 import type { Car } from './traffic';
 import { TRAFFIC_SIZE } from './vehicleSize';
 
-interface Gate { x:number; z:number; margin:number }
+interface Gate { x:number; z:number; margin:number; setback:number }
 interface Junction { gates: Map<number,Gate> }
 interface Passage { zone:Junction; from:Edge; ux:number; uz:number; time:number; turn:boolean; entered:boolean }
 
 export class TrafficJunctions {
   private zones=new Map<number,Junction | null>();
-  private queue=new Map<Car,{zone:Junction; seen:number; ready:boolean}>();
+  private queue=new Map<Car,{zone:Junction; seen:number; ready:boolean; pending?:Edge}>();
   private active=new Map<Car,Passage>();
   constructor(private nav:Nav) {}
   clear() { this.active.clear(); this.queue.clear(); }
@@ -39,7 +39,21 @@ export class TrafficJunctions {
     const add=(n:number,edges:Edge[])=>{
       const e=edges[0];
       const p=this.nav.pose(e.r,n===e.n0 ? e.s0 : e.s1,1,0,{x:0,y:0,z:0,ux:0,uz:0});
-      zone.gates.set(n,{x:p.x,z:p.z,margin:Math.min(9,Math.max(...edges.map(e=>e.r.w/2))+.65)});
+      const margin=Math.min(9,Math.max(...edges.map(e=>e.r.w/2))+.65);
+      // 斜交的两条单向主路，最外侧车道会在节点之前相交。路缘交点沿来向的
+      // 距离为 (对方半宽 + 本路半宽 × cos θ) / sin θ。
+      let setback=margin;
+      const incoming=edges.filter(e=>e.n1===n && e.r.oneway && e.r.lanes>=2 && e.r.kind<=K.tertiary);
+      if (incoming.length>1) {
+        const ends=incoming.map(e=>this.nav.pose(e.r,e.s1-.01,1,0,{x:0,y:0,z:0,ux:0,uz:0}));
+        for (let i=0;i<ends.length;i++) for (let j=0;j<i;j++) {
+          const a=ends[i], b=ends[j], dot=a.ux*b.ux+a.uz*b.uz;
+          if (dot<.25 || dot>.86) continue;
+          const w=Math.max(incoming[i].r.w,incoming[j].r.w)/2;
+          setback=Math.max(setback,Math.min(13,w*(1+dot)/Math.sqrt(1-dot*dot)+.65));
+        }
+      }
+      zone.gates.set(n,{x:p.x,z:p.z,margin,setback});
       this.zones.set(n,zone);
     };
     add(node,arms);
@@ -99,7 +113,7 @@ export class TrafficJunctions {
     const p=zone.gates.get(node)!;
     const hl=TRAFFIC_SIZE[c.type][0];
     const front=(c.dir>0 ? c.e.s1-c.hs : c.hs-c.e.s0)-hl;
-    const gap=front-p.margin;
+    const gap=front-p.setback;
     if (gap<-.85 || gap>24) return Infinity;
     if (!this.queue.has(c) && gap>=Math.max(6,c.v*1.65)) return Infinity;
     const ux=Math.sin(c.yaw), uz=Math.cos(c.yaw), turn=c.next.dot<.85;
@@ -112,10 +126,15 @@ export class TrafficJunctions {
     waiting.seen=clock;
     // 等灯不能丢失先后顺序。只有到达队首且绿灯放行的车辆才参加本轮通行。
     const dest=c.next.e;
-    const full=this.narrowEnd(dest,c.next.dir) && cars.some(p=>p!==c && p.on &&
+    const narrow=this.narrowEnd(dest,c.next.dir);
+    const full=narrow && cars.some(p=>p!==c && p.on &&
       (p.e===dest || (p.next?.e===dest && this.active.has(p))));
-    waiting.ready=!full && signal>=front+1 && lead>gap+1.2;
-    if (!waiting.ready) return full ? stop : Infinity;
+    // 窄路一次只能容纳一辆车。出口刚腾空的那一帧，保留上一帧已在等候的
+    // 车头的先后顺序，避免始终由数组中靠前的车辆抢先进路。
+    const eligible=signal>=front+1 && lead>gap+1.2;
+    waiting.pending=narrow && eligible ? dest : undefined;
+    waiting.ready=!full && eligible;
+    if (!waiting.ready) return full || p.setback>p.margin ? stop : Infinity;
     let follow=false;
     for (const other of this.active.values()) {
       if (other.zone!==zone) continue;
@@ -129,7 +148,7 @@ export class TrafficJunctions {
     }
     for (const [p,request] of this.queue) {
       if (p===c) break;
-      if (request.zone===zone && request.ready && p.e!==c.e && !follow) return stop;
+      if (request.zone===zone && p.e!==c.e && !follow && (request.ready || request.pending===dest)) return stop;
     }
     this.queue.delete(c);
     this.active.set(c,{zone,from:c.e,ux,uz,time:clock,turn,entered:false});

@@ -15,6 +15,7 @@ export interface Reversal {
   offset: number;
   approach: number;
   halfWidth?: number;
+  loop?: boolean;
   hand: number;
   resume?: { e: Edge; s: number; lane: number; offset: number };
   radius: number;
@@ -185,11 +186,11 @@ export class Turnarounds {
   }
 
   /** 在两条近似平行的单行道上找出同一个横断面，前进、倒车再前进，驶入反向车道。 */
-  across(e:Edge,type:CarType,approach:number,to:Edge,depart:number,side=1) {
+  across(e:Edge,type:CarType,approach:number,to:Edge,depart:number,side=1,inset=0) {
     if (!e.r.oneway || !to.r.oneway || type==='scooter') return;
     const lane=side>0 ? to.r.lanes-1 : 0;
-    const [l,r]=laneEdges(e.r,1,side>0 ? e.r.lanes-1 : 0), start=(l+r)/2;
-    const [a,b]=laneEdges(to.r,1,lane), out=(a+b)/2;
+    const [l,r]=laneEdges(e.r,1,side>0 ? e.r.lanes-1 : 0), start=(l+r)/2-Math.sign(side)*inset;
+    const [a,b]=laneEdges(to.r,1,lane), out=(a+b)/2-Math.sign(side)*inset;
     const radius=this.radius(type), pose={x:0,y:0,z:0,ux:0,uz:0};
     for (const back of [radius*.85,radius*.55,radius*1.15,radius*.24]) {
       const s=approach-back;
@@ -202,6 +203,8 @@ export class Turnarounds {
       if (exit<depart || exit>to.s1) continue;
       const q=this.nav.pose(to.r,exit,1,out,pose);
       const span=(q.x-x)*uz-(q.z-z)*ux, offset=Math.abs(span)/2;
+      // 两幅车道间有缺口时不能抄近路穿过隔离带。
+      if (inset && Math.abs(span)-Math.abs(start)-Math.abs(out)>(e.r.w+to.r.w)/2+.15) return;
       if (offset>=(type==='bus' ? 5.6 : radius) || offset<.3) return;
       const yaw=Math.atan2(ux,uz), h=Number.isFinite(y) ? y : this.city.ground(x,z);
       const path=this.path(type,x,h,z,yaw,offset,Math.sign(span));

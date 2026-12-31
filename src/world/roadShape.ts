@@ -179,6 +179,18 @@ export function prepareRoads(roads: Road[], cars: number) {
         if (match>score) { a=u; b=v; score=match; }
       }
       if (score===-Infinity) {
+        // 双向丁字桥的三段桥板可能各自终止于节点。贯通两侧先共享断面，
+        // 否则转弯车辆的后轮会压到两块斜切面之间的三角缺口。
+        if (ends.length===3 && ends.every(u=>u.r.kind<cars && !u.r.oneway && endpoint(u) &&
+            u.r.deck?.[u.sign>0 ? u.i : u.i-1])) {
+          for (let i=0;i<3;i++) {
+            const u=ends[i], v=ends[(i+1)%3];
+            if (u.x*v.x+u.z*v.z<-.95) {
+              join(u,v,Math.max(u.r.w,v.r.w)/2+.45);
+              break;
+            }
+          }
+        }
         // 一条连续的窄桥中途接出更宽的主路。窄桥保留原有切线，主路在节点向它对齐。
         for (const u of ends) for (const v of ends) {
           if (!endpoint(u) || endpoint(v) || u.sign===v.sign || !u.r.oneway || !v.r.oneway) continue;

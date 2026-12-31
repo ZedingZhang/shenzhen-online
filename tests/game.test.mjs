@@ -6040,7 +6040,8 @@ test('学苑大道公交开始倒车时，已超过公交掉头起点的邻道�
 });
 
 test('邻道厢式车已来不及刹停时，准备掉头的骑手等它先转入支路',async ()=>{
-  const {sim,cam,place,check}=await trafficScene(2);
+  const {sim,cam,place,check,city}=await trafficScene(2);
+  const {VAN_AXLES}=await load('world/vehicleSize');
   const [bike,van]=sim.cars;
   for (const [fps,far] of [[60,0],[20,0],[30,70]]) {
     sim.clear();
@@ -6055,8 +6056,123 @@ test('邻道厢式车已来不及刹停时，准备掉头的骑手等它先转�
     for (let i=0;i<fps*25 && !(passed && bike.dir<0 && bike.x>2894);i++) {
       sim.update(1/fps,i/fps,x,z,cam,[]);
       check(van); check(bike);
-      if (van.e.r.id===23205 && van.z>-6896) passed=true;
+      if (van.e.r.id===23205) {
+        checkWheelSupport(city,van,VAN_AXLES);
+        if (van.z>-6896) passed=true;
+      }
     }
     assert.ok(passed && bike.dir<0 && bike.x>2894,'转入支路的厢式车和掉头的骑手应先后驶离');
   }
+});
+
+test('双向丁字桥的斜切口承托转弯后轮，高架入口的车辆要给车尾留足桥面',async ()=>{
+  const {sim,city,nav}=await trafficScene();
+  const edge=nav.edgesOf(9763)[0], p=nav.pose(edge.r,edge.s0,1,0,{});
+  for (let i=-16;i<=16;i++) for (let j=-16;j<=16;j++) {
+    const y=city.roadHeight(p.x+i*.1,p.z+j*.1,p.y);
+    assert.ok(y!==null && Math.abs(y-p.y)<.04,'丁字桥面有缺口或台阶');
+  }
+  const ramp=nav.edgesOf(18845)[0];
+  const s=sim.startInset(ramp,1,'van');
+  assert.ok(s>2.7 && sim.startInset(edge,1,'van')===0);
+  const q=nav.pose(ramp.r,s,1,0,{});
+  assert.ok(city.roadHeight(q.x-q.ux*2.7,q.z-q.uz*2.7,q.y)!==null);
+});
+
+function checkWheelSupport(city,c,axles) {
+  const ux=Math.sin(c.yaw),uz=Math.cos(c.yaw);
+  for (const a of [axles.front,axles.rear]) for (const b of [-axles.halfTrack,axles.halfTrack]) {
+    const x=c.x+a*ux+b*uz, z=c.z+a*uz-b*ux;
+    assert.ok(city.surface(x,z)===Surf.Road || city.roadHeight(x,z,c.y)!==null,
+      c.type+' 车轮离开道路 '+c.e.r.id+'，位置 '+x.toFixed(2)+' / '+z.toFixed(2));
+  }
+}
+
+test('香庭二街的三角形路端比车身更短，车辆在进入前掉头并驶回原路',async ()=>{
+  const {sim,cam,place,check,city}=await trafficScene();
+  const {CAR_AXLES}=await load('world/vehicleSize');
+  const c=sim.cars[0];
+  for (const [type,fps,far,road] of [['suv',20,70,18849],['suv',60,0,18579],['taxi',30,0,18849],['sedan',60,0,18849]]) {
+    sim.clear();
+    place(c,type,18579,127,7);
+    c.next=sim.routes.choices(c).find(v=>v.e.r.id===road);
+    assert.ok(c.next);
+    const x=c.x+far,z=c.z;
+    cam.position.set(x,c.y+6,z);
+    let reverse=false;
+    for (let i=0;i<fps*25 && !(c.x<8785 && c.dir<0);i++) {
+      sim.update(1/fps,i/fps,x,z,cam,[]);
+      check(c);
+      if (c.reversal) checkWheelSupport(city,c,CAR_AXLES);
+      if (c.v<-.5) reverse=true;
+    }
+    assert.ok(reverse && c.e.r.id===18579 && c.dir<0 && c.x<8785);
+  }
+});
+
+test('学苑大道和致远北路的折返弯，公交从两侧车道进入时轮胎都在路面上',async ()=>{
+  const {sim,cam,place,check,nav,city}=await trafficScene();
+  const {BUS_AXLES}=await load('world/vehicleSize');
+  const c=sim.cars[0];
+  for (const [id,to] of [[22649,22648],[23514,23513],[25814,25815]]) {
+    for (const lane of [0,1]) for (const [fps,far] of [[60,0],[20,70]]) {
+      sim.clear();
+      const e=nav.edgesOf(id).at(-1);
+      place(c,'bus',id,e.s1-26,11,1,lane);
+      const x=c.x+far,z=c.z;
+      cam.position.set(x,c.y+6,z);
+      let reverse=false;
+      for (let i=0;i<fps*34 && !(c.e.r.id===to && c.hs>24);i++) {
+        sim.update(1/fps,i/fps,x,z,cam,[]);
+        check(c);
+        checkWheelSupport(city,c,BUS_AXLES);
+        if (c.reversal) reverse=true;
+      }
+      assert.ok(reverse && c.e.r.id===to && c.hs>24);
+    }
+  }
+});
+
+test('滨海大道斜交梦海大道，等灯的车头不占交叉车道',async ()=>{
+  const {sim,nav,cam,place,check}=await trafficScene(2);
+  const [coast,dream]=sim.cars;
+  const {Nav}=await load('world/nav');
+  nav.stops=Nav.prototype.stops;
+  sim.routes.pick=from=>sim.routes.choices(from).sort((a,b)=>b.dot-a.dot)[0];
+  for (const start of [21,38]) {
+    sim.clear();
+    place(coast,'sedan',5795,322,4,1,0);
+    place(dream,'suv',5755,12,5,1,2);
+    const x=-4014,z=309.5;
+    cam.position.set(x,coast.y+5,z);
+    let a=false,b=false,stopped=0;
+    for(let i=0;i<20*60 && !(a&&b);i++) {
+      sim.update(.05,start+i/20,x,z,cam,[]);
+      if (!a) check(coast);
+      if (!b) check(dream);
+      if (coast.x>-4007) a=true;
+      if (dream.z>318) b=true;
+      if (coast.red && !a && coast.v<.2) stopped=Math.max(stopped,coast.hs);
+    }
+    // 停止线在 332.19 米处，斜交路口车头需要提前给右侧驶入的车留出余量。
+    assert.ok(stopped>325 && stopped<328,'停车位置过于靠近交叉车道');
+    assert.ok(a && b,'两个方向都要驶出路口');
+  }
+});
+
+test('窄路腾空时按来到路口的先后放行，不能总由数组里靠前的车抢先',async ()=>{
+  const {sim,place}=await trafficScene(3);
+  const [straight,side,leaving]=sim.cars;
+  place(straight,'sedan',23204,32.95,0,-1);
+  place(side,'sedan',23284,7.15,0,-1);
+  place(leaving,'sedan',23204,11,4);
+  const gates=sim.junctions;
+  for (const c of [side,straight]) c.next=sim.routes.choices(c).find(t=>t.e===leaving.e);
+  const gap=(c,time)=>gates.limit(c,time,Infinity,Infinity,sim.cars);
+  gates.begin(0);
+  assert.ok(gap(side,0)<1 && gap(straight,0)<1,'窄路尚未腾空，两车都应等候');
+  leaving.on=false;
+  gates.begin(.05);
+  assert.ok(gap(straight,.05)<1,'虽先计算，后到的直行车仍应让行');
+  assert.equal(gap(side,.05),Infinity);
 });

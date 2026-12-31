@@ -33,6 +33,7 @@ export interface Car { on: boolean; type: CarType; color: number; e: Edge; dir: 
   next?: Turn;
   reversal?: Reversal;
   arcStep?: number;
+  entryInset?: number;
   bend?: Reversal | null;
   dodge?: Maneuver;
   makeRoom?: Car;
@@ -83,6 +84,7 @@ export class Traffic {
     this.local.length = 0;
     for (const c of this.cars) {
       c.on=c.red=c.queued=false;
+      c.entryInset=0;
       c.bend=c.reversal=c.next=c.body=c.rider=c.fallen=c.path=undefined;
       c.waiting=c.dodge=c.retry=c.makeRoom=c.hold=undefined;
     }
@@ -175,6 +177,12 @@ export class Traffic {
     return this.city.roadHeight(x,z,y) ?? y;
   }
 
+  /** 地图边缘截断的单向高架没有上游桥板，车辆从整车都能落在桥上的位置起步。 */
+  private startInset(e:Edge,dir:number,type:CarType) {
+    if (dir<0 || e.s0!==0 || !e.r.oneway || !e.r.deck?.[0]) return 0;
+    return this.nav.at(e.n0).some(id=>id!==e.id && this.nav.edges[id].r.kind<K.pedestrian) ? 0 : HL(type)+.15;
+  }
+
   private spawn(px: number, pz: number, cam: THREE.Camera, near: boolean) {
     const c = this.cars.find((k,i)=>i<this.n && !k.on);
     if (!c || !this.cand.length) return;
@@ -182,6 +190,7 @@ export class Traffic {
     if (!this.usable(r,c.type) || r.len<25 || circular(r)) return;
     const dir = r.oneway || Math.random()<.5 ? 1 : -1, s = e.s0+Math.random()*e.len;
     const remaining=dir>0 ? e.s1-s : s-e.s0;
+    if (s-e.s0<this.startInset(e,dir,c.type)) return;
     if (this.junctions.narrowEnd(e,dir) && this.cars.some(p=>p.on && (p.e===e || p.next?.e===e))) return;
     const speed=Math.min(carSpeed(r)*.5,c.type==='scooter' ? 5 : 12);
     if (remaining<HL(c.type)+4+speed*speed/7 || !this.routes.viable(e,dir,c.type)) return;
@@ -217,6 +226,7 @@ export class Traffic {
     c.bend = c.reversal = c.next = c.waiting = undefined;
     c.red=c.queued=false;
     c.dodge=c.retry=c.makeRoom=c.hold=undefined;
+    c.entryInset=0;
     c.steer = c.pedal = 0;
     // 槽位循环复用，已由玩家接管的车不能带着同一块号牌再次生成。
     while (this.solids?.parking.vacant(trafficSlot(c.plateKey))) c.plateKey+=this.max;
@@ -249,7 +259,29 @@ export class Traffic {
     const {e,dir} = next;
     c.e = e; c.dir = dir; c.s = dir>0 ? e.s0 : e.s1;
     c.lane = this.exitLane(next,c.off);
+    c.entryInset=this.turnInset(c,next);
     return true;
+  }
+
+  // 急右转时后轮比车头更靠近内侧路缘。起转前往车道内侧收，出弯再平顺回到车道中央。
+  private turnInset(c:Car,t:Turn) {
+    if (t.back || t.cross<=0 || t.dot>.42) return 0;
+    if (t.e.r.kind===K.service && !t.e.r.oneway && t.e.r.w<=5) return 1;
+    return c.type==='bus' ? .45 : c.type==='van' ? .75 : .85;
+  }
+
+  private target(c:Car,wide:boolean) {
+    const {e,s,dir}=c;
+    let off=c.off;
+    if (!c.next?.back && !c.bend) {
+      // 单车道支路的两向车辆共用一幅路。刚从路口拐进来时，先给车头外摆留出余量。
+      const bias=e.r.kind===K.service && !e.r.oneway && e.r.w<=5 ? .85 : c.entryInset;
+      if (bias) {
+        const d=dir>0 ? s-e.s0 : e.s1-s;
+        off-=bias*clamp((16-d/(c.type==='bus' ? 1.55 : 1))/7,0,1);
+      }
+    }
+    return this.nav.pose(e.r,s,dir,off,this.q,wide);
   }
 
   private preview: At = {x:0,z:0,y:0,ux:0,uz:0};
@@ -292,6 +324,12 @@ export class Traffic {
         }
       }
     }
+    const reserve=this.turnInset(c,next);
+    if (reserve) {
+      const shift=reserve*clamp((18-remain/(c.type==='bus' ? 1.55 : 1))/6,0,1);
+      q.x+=q.uz*shift;
+      q.z-=q.ux*shift;
+    }
     if (remain>=distance || next.dot<.9) return;
     // 宽路并入窄路时提前靠向保留的车道。外扩的新车道在通过接缝后再进入。
     const r = next.e.r, off = this.laneOff(r,this.closestLane(r,c.off,next.dir),false,next.dir);
@@ -304,10 +342,17 @@ export class Traffic {
   /** 右转内侧的两条车道线在节点之前就已相交。由两条切线和转弯半径算出入弯距离。 */
   private turnLead(c: Car, next: Turn) {
     if (next.dot>-.25 || Math.abs(next.cross)<.01 || next.back) return 0;
+    // 第一段急弯还没转过去，不能提前追逐下一段折返的出口。
+    if (c.e.len<22 && c.e.r.oneway) {
+      const h=this.nav.pose(c.e.r,c.s,c.dir,0,this.preview);
+      if (Math.sin(c.yaw)*h.ux+Math.cos(c.yaw)*h.uz<.55) return 0;
+    }
     const sc=c.type==='scooter', r=next.e.r;
     const off=this.laneOff(r,this.exitLane(next,c.off),sc,next.dir);
     const radius=sc ? 1.7 : c.type==='bus' ? 5.4 : c.type==='van' ? 4.1 : 3.4;
-    return Math.min(14,(off-c.off*next.dot)/next.cross+radius*Math.abs(next.cross)/(1+next.dot));
+    // 右转时进出两段都会向内收，按实际追踪线缩短提前量，防止从路口内角切过去。
+    const inset=next.cross>0 ? (sc ? 1.1 : Math.min(.5,this.turnInset(c,next))) : 0;
+    return Math.min(14,(off-c.off*next.dot)/next.cross+(radius-inset)*Math.abs(next.cross)/(1+next.dot));
   }
 
   private cornerSpeed(c: Car, q: At, curvature: number, speed: number) {
@@ -706,9 +751,38 @@ export class Traffic {
       v=Math.min(v,follow);
     }
     // 沿车道追一个前方目标点
-    let q = this.nav.pose(r,c.s,c.dir,c.off,this.q,long), guard = 0, extension = 0, exit = Infinity;
+    let q = this.target(c,long), guard = 0, extension = 0, exit = Infinity;
     const remaining=c.dir>0 ? c.e.s1-c.s : c.s-c.e.s0;
     if (c.bend===undefined) c.bend=this.turns.simpleBend(c.e,c.type,c.s) ?? null;
+    // 极短的几条连接道有时只围出一个比车身更小的三角形。路线若绕回原路，
+    // 在直道上完成掉头。真正通往支路的车仍然驶入支路。
+    if (c.next && !c.next.checked && !c.next.back && !r.oneway && !sc &&
+        c.e.len>=10 && c.next.e.len<4 && remaining>6) {
+      const first=c.next;
+      first.checked=true;
+      let link:Turn|undefined=first;
+      for (let n=0;n<4 && link && link.e.len<4 && !link.back;n++) {
+        const from:Pick<Car,'e'|'dir'|'lane'|'type'>={e:link.e,dir:link.dir,lane:this.exitLane(link,c.off),type:c.type};
+        // 回到入口节点时优先驶离，不要再随机绕一圈。
+        if (!link.after && (from.dir>0 ? from.e.n1 : from.e.n0)===(c.dir>0 ? c.e.n1 : c.e.n0)) {
+          link.after=this.routes.choices(from).find(t=>t.e===c.e && t.dir!==c.dir);
+        }
+        link=link.after ??= this.routes.pick(from);
+        if (link && link.e===c.e && link.dir!==c.dir) {
+          const plan=this.turns.plan(c.e,c.dir,c.type,c.lane);
+          if (plan) first.back={...plan,loop:true};
+          break;
+        }
+      }
+    }
+    if (c.type==='bus' && c.next && !c.next.checked && !c.next.back && c.next.e.len>18 &&
+        !c.bend && r.oneway && r.lanes>=2 && c.next.e.r.oneway && c.next.e.r.lanes>=2 && c.next.dot<.4) {
+      // 两条相反方向的直道以斜角相连时，短折线会把大掉头伪装成一次普通转弯。
+      const t=c.next;
+      t.checked=true;
+      if (c.e.len>18 && c.e.s1-c.hs>16)
+        t.back=this.turns.across(c.e,c.type,c.e.s1-7.5,t.e,t.e.s0+7.5,-t.cross,1.1);
+    }
     if (!c.bend && c.next && !c.next.checked && !c.next.back && c.next.e.len<11 && Math.abs(c.next.cross)>.5 && r.oneway) {
       const next=c.next;
       next.checked=true;
@@ -761,7 +835,7 @@ export class Traffic {
         aim=look;
         if (c.e.r!==old) c.off = this.laneOff(c.e.r,c.lane,sc,c.dir);
       }
-      q = this.nav.pose(c.e.r,c.s,c.dir,c.off,this.q,long);
+      q = this.target(c,long);
     }
     back=c.bend ?? c.next?.back;
     if (back) {

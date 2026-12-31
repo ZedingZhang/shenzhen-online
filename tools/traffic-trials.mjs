@@ -87,14 +87,16 @@ export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,Vehic
   function trial(a,b,lane,type,fps=20,dbg=false,through=false) {
     const {e,dir}=a, sc=type==='scooter', wide=type==='van'||type==='bus', ut=e===b.e && !b.terminal;
     const c=car, start=through ? {e,dir,lane,next:b,remain:e.len-.02,length:e.len-.02} : approach(e,dir,lane,type,b);
-    const {e:first,dir:d,remain}=start;
+    const {e:first,dir:d}=start;
+    const remain=Math.min(start.remain,first.len-traffic.startInset(first,d,type));
+    start.length-=start.remain-remain;
     const off=traffic.laneOff(first.r,start.lane,sc,d);
     const q=at(first,d,first.len-remain,off,wide), s=d>0 ? first.s1-remain : first.s0+remain;
     const y=traffic.yAt(q,q.x,q.z);
     const forward=at(first,d,first.len-remain+Math.min(8,remain-.01));
     const v=Math.min(q.ux*forward.ux+q.uz*forward.uz<.85 ? 3.4 : Infinity,carSpeed(first.r)*(through ? .65 : 1),type==='bus' ? 11 : sc ? 6 : 13,
       Math.sqrt(6.8*Math.max(0,remain-5)+8),Math.sqrt(6.8*Math.max(0,start.length-(ut ? 6 : 4))+(ut ? 0 : 8)));
-    Object.assign(c,{on:true,e:first,dir:d,off,bend:undefined,reversal:undefined,type,s,hs:s,lane:start.lane,stuck:0,
+    Object.assign(c,{on:true,e:first,dir:d,off,entryInset:0,bend:undefined,reversal:undefined,type,s,hs:s,lane:start.lane,stuck:0,
       x:q.x,z:q.z,y,v,yaw:Math.atan2(q.ux,q.uz),pitch:0,cap:1,next:b.terminal ? undefined : start.next,waiting:undefined,queued:false,damage:undefined,
       body:undefined,rider:undefined,dodge:undefined,makeRoom:undefined,hold:0,retry:0,red:false,scan:0,shift:0,aim:0,braking:false,steer:0});
     // 泊车带占用外缘时，从已经让开的道路中心一侧驶入，不把测试车辆直接放在临停车里。
@@ -104,7 +106,7 @@ export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,Vehic
       c.x+=q.uz*shift; c.z-=q.ux*shift; c.shift=c.aim=shift;
     }
     const debug=[];
-    let dist=0, reverse=false, away=0;
+    let dist=0, reverse=false, away=0, loop;
     function result(err,value) {
       return {err,fps,r:e.r.id,t:b.e.r.id,a:e.id,b:b.e.id,dir,d:b.dir,lane,x:round(c.x),z:round(c.z),y:round(c.y),
         type,dot:round(b.dot),through,reverse,ex:round(value),dist:round(dist),start:round(start.length),trace:dbg ? debug : undefined};
@@ -147,12 +149,20 @@ export function createTrials({city,nav,traffic,solids,barriers,VehicleBody,Vehic
         away+=ds;
         if (away>7 || (away>.8 && city.wet(c.x,c.z))) return result('offroad',away);
       } else away=0;
-      if (c.reversal) reverse=true;
+      if (c.reversal) {
+        reverse=true;
+        if (c.reversal.loop) loop={e:c.e,dir:-c.dir};
+      } else if (loop && c.e===loop.e && c.dir===loop.dir) {
+        // 极短的三角形路端共用同一块路面。检查掉头后确实驶回了来路。
+        const q=nav.pose(c.e.r,c.hs,c.dir,c.off,{},wide);
+        if (Math.hypot(c.x-q.x,c.z-q.z)<2 && Math.cos(c.yaw-Math.atan2(q.ux,q.uz))>.9 &&
+            Math.abs(c.v)>1) return result('',dist);
+      }
       else if (ut && c.dir===b.dir && c.e===b.e) {
         if (!reverse) return result('instant',dist);
         entered=true;
       }
-      if (entered && !c.reversal) {
+      if (entered && !c.reversal && !loop) {
         const progress=(c.hs-(c.dir>0 ? c.e.s0 : c.e.s1))*c.dir;
         const closest=nav.pose(c.e.r,c.hs,c.dir,c.off,{},wide);
         const delta=Math.hypot(c.x-closest.x,c.z-closest.z);
