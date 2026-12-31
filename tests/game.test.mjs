@@ -6176,3 +6176,25 @@ test('窄路腾空时按来到路口的先后放行，不能总由数组里靠�
   assert.ok(gap(straight,.05)<1,'虽先计算，后到的直行车仍应让行');
   assert.equal(gap(side,.05),Infinity);
 });
+
+test('孤立短路不生成反复掉头的车，附近无公交可走的道路也能生成其他车型',async t=>{
+  const {sim,cam,nav,city}=await trafficScene(8);
+  const random=Math.random;
+  t.after(()=>{ Math.random=random; });
+  Math.random=makeRng(4080);
+  const e=nav.edgesOf(1519)[0];
+  const {x,z}=nav.pose(e.r,e.s1-.1,1,0,{});
+  sim.density=1;
+  cam.position.set(x+3,city.ground(x,z)+6,z+6);
+  cam.lookAt(x,cam.position.y-3,z);
+  cam.updateMatrixWorld();
+  for (let i=0;i<80;i++) sim.update(.05,i/20,x,z,cam,[]);
+  assert.ok(sim.cand.some(u=>u===e),'仍应使用与路网相连的桥面');
+  assert.ok(sim.cand.every(u=>u.r.id!==1521),'ACC-11 两头都没有机动车出口');
+  assert.equal(sim.canSpawn('bus'),false);
+  assert.ok(!sim.cars[1].on && sim.cars.slice(2).some(c=>c.on),'公交车后面仍能生成其他车辆');
+  const main=nav.edgesOf(23254)[0];
+  const next=nav.pose(main.r,main.s0+1,1,0,{});
+  sim.candidates(next.x,next.z);
+  assert.equal(sim.canSpawn('bus'),true,'回到大路后应重新允许生成公交');
+});

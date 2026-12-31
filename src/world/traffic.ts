@@ -183,9 +183,37 @@ export class Traffic {
     return this.nav.at(e.n0).some(id=>id!==e.id && this.nav.edges[id].r.kind<K.pedestrian) ? 0 : HL(type)+.15;
   }
 
+  private spawnable = new Map<CarType,boolean>();
+  private candidates(px:number,pz:number) {
+    this.cand.length=0;
+    this.spawnable.clear();
+    for (const id of this.city.roadsIn(px-230,pz-230,px+230,pz+230)) {
+      const r=this.city.roads[id];
+      if (!this.usable(r,'sedan')) continue;
+      const w=r.kind<=3 ? 4 : r.kind===4 ? 3 : 1;
+      for (const e of this.nav.edgesOf(id)) {
+        // 两头都不连接机动车道的孤立路段没有目的地，生成的车只能原路反复掉头。
+        if (!r.oneway && [e.n0,e.n1].every(n=>this.nav.at(n).every(i=>
+          i===e.id || this.nav.edges[i].r.kind>=K.pedestrian))) continue;
+        for (let k=Math.ceil(e.len/40*w);k>0;k--) this.cand.push(e);
+      }
+    }
+  }
+
+  private canSpawn(type:CarType) {
+    // 支路没有公交线路、高速没有电动车道时，空闲车位不能堵住其他车型的生成。
+    let ok=this.spawnable.get(type);
+    if (ok===undefined) {
+      ok=this.cand.some(e=>e.r.len>=25 && this.usable(e.r,type) && !circular(e.r));
+      this.spawnable.set(type,ok);
+    }
+    return ok;
+  }
+
   private spawn(px: number, pz: number, cam: THREE.Camera, near: boolean) {
-    const c = this.cars.find((k,i)=>i<this.n && !k.on);
-    if (!c || !this.cand.length) return;
+    if (!this.cand.length) return;
+    const c = this.cars.find((k,i)=>i<this.n && !k.on && this.canSpawn(k.type));
+    if (!c) return;
     const e = this.cand[Math.floor(Math.random()*this.cand.length)], r = e.r;
     if (!this.usable(r,c.type) || r.len<25 || circular(r)) return;
     const dir = r.oneway || Math.random()<.5 ? 1 : -1, s = e.s0+Math.random()*e.len;
@@ -410,7 +438,11 @@ export class Traffic {
     const { people,cars } = this.contacts;
     people.length = cars.length = this.local.length = 0;
     for (const b of blocks) if (b.walker) people.push(b);
-    this.candT -= dt; if (this.candT <= 0) { this.candT = 1.2; this.cand = []; for (const id of this.city.roadsIn(px - 230, pz - 230, px + 230, pz + 230)) { const r = this.city.roads[id]; if (r.kind > 13 || r.kind === 8) continue; const w = r.kind <= 1 ? 4 : r.kind <= 3 ? 4 : r.kind === 4 ? 3 : 1; for (const e of this.nav.edgesOf(id)) for (let k = Math.ceil((e.len / 40) * w); k > 0; k--) this.cand.push(e); } }
+    this.candT-=dt;
+    if (this.candT<=0) {
+      this.candT=1.2;
+      this.candidates(px,pz);
+    }
     this.junctions.begin(clock);
     this.gaps.begin();
     this.grid.clear();
