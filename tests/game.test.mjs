@@ -5894,3 +5894,90 @@ test('平台配色的电动车带保温箱，通勤车不带，远近切换保�
     assert.ok(box>1.2 && plain<.9);
   }
 });
+
+test('学苑大道双车道排队掉头，外侧轿车为正在换挡的公交留出车尾空间',async ()=>{
+  for (const [fps,far] of [[60,0],[20,0],[30,70]]) {
+    const {sim,cam,place,check}=await trafficScene(2);
+    const [bus,car]=sim.cars;
+    place(bus,'bus',23254,551,1.3);
+    place(car,'sedan',23254,548,0,1,1);
+    car.stuck=3;
+    const x=bus.x+far,z=bus.z;
+    cam.position.set(x,bus.y+5,z);
+    let started=false;
+    for (let i=0;i<36*fps && !(car.dir<0 && car.x>2894);i++) {
+      sim.update(1/fps,i/fps,x,z,cam,[]);
+      check(bus); check(car);
+      if (bus.reversal) {
+        started=true;
+        assert.notEqual(car.dodge?.sign,1,'轿车在公交换挡时钻入了掉头区');
+      }
+    }
+    assert.ok(started && bus.dir<0 && car.dir<0 && car.x>2894,'公交和轿车都应完成掉头');
+  }
+});
+
+test('学苑大道附近窄路会车，前方有路树时不能只看车心就向路外急转',async ()=>{
+  for (const [fps,far] of [[20,0],[30,70]]) {
+    const {sim,cam,place,check}=await trafficScene(2);
+    const [a,b]=sim.cars;
+    sim.routes.pick=from=>sim.routes.choices(from).sort((p,q)=>q.dot-p.dot)[0];
+    // 对面车辆刚从临停车旁绕出。复现两车开始准备让行时的位置、前视里程与偏角。
+    place(a,'sedan',23285,87.09,4.97,-1);
+    place(b,'sedan',23285,83.45,5.09);
+    Object.assign(a,{s:82.89,x:2613.13,z:-6844.53,yaw:.05,shift:-.27});
+    Object.assign(b,{s:87.97,x:2615.37,z:-6840.06,yaw:-3.21,shift:.06});
+    const x=a.x+far,z=a.z;
+    cam.position.set(x,a.y+5,z);
+    for (let i=0;i<14*fps && a.z<-6828;i++) {
+      sim.update(1/fps,i/fps,x,z,cam,[]);
+      check(a); check(b);
+      assert.ok(a.x>2611.9,'车辆冲过路缘');
+    }
+    assert.ok(a.z>=-6828 && b.z<-6853,'车辆应完成会车并回到各自车道');
+  }
+});
+
+test('转入支路时，已在对向停止线外等灯的车不能挡住转弯车辆和后面的骑手',async ()=>{
+  const {sim,cam,nav,place,check}=await trafficScene(3);
+  const [a,b,rider]=sim.cars;
+  sim.routes.pick=from=>sim.routes.choices(from).sort((p,q)=>q.dot-p.dot)[0];
+  // 支路入口的实测姿态。车头尚未回正，沿当前朝向直行会对着红灯前的车辆。
+  place(a,'sedan',23204,27.9,0);
+  place(b,'sedan',23204,32.93,0,-1);
+  place(rider,'scooter',23204,23.54,.81);
+  Object.assign(a,{s:32.1,x:2728.53,z:-6874.37,yaw:1.03});
+  Object.assign(b,{s:28.81,x:2733.07,z:-6869.39,yaw:-3.13,red:true});
+  Object.assign(rider,{e:a.e,s:26.5,x:2729.09,z:-6878.74,yaw:.05});
+  nav.stops=r=>r.id===23204 ? [[30.53,-1]] : [];
+  const x=a.x,z=a.z;
+  cam.position.set(x,a.y+5,z);
+  for (let i=0;i<600 && rider.z<-6863;i++) {
+    sim.update(1/60,i/60,x,z,cam,[]);
+    check(a); check(b); check(rider);
+    assert.ok(b.red && Math.abs(b.z+6869.39)<.1,'对向车应保持停车');
+  }
+  assert.ok(a.z>-6859 && rider.z>=-6863,'转弯车辆与骑手应在当前相位内驶出路口');
+});
+
+test('多车道末端连续有车掉头时，邻道久候的厢式车也应有机会转入支路',async ()=>{
+  const {sim,cam,place,check}=await trafficScene(2);
+  const [van,suv]=sim.cars;
+  place(van,'van',23254,547.54,0);
+  place(suv,'suv',23254,544.55,0,1,1);
+  Object.assign(van,{s:553.02,x:2884.45,z:-6904.30,yaw:-1.57,stuck:10});
+  Object.assign(suv,{s:549.12,x:2884.33,z:-6907.55,yaw:-1.57,stuck:4.97});
+  const x=van.x,z=van.z;
+  cam.position.set(x,van.y+5,z);
+  let through=false,turned=false;
+  for (let i=0;i<20*60 && !(suv.dir<0 && suv.x>2894);i++) {
+    sim.update(1/60,i/60,x,z,cam,[]);
+    check(van); check(suv);
+    if (van.e.r.id===23205) through=true;
+    if (suv.reversal) {
+      assert.ok(through,'掉头车辆应先让久候的邻道车辆通过');
+      turned=true;
+    }
+  }
+  assert.ok(through && turned && suv.dir<0 && suv.x>2894,'厢式车和 SUV 都应驶离');
+});

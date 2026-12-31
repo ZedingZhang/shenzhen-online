@@ -3,6 +3,7 @@ import { boxContact, sweptBoxes, Contact, type Box } from './collision';
 import { TRAFFIC_SIZE } from './vehicleSize';
 import type { Block, Car } from './traffic';
 import { VehicleBody, VehicleContacts } from './vehiclePhysics';
+import type { At } from './nav';
 import type { Solids } from './solids';
 import { Surf, type City } from './city';
 
@@ -65,6 +66,13 @@ export class TrafficGaps {
           if (dot<-.65 && side>aligned && gap<.6) continue;
           // 停在交叉口外的对向车只露出一点车角时，慢行并借本向车道的余宽通过。
           if (dot<-.9 && p.red && side>aligned-.35 && !p.reversal) speed=1.1;
+          // 车头还没从转弯中回正时，沿当前航向会指向对面停止线。若对方停在回程车道，
+          // 按出口方向量横距，允许继续沿弧线低速驶出。每步仍核对两车四角。
+          if (p.red && !swinging && !p.dodge && Math.abs(p.v)<.2 && p.e===c.e && p.dir!==c.dir &&
+              dot<0 && Math.abs(dx*vz-dz*vx)>aligned+.3) {
+            gap=Math.max(gap,2.75);
+            speed=0;
+          }
         } else {
           if (Math.abs(cross)<.05 || p.v<.4) continue;
           const a1=(dx*vz-dz*vx)/cross, b1=l/cross;
@@ -102,11 +110,17 @@ export class TrafficGaps {
   }
   /** 两辆车在狭窄路口互相挡住时，只沿已经用车身四角试过的短弧慢行。
    * 优先让已经驶入路口的车继续，无法前进才倒车给另一辆让出空间。 */
-  resolve(c:Car,p:Car,wish:number,nearby:Block[],city:City,solids?:Solids,backing=false,aim?:{x:number;z:number}) {
+  resolve(c:Car,p:Car,wish:number,nearby:Block[],city:City,solids?:Solids,backing=false,aim?:At) {
     if (!p.on || p.fallen || p.dodge || Math.abs(p.v)>.45) return;
     const ux=Math.sin(c.yaw),uz=Math.cos(c.yaw), vx=Math.sin(p.yaw),vz=Math.cos(p.yaw);
     const x=p.x-c.x, z=p.z-c.z, dot=ux*vx+uz*vz;
     const forward=ux*x+uz*z, side=x*uz-z*ux;
+    // 同向车换挡或起步时会短暂停住。此时前挪会占住它下一段圆弧，尤其是公交的车尾。
+    // 只有车身已挡住它时才退让，其他车在掉头区外等候。
+    if (p.reversal && c.e===p.e && c.dir===p.dir) {
+      if (p.waiting!==c && !backing) return;
+      backing=true;
+    }
     if (!backing && p.red && dot>.5) return;
     if (!backing && p.waiting!==c && !p.reversal) {
       let q=p.waiting;
@@ -118,6 +132,9 @@ export class TrafficGaps {
     const before=aim ? Math.hypot(aim.x-c.x,aim.z-c.z) : 0;
     const aligned=aim ? ((aim.x-c.x)*ux+(aim.z-c.z)*uz)/Math.max(.1,before) : 1;
     const outside=city.roadHeight(c.x,c.z,c.y)===null && city.surface(c.x,c.z)!==Surf.Road;
+    // 窄路会车时，车心暂时还在路面内，车头可能已经指向路树或临停车的后面。
+    const [hl,hw]=TRAFFIC_SIZE[c.type];
+    const passing=aim && p.e===c.e && p.dir!==c.dir && ux*aim.ux+uz*aim.uz>.9;
     const trial=(sign:number,k:number)=>{
       let x=c.x,z=c.z;
       // 起步时一帧只走几毫米。若首个 10 厘米采样点已越过相邻车角，直接采用这条弧会一直原地重试。
@@ -133,6 +150,10 @@ export class TrafficGaps {
           if (!outside && h===null && city.raster.has(city.tileOf(x,z)) && city.surface(x,z)!==Surf.Road) return i-1;
           if (aim && sign>0) {
             const dx=aim.x-x,dz=aim.z-z,d=Math.hypot(dx,dz);
+            if (passing) {
+              const nose=dz*aim.ux-dx*aim.uz-c.off+hl*(Math.sin(a)*aim.uz-Math.cos(a)*aim.ux);
+              if (Math.abs(nose)+hw>c.e.r.w/2+.15) return i-1;
+            }
             if (d>before+.12 || dx*Math.sin(a)+dz*Math.cos(a)<d*(Math.min(.65,aligned)-.14)) return i-1;
           }
         }

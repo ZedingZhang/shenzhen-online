@@ -78,7 +78,21 @@ export class TrafficJunctions {
 
   /** 返回车头到等候点的距离。已进入的车辆优先清空路口，沿主路的同向直行车可连续通过。 */
   limit(c:Car,clock:number,signal:number,lead:number,cars:Car[]) {
-    if (this.active.has(c) || !c.next || c.next.back || c.bend) return Infinity;
+    if (this.active.has(c) || !c.next || c.bend) return Infinity;
+    if (c.next.back) {
+      // 多车道路端有时还接了一条小车能通行的支路。连续掉头会一直占用邻道，
+      // 让已经停在掉头区外的下一辆车稍候，给并排久候的车一个驶离的空档。
+      const back=c.next.back, left=(back.s-c.hs)*c.dir;
+      if (!back.resume && c.v<.35 && left>TRAFFIC_SIZE[c.type][0]+1 && left<18) {
+        for (const p of cars) {
+          if (!p.on || p.e!==c.e || p.dir!==c.dir || p.lane===c.lane || !p.next ||
+              p.next.back || p.reversal || p.bend || p.red || p.stuck<6 || p.fallen) continue;
+          const delta=(p.hs-c.hs)*c.dir;
+          if (delta>-3 && delta<10) return 0;
+        }
+      }
+      return Infinity;
+    }
     const node=c.dir>0 ? c.e.n1 : c.e.n0, zone=this.at(node);
     if (!zone || zone.gates.has(c.dir>0 ? c.e.n0 : c.e.n1)) return Infinity;
     const p=zone.gates.get(node)!;

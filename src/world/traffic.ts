@@ -859,7 +859,9 @@ export class Traffic {
     } else c.stuck = Math.max(0,c.stuck-dt*3);
     c.honk -= dt;
     c.retry=Math.max(0,(c.retry ?? 0)-dt);
-    if (!c.makeRoom && c.stuck>.75 && (obstacle || c.waiting) && !c.retry && !c.hold && !c.queued && (!back || Math.hypot(c.x-back.x,c.z-back.z)>4.5)) {
+    const yielding=c.waiting?.reversal && c.waiting.waiting===c && c.waiting.e===c.e && c.waiting.dir===c.dir;
+    if (!c.makeRoom && c.stuck>.75 && (obstacle || c.waiting) && !c.retry && !c.hold && !c.queued &&
+        (yielding || !back || Math.hypot(c.x-back.x,c.z-back.z)>4.5)) {
       c.dodge=this.gaps.resolve(c,obstacle ? c : c.waiting!,curve,this.around(c.x,c.z,1),this.city,this.solids,obstacle,q);
       c.retry=.45;
     }
