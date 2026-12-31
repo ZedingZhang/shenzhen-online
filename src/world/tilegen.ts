@@ -674,7 +674,7 @@ function roadMarks(city: City,m: Marks,r: Road,x0: number,z0: number,x1: number,
 // ================================================================ 桥面
 export interface DeckOut {
   deck: Mesh | null; rail: Mesh | null; marks: Mesh | null; wear: Mesh | null;
-  /** 每段混凝土防撞墙的中心线两端（世界坐标 xyz）、半厚和高度。 */
+  /** 防撞墙、扶手和桥墩的中心线两端（世界坐标 xyz）、半厚和高度。 */
   barriers: Float32Array;
 }
 /** 一片区域里的所有桥、匝道和天桥，常驻显示 */
@@ -797,6 +797,7 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
           railCuts(city,seg,p,q,cuts);
           visible(cuts,(a,b)=>{
             const u = at(a), w = at(b);
+            barriers.push(...u,...w,.045,1.1);
             const v = rail.count;
             for (const [pt,t,h] of [[u,a,0],[w,b,0],[w,b,1],[u,a,1]] as const) {
               rail.v(pt[0]-ox,pt[1]+1.1*h,pt[2]-oz,nx*s,0,nz*s);
@@ -812,8 +813,11 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
         const t = (q*span-run)/L, x = ax+(bx-ax)*t, z = az+(bz-az)*t, top = ya+(yb-ya)*t-th, g = city.ground(x,z);
         if (top-g<2.6 || steps) continue;
         const width = car ? Math.min(2.2,r.w*.22) : .7;
-        if (city.blocksPier(x,z,g,top,width*.65)) continue;
-        pillar(quad,x,z,g-1.5,top,width,car ? 1.5 : .7,Math.atan2(nx,nz));
+        const depth = car ? 1.5 : .7, radius = Math.hypot(width,depth)/1.6;
+        if (city.blocksPier(x,z,g,top,radius) || blocksTraffic(city,x,g,z,top-g,radius)) continue;
+        const dx = nx*width/1.6, dz = nz*width/1.6;
+        barriers.push(x-dx,g-1.5,z-dz,x+dx,g-1.5,z+dz,depth/1.6,top-g+1.5);
+        pillar(quad,x,z,g-1.5,top,width,depth,Math.atan2(nx,nz));
       }
       run += L;
     }
@@ -908,7 +912,7 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
       continue;
     }
     if (r.kind >= CAR_KINDS) { // 步道边的长椅与庭院灯
-      if (r.kind === K.steps || r.len < 40) continue; walk(r, 27, 9, (x, z, ux, uz, i) => { const s = i % 2 ? 1 : -1, px = x - uz * s * (r.w / 2 + 0.7), pz = z + ux * s * (r.w / 2 + 0.7), q = S(px, pz); if (!In(px, pz) || (q !== Surf.Grass && q !== Surf.Wood)) return; if (i % 3 === 0) P.bench.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); else P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 1); }); continue;
+      if (r.kind === K.steps || r.kind===K.track || r.len < 40) continue; walk(r, 27, 9, (x, z, ux, uz, i) => { const s = i % 2 ? 1 : -1, px = x - uz * s * (r.w / 2 + 0.7), pz = z + ux * s * (r.w / 2 + 0.7), q = S(px, pz); if (!In(px, pz) || (q !== Surf.Grass && q !== Surf.Wood)) return; if (i % 3 === 0) P.bench.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); else P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 1); }); continue;
     }
     if (r.kind !== K.service) roadMarks(city, m, r, ox, oz, x1, z1);
     roadWear(city, wear, r, ox, oz, x1, z1);
@@ -923,7 +927,7 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
           const dx = r.p[i]-r.p[i-2], dz = r.p[i+1]-r.p[i-1], L = Math.hypot(dx,dz);
           if (at<s+L) {
             if (r.deck?.[i/2-1]) break;
-            const t = (at-s)/L, ux = dx/L*dir, uz = dz/L*dir, e = side+.5;
+            const t = (at-s)/L, ux = dx/L*dir, uz = dz/L*dir, e = side+1.15;
             const px = r.p[i-2]+dx*t-uz*e, pz = r.p[i-1]+dz*t+ux*e;
             if (In(px,pz) && S(px,pz)!==Surf.Road && free(px,pz,.3))
               P.light.push(px-ox,y(px,pz),pz-oz,Math.atan2(-ux,-uz),Math.abs(ux)>Math.abs(uz) ? 0 : 1);
@@ -938,7 +942,20 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
       const kind = [1, 0, 2, 3, 1, 0][Math.floor(hash2(r.name ? r.name.length * 7 + r.name.charCodeAt(0) : r.id, 5) * 6)], gap = kind === 2 ? 8 : 9.5;
       walk(r, gap, 4, (x, z, ux, uz, i, at) => { for (const s of [-1, 1]) { const e = side + 1.35 + (r.kind > 4 ? -0.2 : 0), px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 3) || !(q === Surf.Walk || q === Surf.Median) || !free(px, pz, 1.6)) continue; if (hash2(r.id, i * 2 + s) < 0.12) continue; tree(px, pz, (big ? 0.95 : 0.74) + rnd() * 0.25, q === Surf.Median ? (kind === 1 ? 0 : kind) : kind); } });
       walk(r, big ? 34 : 28, 13, (x, z, ux, uz, i, at) => { for (const s of r.oneway || !big ? [i % 2 && !r.oneway ? -1 : 1] : [-1, 1]) { const e = side + 0.6, px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 1) || q === Surf.Road || q === Surf.Sea || q === Surf.Water || !free(px, pz, 0.4)) continue; P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); if (i % 3 === 1) P.bin.push(px + ux * 1.4 - ox, y(px, pz), pz + uz * 1.4 - oz, Math.atan2(uz * s, -ux * s), 0); } });
-      if (r.kind >= 5) walk(r, 6.4, 5, (x, z, ux, uz, i, at) => { if (r.w < 6 || lone(at, 6) || hash2(r.id, i + 900) > 0.33) return; const s = hash2(r.id, i + 77) < 0.5 || r.oneway ? 1 : -1, e = side - 1.05, px = x - uz * s * e, pz = z + ux * s * e; if (In(px, pz) && S(px, pz) === Surf.Road) park(px,pz,0,Math.atan2(ux*s,uz*s),Math.floor(hash2(i,r.id)*1000),r); });
+      if (r.kind>=5 && r.w>=6) walk(r,6.4,5,(x,z,ux,uz,i,at)=>{
+        if (lone(at,8) || hash2(r.id,i+900)>.33) return;
+        const s=hash2(r.id,i+77)<.5 || r.oneway ? 1 : -1;
+        // 双向窄路不在很短的距离内交错放车。只去掉冲突车位，保留其他车位和存档坐标。
+        if (!r.oneway && r.w<8.5 && s===(hash2(r.id,713)<.5 ? 1 : -1)) {
+          for (const d of [-2,-1,1,2]) {
+            const j=i+d, a=at+6.4*d;
+            if (j>=0 && a<r.len-2.5 && !lone(a,8) && hash2(r.id,j+900)<=.33 &&
+                (hash2(r.id,j+77)<.5 ? 1 : -1)!==s) return;
+          }
+        }
+        const e=side-1.05, px=x-uz*s*e, pz=z+ux*s*e;
+        if (In(px,pz) && S(px,pz)===Surf.Road) park(px,pz,0,Math.atan2(ux*s,uz*s),Math.floor(hash2(i,r.id)*1000),r);
+      });
       if (r.kind >= 2 && r.kind <= 4 && r.len > 160) { const at = r.len * 0.5; let s = 0; for (let i = 2; i < r.p.length; i += 2) { const dx = r.p[i] - r.p[i - 2], dz = r.p[i + 1] - r.p[i - 1], L = Math.hypot(dx, dz); if (at < s + L) { const t = (at - s) / L, ux = dx / L, uz = dz / L, e = side + 2.1, px = r.p[i - 2] + dx * t - uz * e, pz = r.p[i - 1] + dz * t + ux * e; if (In(px, pz) && S(px, pz) === Surf.Walk && free(px, pz, 2.5) && !r.deck?.[i/2-1]) P.stop.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); break; } s += L; } }
       if (r.kind <= 4) lights();
     }

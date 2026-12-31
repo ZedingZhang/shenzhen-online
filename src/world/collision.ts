@@ -52,6 +52,25 @@ function edgeCenter(a: Box, nx: number, nz: number) {
     - (Math.abs(forward) < .02 ? 0 : Math.sign(forward)*a.hl*side);
 }
 
+/** 高速交会时，帧首和帧尾都可能分开，四条分离轴同时重叠的那段时间才是真正的碰撞。
+ * 车身按本步的朝向平移，vx、vz 为相对位移，时间范围为 0 到 1。 */
+export function sweptBoxes(a: Box, b: Box, vx: number, vz: number) {
+  const x=a.x-b.x, z=a.z-b.z;
+  const c=Math.abs(a.ux*b.ux+a.uz*b.uz), s=Math.abs(a.ux*b.uz-a.uz*b.ux);
+  let enter=0, leave=1;
+  function overlap(d:number,v:number,r:number) {
+    if (Math.abs(v)<1e-9) return Math.abs(d)<r;
+    const middle=-d/v, half=r/Math.abs(v);
+    enter=Math.max(enter,middle-half);
+    leave=Math.min(leave,middle+half);
+    return enter<leave;
+  }
+  return overlap(x*a.ux+z*a.uz,vx*a.ux+vz*a.uz,a.hl+c*b.hl+s*b.hw) &&
+    overlap(x*a.uz-z*a.ux,vx*a.uz-vz*a.ux,a.hw+c*b.hw+s*b.hl) &&
+    overlap(x*b.ux+z*b.uz,vx*b.ux+vz*b.uz,b.hl+c*a.hl+s*a.hw) &&
+    overlap(x*b.uz-z*b.ux,vx*b.uz-vz*b.ux,b.hw+c*a.hw+s*a.hl);
+}
+
 /** 四条分离轴中选最小分离向量。仅检查停车位时不必计算接触点。 */
 export function boxContact(a: Box, b: Box, hit?: Contact) {
   const dx = a.x-b.x, dz = a.z-b.z;

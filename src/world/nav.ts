@@ -89,7 +89,8 @@ export class Nav {
       for (let k = 0; k < r.n.length; k += 2) { this.nx[r.n[k + 1]] = r.p[r.n[k] * 2]; this.nz[r.n[k + 1]] = r.p[r.n[k] * 2 + 1]; }
     } this.first[city.roads.length] = this.edges.length;
   }
-  private cumOf(r: Road) { let c = this.cum[r.id]; if (!c) { c = new Float32Array(r.p.length / 2); for (let i = 1; i < c.length; i++) c[i] = c[i - 1] + Math.hypot(r.p[i * 2] - r.p[i * 2 - 2], r.p[i * 2 + 1] - r.p[i * 2 - 1]); this.cum[r.id] = c; } return c; }
+  /** 道路顶点的沿线里程，供车流识别节点之间的回头弯。 */
+  cumOf(r: Road) { let c = this.cum[r.id]; if (!c) { c = new Float32Array(r.p.length / 2); for (let i = 1; i < c.length; i++) c[i] = c[i - 1] + Math.hypot(r.p[i * 2] - r.p[i * 2 - 2], r.p[i * 2 + 1] - r.p[i * 2 - 1]); this.cum[r.id] = c; } return c; }
   /** 从最近道路上的投影恢复到对应边和沿路里程。 */
   edgeAt(q: { r: Road; i: number; t: number }) {
     const c = this.cumOf(q.r), s = c[q.i]+(c[q.i+1]-c[q.i])*q.t;

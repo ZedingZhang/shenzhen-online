@@ -4,7 +4,7 @@ import { clamp } from '../util/math';
 import { boxContact, circleContact, Contact, type Box } from './collision';
 import { followSaddle, unbalance } from './riderPhysics';
 import { advanceWalker, hitWalker, separateRider, walkerContact, type Walker } from './pedestrianPhysics';
-import { BUS_AXLES, CAR_AXLES, CAR_MASS, CAR_SIZE, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
+import { BUS_AXLES, CAR_AXLES, CAR_MASS, CAR_SIZE, TRAFFIC_SIZE, VAN_AXLES, wheelPlane, type CarType } from './vehicleSize';
 import { streetType, type StreetCar } from './parking';
 import { inRing, outsideMap, Style, type Building, type City } from './city';
 import type { Solids } from './solids';
@@ -32,6 +32,11 @@ export class VehicleBody implements Box {
   face(yaw: number) {
     this.yaw = yaw;
     this.ux = Math.sin(yaw); this.uz = Math.cos(yaw);
+  }
+  setTraffic(type: CarType, p: Position, yaw: number, speed: number) {
+    this.set(type,p,yaw,speed);
+    this.hw=TRAFFIC_SIZE[type][1];
+    return this;
   }
   set(type: CarType, p: Position, yaw: number, speed: number, lateral = 0, omega = 0) {
     this.rider = undefined;

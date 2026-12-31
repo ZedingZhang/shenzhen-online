@@ -11,6 +11,10 @@ export const CAR_SIZE: Record<CarType,[halfLength:number,halfWidth:number,height
   van: [2.7,.98,2.1],
   scooter: [.9,.32,1.2],
 };
+/** 骑行中的避让和近场碰撞都要算入车把与骑手。静置车体和渲染仍使用裸车尺寸。 */
+export const TRAFFIC_SIZE: typeof CAR_SIZE = {
+  ...CAR_SIZE, scooter: [CAR_SIZE.scooter[0],.42,CAR_SIZE.scooter[2]],
+};
 export const parkedType = (code: number) => code < 560 ? 'sedan' : code < 920 ? 'suv' : 'van';
 
 /** 车辆局部坐标，+Z 向前，+X 向左。面包车前后轴到模型原点的距离不同。 */

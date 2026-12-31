@@ -3,7 +3,7 @@ import { CAR_KINDS, Cells, K, type City, type Road } from './city';
 import { deckHeight, lineOffset, type Point } from './roadShape';
 import { CAR_SIZE } from './vehicleSize';
 
-type Strip = { r: Road; i: number };
+type Strip = { r: Road; i: number; before: number; after: number };
 export type Interval = [number,number];
 const grids = new WeakMap<City,Cells<Strip>>();
 
@@ -14,13 +14,33 @@ function strips(city: City) {
   let grid = grids.get(city);
   if (grid) return grid;
   grid = new Cells<Strip>(40);
+  // 路端、机动车道相交处和急弯都要给车头外摆留出空间。沿折线量距，避免误伤平行支路。
+  const degree=new Uint16Array(city.nodeCount);
   for (const r of city.roads) if (r.kind<CAR_KINDS) {
-    const p = r.p;
+    for (let j=0;j<r.n.length;j+=2) degree[r.n[j+1]]+=r.n[j]===0 || r.n[j]===r.p.length/2-1 ? 1 : 2;
+  }
+  for (const r of city.roads) if (r.kind<CAR_KINDS) {
+    const p = r.p, dist=new Float32Array(p.length/2), bends=new Set<number>();
+    for (let j=0;j<r.n.length;j+=2) if (degree[r.n[j+1]]>=3) bends.add(r.n[j]);
+    for (let i=1;i<dist.length;i++) {
+      const k=i*2, dx=p[k]-p[k-2], dz=p[k+1]-p[k-1], length=Math.hypot(dx,dz);
+      dist[i]=dist[i-1]+length;
+      if (i<2) continue;
+      const x=p[k-2]-p[k-4], z=p[k-1]-p[k-3];
+      if (dx*x+dz*z<.94*length*Math.hypot(x,z)) bends.add(i-1);
+    }
+    let a=0,b=0;
     for (let k=0; k+3<p.length; k+=2) {
+      const i=k/2;
+      if (i===b) {
+        a=b++;
+        while (b<dist.length-1 && !bends.has(b)) b++;
+      }
+      const before=dist[i]-dist[a], after=dist[b]-dist[i+1];
       // 道路端点以外也有半个车长和街具的占地。精确相交仍按原路宽计算。
       const pad = extent(r,k/2)+CAR_SIZE.bus[0]+3;
       grid.add([Math.min(p[k],p[k+2])-pad,Math.min(p[k+1],p[k+3])-pad,
-        Math.max(p[k],p[k+2])+pad,Math.max(p[k+1],p[k+3])+pad],{r,i:k/2});
+        Math.max(p[k],p[k+2])+pad,Math.max(p[k+1],p[k+3])+pad],{r,i,before,after});
     }
   }
   grids.set(city,grid);
@@ -32,7 +52,7 @@ function strips(city: City) {
 export function blocksTraffic(city: City, x: number, y: number, z: number, height: number,
     hw: number, hl = 0, yaw = 0, parking?: Road) {
   const ox = Math.sin(yaw), oz = Math.cos(yaw);
-  for (const {r,i} of strips(city).at(x,z)) {
+  for (const {r,i,before,after} of strips(city).at(x,z)) {
     const k = i*2, p = r.p, s = r.side!, dx = p[k+2]-p[k], dz = p[k+3]-p[k+1];
     const px = x-p[k], pz = z-p[k+1], len = Math.sqrt(dx*dx+dz*dz);
     if (len<.01) continue;
@@ -52,7 +72,12 @@ export function blocksTraffic(city: City, x: number, y: number, z: number, heigh
     const swing = Math.max(Math.abs(ux*s[k+1]-uz*s[k]),Math.abs(ux*s[k+3]-uz*s[k+2]));
     const extra = r.oneway && lanes===1 && r.shoulder ?
       Math.max(Math.abs(r.shoulder[k+1]-r.shoulder[k]),Math.abs(r.shoulder[k+3]-r.shoulder[k+2]))/2 : 0;
-    if (across>side+swing*off+extra) continue;
+    const corner=Math.min(before+along,after+len-along);
+    // 路侧小物体也可能勾到转弯公交的前角。两轮车沿窄车道右侧行驶，不能只算车道中线。
+    const curbSpace=r.w/2+(hl ? hl*sin+hw*dot : hw);
+    const shoulder=r.kind<=K.tertiary && corner<14 ? .9 : 0;
+    const street=parking || hl>1.5 ? 0 : curbSpace+shoulder;
+    if (across>Math.max(side+swing*off+extra,street) && !(curb && corner<14 && across<curbSpace)) continue;
     const span = r.spans?.[i], t = Math.max(0,Math.min(1,along/len));
     const floor = span ? span.a[1]+(span.b[1]-span.a[1])*t : city.ground(x,z);
     if (y+height>=floor-.45 && y<=floor+tall+.35) return true;

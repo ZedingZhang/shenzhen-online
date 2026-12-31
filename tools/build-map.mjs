@@ -11,6 +11,7 @@ import { spaceWalks } from './walkways.mjs';
 import { assignLanes, taggedLanes } from './road-lanes.mjs';
 import { groundShoulders, lineOffset, prepareRoads } from '../src/world/roadShape.ts';
 import { clearStreetFronts, openStreetPassages, sidewalkWidth } from './street-fronts.mjs';
+import { moveEntrances } from './metro-clearance.mjs';
 import { proj, TILE, CELL, X0, Z0, X1, Z1, NX, NZ, GW, GH, readPng, writePng, fillRings, toC, fromC, inter, diff, union, evenOdd, offsetLines, offsetPolys, toPolys, area, centroid, inRing, bbox, simplify, simplifyRing, Grid, hash } from './lib.mjs';
 
 const t00 = Date.now(), log = (...a) => console.log(((Date.now() - t00) / 1000).toFixed(1).padStart(6) + 's', ...a);
@@ -270,8 +271,51 @@ function bridgeSections() {
   return sections;
 }
 fitJunctions(roads,bridgeSections(),hAt);
+// 有些平面道路在两个界内节点之间绕出了地图。保留每一段界内道路，
+// 在边缘留出车身和掉头空间。等已有桥梯、道路和节点编号确定后，再追加分段与断点。
+function splitAtBounds(cars) {
+  const inset=cars ? 6 : 1.5;
+  const inside=([x,z])=>x>X0+inset && x<X1-inset && z>Z0+inset && z<Z1-inset;
+  const limit=(v,d,min,max)=>d>0 ? (max-inset-v)/d : d<0 ? (min+inset-v)/d : Infinity;
+  for (let id=0,n=roads.length;id<n;id++) {
+    const r=roads[id];
+    if (Boolean(r.car)!==cars || r.bridge || r.hi || r.flat || r.p.every(inside)) continue;
+    // 步道让开桥墩后可能增加了折点，路口索引和人行道的独立端点以调整后的表为准。
+    const ids=new Map(), original=roadNodes.get(r);
+    for (let k=0;k<original.length;k+=2) ids.set(r.n[original[k]],original[k+1]);
+    let first=true;
+    for (let i=0;i<r.p.length;) {
+      if (!inside(r.p[i])) { i++; continue; }
+      const start=i;
+      while (i<r.p.length && inside(r.p[i])) i++;
+      const p=r.p.slice(start,i), nodes=r.n.slice(start,i);
+      for (const head of [true,false]) {
+        const j=head ? start : i-1, outside=r.p[head ? start-1 : i];
+        if (!outside) continue;
+        const [x,z]=r.p[j], dx=outside[0]-x, dz=outside[1]-z;
+        const t=Math.min(limit(x,dx,X0,X1),limit(z,dz,Z0,Z1));
+        if (t*Math.hypot(dx,dz)<.3) continue;
+        const point=[x+dx*t,z+dz*t];
+        if (head) { p.unshift(point); nodes.unshift(Symbol()); }
+        else { p.push(point); nodes.push(Symbol()); }
+      }
+      if (p.length<2) continue;
+      const part={...r,p,n:nodes,up:p.map(()=>0),y:p.map(q=>hAt(...q))}, nn=[];
+      nodes.forEach((key,j)=>{
+        if (ids.has(key)) nn.push(j,ids.get(key));
+        else if (j===0 || j===nodes.length-1) nn.push(j,ni(key));
+      });
+      roadNodes.set(part,nn);
+      if (first) roads[id]=part;
+      else roads.push(part);
+      first=false;
+    }
+  }
+}
+spaceWalks(roads,bridgeSections(),roadNodes,hAt);
+splitAtBounds(true);
+splitAtBounds(false);
 const sections = bridgeSections(), landings = new Grid(TILE), rampEnds = new Set();
-spaceWalks(roads,sections,roadNodes,hAt);
 const terrain = Int16Array.from(H,v=>Math.round(v*50));
 fitShoulders(sections,(x,z)=>hAt(x,z,terrain)/50);
 /** 切成贴地段和架空段 */
@@ -534,4 +578,5 @@ const landmarks = Object.fromEntries([[529272473, 'spring'], [264187661, 'eiffel
 const json = { v: 1, bounds: [X0, Z0, X1, Z1], tile: TILE, cell: CELL, nx: NX, nz: NZ, kinds: KINDS, strings, buildings: outB, roads: outR, nodes: nid.size, decks: outD, stations, lines: LINES.map(([n, c, s]) => [n, c, s.split(' ').filter((q) => stations.some((t) => t.name === q))]), pois, places, border, trees, landmarks };
 log('退让车行道及人行道的建筑',clearStreetFronts(json));
 log('补足车道净空的建筑',openStreetPassages(json,hAt,roadSides));
+log('退让车流的地铁口',await moveEntrances(json,terrain));
 fs.writeFileSync(new URL('city.json', OUT), JSON.stringify(json)); log('city.json', (fs.statSync(new URL('city.json', OUT)).size / 1e6).toFixed(1) + 'MB，完成');

@@ -118,7 +118,7 @@ export class City {
       if (b[0]===Style.Canopy || b[2]>30) this.roofs.add(box,this.buildings[id]);
     });
     j.roads.forEach((r, id) => {
-      const p = un(r[6]); let len = 0; for (let i = 2; i < p.length; i += 2) { const ax = p[i - 2], az = p[i - 1], bx = p[i], bz = p[i + 1], e = r[3] / 20 + 1; len += Math.hypot(bx - ax, bz - az); if (r[0] < 20) this.rGrid.add([Math.min(ax, bx) - e, Math.min(az, bz) - e, Math.max(ax, bx) + e, Math.max(az, bz) + e], id); }
+      const p = un(r[6]); let len = 0; for (let i = 2; i < p.length; i += 2) { const ax = p[i - 2], az = p[i - 1], bx = p[i], bz = p[i + 1], e = r[3] / 20 + 1; len += Math.hypot(bx - ax, bz - az); this.rGrid.add([Math.min(ax, bx) - e, Math.min(az, bz) - e, Math.max(ax, bx) + e, Math.max(az, bz) + e], id); }
       this.roads.push({ id, kind: r[0], name: S(r[1]), lanes: r[2], ahead: r[4] >> 4 || undefined, w: r[3] / 10, oneway: !!(r[4] & 1), crossing: !!(r[4] & 2), raised: !!(r[4] & 4), sidewalk: !!(r[4] & 8), n: r[5], p, y: r[7] ? Float32Array.from(r[7], (v) => v / 10) : null, len });
     });
     this.decks = j.decks.map(([road, a, b, water]) => ({ road, a, b, water }));
@@ -386,6 +386,13 @@ export class City {
       }
     }
     return best;
+  }
+  /** 站口的正门朝向街道。摆放模型、离线退让和碰撞检查共用这个姿态。 */
+  metroEntrance(x: number, z: number) {
+    const r = this.nearestRoad(x,z,70);
+    let yaw = r ? Math.atan2(r.uz,-r.ux) : 0;
+    if (r && (r.x-x)*r.uz-(r.z-z)*r.ux<0) yaw+=Math.PI;
+    return {x,y:this.ground(x,z)+CURB,z,yaw};
   }
   /** 离 (x,z) 最近的临街门口：取所在（或最近）建筑朝向道路的一面 */
   doorOf(x: number, z: number): { dx: number; dz: number; nx: number; nz: number; b: number } | null {

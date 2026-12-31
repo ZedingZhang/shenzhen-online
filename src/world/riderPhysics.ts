@@ -1,4 +1,5 @@
 // 骑行时人和车架共用一个接触轮廓。脱座后才分配相对速度，避免同一碰撞计算两遍。
+import { TRAFFIC_SIZE } from './vehicleSize';
 import { clamp } from '../util/math';
 import type { Contact } from './collision';
 import type { Walker } from './pedestrianPhysics';
@@ -7,7 +8,7 @@ import type { VehicleBody } from './vehiclePhysics';
 export function mountRider(a: VehicleBody, p: Walker, bicycle = false) {
   a.rider = p;
   a.hl = bicycle ? .85 : .9;
-  a.hw = .42; // 含车把和骑手，转弯时把手也能碰到障碍。
+  a.hw = TRAFFIC_SIZE.scooter[1]; // 含车把和骑手，转弯时把手也能碰到障碍。
   a.invMass = 1/((bicycle ? 18 : 89)+68*(p.scale ?? 1)**2);
   a.invInertia = 3*a.invMass/(a.hl*a.hl+a.hw*a.hw);
 }

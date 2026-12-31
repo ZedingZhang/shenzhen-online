@@ -180,11 +180,7 @@ export class World {
     for (const s of this.city.stations) {
       const lines = [...new Map(s.lines.map(i => [this.city.lines[i].name, this.city.lines[i]])).values()];
       s.ent.forEach(([x, z, ref], i) => {
-        const r = this.city.nearestRoad(x,z,70);
-        let yaw = r ? Math.atan2(r.uz, -r.ux) : 0;
-        // 从街上看向正门。道路中心线的测绘方向不能决定出口朝哪边开。
-        if (r && (r.x-x)*r.uz - (r.z-z)*r.ux < 0) yaw += Math.PI;
-        const m = { x, y:this.city.ground(x,z)+.15, z, yaw, name:s.name, ref:ref || String.fromCharCode(65+i), lines };
+        const m = { ...this.city.metroEntrance(x,z),name:s.name,ref:ref || String.fromCharCode(65+i),lines };
         this.metroAt.push(m);
         this.solids.addEntrance(m);
       });

@@ -22,6 +22,8 @@ const read = name=>readFileSync(new URL('../public/map/'+name,import.meta.url)).
 const city = City.from(read('city.json'),read('terrain.bin'),read('tiles.bin'),false);
 const cars = city.roads.filter(r=>r.kind<CAR_KINDS);
 const walls = new Solids(city), objects = new Solids(city), nav = new Nav(city);
+for (const station of city.stations)
+  for (const [x,z] of station.ent) objects.addEntrance(city.metroEntrance(x,z));
 const body = new VehicleBody(), hit = new Contact(), buildings = new VehicleContacts();
 const junctions = new Map(), errors = new Map(), near = new Set();
 const round = n=>Math.round(n*100)/100;
@@ -72,15 +74,10 @@ function checkPaving(r,mesh) {
 for (let i=0; i<city.decks.length; i++) {
   const r = city.roads[city.decks[i].road], mesh = deckMesh(city,[i],0,0);
   walls.addBarriers(mesh.barriers);
-  barriers+=mesh.barriers.length/8;
+  for (let j=7; j<mesh.barriers.length; j+=8) if (mesh.barriers[j]<1) barriers++;
   if (r.kind<CAR_KINDS) continue;
   checkPaving(r,mesh.deck);
-  // 金属扶手是渲染网格，单独把底边加入检查用的碰撞索引。
-  if (!mesh.rail) continue;
-  const p=mesh.rail.pos, lines=[];
-  for (let j=0; j<p.length; j+=12) lines.push(...p.subarray(j,j+6),.045,1.1);
-  walls.addBarriers(Float32Array.from(lines));
-  railings+=lines.length/8;
+  if (mesh.rail) railings+=mesh.rail.pos.length/12;
 }
 for (let t=0; t<city.nx*city.nz; t++) {
   const x=city.bounds[0]+t%city.nx*city.tile, z=city.bounds[1]+Math.floor(t/city.nx)*city.tile;
