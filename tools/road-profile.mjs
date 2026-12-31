@@ -1,49 +1,134 @@
 // 道路纵断面。加密点只参与净空及放坡计算，不生成路口，也不改变原有的寻路节点编号。
 import { CELL, GW, GH, X0, Z0, Grid, inRing } from './lib.mjs';
+import { CAR_SIZE } from '../src/world/vehicleSize.ts';
 
 const distance = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1]);
+
+// 一个湖的所有等高水格共用一个标高。山腰相邻水塘的原始高程有时相差十多米，
+// 同时锁定它们会使两者之间仅一格宽的道路无解。海面和低地水位仍然固定。
+function waterLevels(heights,water) {
+  const level = new Int32Array(heights.length).fill(-1);
+  const weight = new Float32Array(heights.length).fill(1);
+  for (let i=0; i<heights.length; i++) {
+    if (!water[i] || water[i]===2 || heights[i]<3.21) {
+      if (water[i]) weight[i] = 0;
+      level[i] = i;
+      continue;
+    }
+    if (level[i]!==-1) continue;
+    level[i] = i;
+    const lake = [i];
+    for (const k of lake) for (const j of [k-GW,k+GW,k-1,k+1]) {
+      if (level[j]!==-1 || water[j]!==1 || heights[j]!==heights[i]) continue;
+      if (Math.abs(j%GW-k%GW)>1) continue;
+      level[j] = i;
+      lake.push(j);
+    }
+    weight[i] = 1/(12*Math.max(20,lake.length));
+  }
+  return {level,weight};
+}
 
 /** 只整平车道经过的陡坡网格，限制沿街纵坡和横坡，避免山地高程在路中央形成尖峰。
  * 在原地形网格上处理，路旁建筑、轮胎、道路和人行道不会各自得到一份高程。 */
 export function gradeTerrain(roads, heights, water) {
   const original = heights.slice(), cells = new Map();
+  const land = new Set();
+  for (const r of roads) if (r.car && !r.layer && !r.bridge) for (const id of r.n) land.add(id);
   for (const r of roads) {
-    if (!r.car || ((r.layer || r.bridge) && r.kind!==8)) continue;
+    if (!r.car) continue;
+    const bridge = (r.layer || r.bridge) && r.kind!==8;
+    const express = r.kind<=1 || r.kind===9 || r.kind===10;
+    const start = bridge && (express || land.has(r.n[0])), finish = bridge && (express || land.has(r.n.at(-1)));
+    if (bridge && !start && !finish) continue;
     const limit = r.kind<=3 || r.kind>=9 ? .09 : r.kind===8 ? .18 : .14;
     for (let i=1; i<r.p.length; i++) {
       const [x,z] = r.p[i-1], dx = r.p[i][0]-x, dz = r.p[i][1]-z;
       const length = Math.hypot(dx,dz);
       if (!length) continue;
-      const ux = dx/length, uz = dz/length, steps = Math.ceil(length/(CELL/3));
-      for (let j=0; j<=steps; j++) for (const off of [-r.width/2,0,r.width/2]) {
-        const a = Math.floor((x+dx*j/steps-uz*off-X0)/CELL);
-        const b = Math.floor((z+dz*j/steps+ux*off-Z0)/CELL);
-        if (a<0 || b<0 || a>=GW-1 || b>=GH-1) continue;
-        const k = b*GW+a, prior = cells.get(k);
-        if (!prior || prior.limit>limit) cells.set(k,{ux,uz,limit});
+      const ux = dx/length, uz = dz/length, steps = Math.ceil(length/CELL);
+      // 用整幅道路与网格的相交范围。只隔几米取点会遗漏斜穿网格角落的外侧车轮。
+      const reach = r.width/2+.5, radius = CELL/2*(Math.abs(ux)+Math.abs(uz));
+      for (let j=0; j<steps; j++) {
+        const x0=x+dx*j/steps, x1=x+dx*(j+1)/steps, z0=z+dz*j/steps, z1=z+dz*(j+1)/steps;
+        // 车道刚上桥时两侧仍贴着地形。只整平桥头，保留桥下山谷。
+        if (bridge && !(start && distance(r.p[0],[x0,z0])<CELL*6) &&
+            !(finish && distance(r.p.at(-1),[x1,z1])<CELL*6)) continue;
+        const a0=Math.max(0,Math.floor((Math.min(x0,x1)-reach-X0)/CELL));
+        const a1=Math.min(GW-2,Math.floor((Math.max(x0,x1)+reach-X0)/CELL));
+        const b0=Math.max(0,Math.floor((Math.min(z0,z1)-reach-Z0)/CELL));
+        const b1=Math.min(GH-2,Math.floor((Math.max(z0,z1)+reach-Z0)/CELL));
+        for (let b=b0; b<=b1; b++) for (let a=a0; a<=a1; a++) {
+          const px=X0+(a+.5)*CELL-x, pz=Z0+(b+.5)*CELL-z, along=px*ux+pz*uz;
+          if (along< -radius-reach || along>length+radius+reach || Math.abs(px*uz-pz*ux)>radius+reach) continue;
+          const k = b*GW+a, prior = cells.get(k);
+          if (!prior || prior.limit>limit) cells.set(k,{ux,uz,limit});
+        }
       }
     }
   }
-  const slopes = [];
+  // 高程数据在山坡往往只有一个网格点突起或下陷。先平滑道路内部的孤立折点，
+  // 不将道路边界外的陡坡传到路面，也不改变水体的标高。
+  for (let pass=0; pass<3; pass++) {
+    const before = heights.slice();
+    for (const k of cells.keys()) {
+      if (water[k] || !cells.has(k-1) || !cells.has(k-GW) || !cells.has(k-GW-1)) continue;
+      const bend = (a,b) => Math.abs(a+b-2*before[k])>.06*CELL ? a+b-2*before[k] : 0;
+      heights[k] += .16*(bend(before[k-1],before[k+1])+bend(before[k-GW],before[k+GW]));
+    }
+  }
+  const {level,weight} = waterLevels(heights,water), slopes = [];
   for (const [i,{ux,uz,limit}] of cells) {
     for (const [u,v,max] of [[ux,uz,limit],[-uz,ux,limit*.65]]) {
       // 与 ground 的两片三角形使用相同的对角线，沿 (u,v) 的高差是三个角高度的线性组合。
-      for (const [a,b,c,p,q] of [[i,i+1,i+GW+1,u,v],[i,i+GW,i+GW+1,v,u]]) {
-        const l = -p, m = p-q, n = q;
-        const norm = (water[a]?0:l*l)+(water[b]?0:m*m)+(water[c]?0:n*n);
-        if (norm>.01) slopes.push({a,b,c,l,m,n,norm,delta:max*CELL});
+      for (const [a,b,c,p,q] of [[level[i],level[i+1],level[i+GW+1],u,v],[level[i],level[i+GW],level[i+GW+1],v,u]]) {
+        let l = -p, m = p-q, n = q;
+        if (b===a) { l+=m; m=0; }
+        if (c===a) { l+=n; n=0; }
+        if (c===b) { m+=n; n=0; }
+        const norm = weight[a]*l*l+weight[b]*m*m+weight[c]*n*n;
+        if (norm>1e-8) slopes.push({a,b,c,l,m,n,norm,delta:max*CELL});
       }
     }
   }
-  for (let pass=0; pass<24; pass++) for (const {a,b,c,l,m,n,norm,delta} of slopes) {
-    const diff = heights[a]*l+heights[b]*m+heights[c]*n;
-    if (Math.abs(diff)<=delta) continue;
-    const step = (diff-Math.sign(diff)*delta)/norm;
-    if (!water[a]) heights[a] -= l*step;
-    if (!water[b]) heights[b] -= m*step;
-    if (!water[c]) heights[c] -= n*step;
+  // 连续盘山路的一次调整会改变邻格。只对仍超限的网格和相邻三角形继续迭代。
+  const active = new Uint8Array(heights.length);
+  const affected = (list,pad) => {
+    active.fill(0);
+    for (const {a,b,c,l,m,n,delta} of list) {
+      if (Math.abs(heights[a]*l+heights[b]*m+heights[c]*n)>delta+.012)
+        active[a] = active[b] = active[c] = 1;
+    }
+    if (pad) {
+      const centers = active.slice();
+      for (let i=0; i<centers.length; i++) if (centers[i]) for (let j=-pad; j<=pad; j++) {
+        const k = i+j*GW;
+        if (k>=0 && k<active.length) active.fill(1,Math.max(0,k-pad),k+pad+1);
+      }
+    }
+    return list.filter(({a,b,c})=>active[a] || active[b] || active[c]);
+  };
+  // 先处理原始高程的尖峰，再在局部用超松弛迭代加快长坡的收敛。每轮重新验证全图。
+  for (let round=0; round<48; round++) {
+    const region = affected(slopes,6);
+    if (!region.length) break;
+    let pending;
+    for (let pass=0; pass<256; pass++) {
+      if (pass%16===0) pending = affected(region,0);
+      if (!pending.length) break;
+      const factor = !round && pass<24 ? 1 : 1.55;
+      for (const {a,b,c,l,m,n,norm,delta} of pending) {
+        const diff = heights[a]*l+heights[b]*m+heights[c]*n;
+        if (Math.abs(diff)<=delta) continue;
+        const step = factor*(diff-Math.sign(diff)*delta)/norm;
+        heights[a] -= l*step*weight[a];
+        heights[b] -= m*step*weight[b];
+        heights[c] -= n*step*weight[c];
+      }
+    }
   }
-  // 将挖填量平滑过渡到道路外侧，水面水位不变。
+  for (let i=0; i<heights.length; i++) heights[i] = heights[level[i]];
+  // 将挖填量平滑过渡到道路外侧，避免沿道路边缘留下陡坎。
   const fixed = new Set();
   for (const k of cells.keys()) for (const j of [k,k+1,k+GW,k+GW+1]) fixed.add(j);
   for (let pass=0; pass<3; pass++) {
@@ -124,16 +209,23 @@ function mergeProfiles(roads,junctions) {
 
 // 两条平行车道的中心线可能比建模后的两半路宽还近。仅对桥面和邻道发生干涉的区间做横向调整。
 function spaceDecks(roads,level,ground,terrain) {
-  const moved = new Set();
+  const moved = new Set(), ends = new Map();
+  for (const r of roads) if (r.kind<=4) for (const i of [0,r.n.length-1]) {
+    const id = r.n[i], a = r.p[i], b = r.p[i ? i-1 : 1], len = distance(a,b);
+    if (len<.1) continue;
+    const arms = ends.get(id) ?? [];
+    arms.push([(b[0]-a[0])/len,(b[1]-a[1])/len]);
+    ends.set(id,arms);
+  }
   // 先将同一条高架的上下行各移开一半。再让出平行辅道，最后复查夹在两条路中间的匝道。
-  const adjust = (pairs,limit) => adjustParallel(roads,level,ground,{terrain,moved,pairs,limit});
+  const adjust = (pairs,limit) => adjustParallel(roads,level,ground,{terrain,moved,pairs,limit,ends});
   adjust(true,1.95);
   adjust(false,3.5);
   adjust(false,1.15);
   return moved;
 }
 
-function adjustParallel(roads,level,ground,{terrain,moved,pairs,limit,align}) {
+function adjustParallel(roads,level,ground,{terrain,moved,pairs,limit,align,ends}) {
   const grid = new Grid(36), moves = new Map();
   for (const r of roads) if (r.car) for (let i=1; i<r.p.length; i++) {
     const [x,z] = r.p[i-1], [u,v] = r.p[i], length = Math.hypot(x-u,z-v);
@@ -145,7 +237,8 @@ function adjustParallel(roads,level,ground,{terrain,moved,pairs,limit,align}) {
   for (const r of roads) if (r.car) for (let i=0; i<r.p.length; i++) {
     const id = r.n[i], y = level(id);
     if (pairs && y-ground.get(id)<.45) continue;
-    const [x,z] = r.p[i], m = r.width/2+1;
+    const arms = ends?.get(id);
+    const [x,z] = r.p[i], m = Math.max(r.width/2,arms ? CAR_SIZE.bus[0] : 0)+1;
     const a = r.p[i-1] ?? r.p[i], b = r.p[i+1] ?? r.p[i], l = distance(a,b);
     if (l<.15) continue;
     for (const s of grid.get([x-m,z-m,x+m,z+m])) {
@@ -170,7 +263,9 @@ function adjustParallel(roads,level,ground,{terrain,moved,pairs,limit,align}) {
         continue;
       }
       const pair = pairs && dot<0 && r.oneway && s.r.oneway && r.name && r.name===s.r.name && r.kind===s.r.kind;
-      const width = (r.width+s.r.width)/2+(pair ? .98 : .55);
+      // 辅路旁的丁字路口还要给转入支路的车尾留空间。保留较高主桥的连续外墙。
+      const turning = !pairs && dy< -1 && arms?.some(([ux,uz])=>Math.abs(ux*s.ux+uz*s.uz)<.35);
+      const width = Math.max(r.width/2,turning ? CAR_SIZE.bus[0]+.35 : 0)+s.r.width/2+(pair ? .98 : .55);
       if (d>=width || d<width*.44 || Math.abs(dy)>4.6) continue;
       if (pairs && !pair) continue;
       if (!pairs && (dy>-.7 || (start-ground.get(prev)<.1 && end-ground.get(next)<.1))) continue;
@@ -261,8 +356,10 @@ function crossingPairs(roads,walks,ground,level) {
 /** 沿河绿道经常从短桥下穿。既没有交叉口也没有下层车道，仍要留出人、自行车和桥板的净高。 */
 function underpasses(roads,ground,level) {
   const paths = new Grid(48), links = [];
-  for (const r of roads) if (!r.car && !r.layer && !r.bridge && !r.crossing) {
+  for (const r of roads) if (!r.car && !r.crossing) {
     for (let i=1; i<r.p.length; i++) {
+      if ((r.layer || r.bridge) && (level(r.n[i-1])-ground.get(r.n[i-1])>.2 ||
+          level(r.n[i])-ground.get(r.n[i])>.2)) continue;
       const [x,z] = r.p[i-1], [u,v] = r.p[i];
       paths.add([Math.min(x,u),Math.min(z,v),Math.max(x,u),Math.max(z,v)],{r,i,x,z,ux:u-x,uz:v-z});
     }
@@ -273,6 +370,9 @@ function underpasses(roads,ground,level) {
       const a = bridge.n[i-1], b = bridge.n[i];
       if (Math.min(level(a)-ground.get(a),level(b)-ground.get(b))>4) continue;
       for (const s of paths.get([Math.min(x,u),Math.min(z,v),Math.max(x,u),Math.max(z,v)])) {
+        // 标成桥的贴水栈道也可能从车行桥下经过，同层的步行桥之间不相互抬高。
+        if ((s.r.bridge || s.r.layer) && (!bridge.car || (bridge.layer<=s.r.layer &&
+            Math.min(level(a)-ground.get(a),level(b)-ground.get(b))<.6))) continue;
         const det = dx*s.uz-dz*s.ux;
         if (Math.abs(det)<.25*Math.hypot(dx,dz)*Math.hypot(s.ux,s.uz) || !det) continue;
         const t = ((s.x-x)*s.uz-(s.z-z)*s.ux)/det, h = ((s.x-x)*dz-(s.z-z)*dx)/det;
@@ -291,7 +391,7 @@ function underpasses(roads,ground,level) {
 
 /** 桥梁与普通道路共用接点。沿接坡传播高度时同时消耗离地高度，不能把山坡下的整片街道抬到空中。 */
 export function gradeRoads(roads, clearance, terrain, buildings, firstSample, crossings = []) {
-  const roofs = platforms(buildings,terrain), ground = new Map(), adj = new Map();
+  const roofs = platforms(buildings,terrain), roofLevel = new Map(), ground = new Map(), adj = new Map();
   const walks = new Set(roads.filter(r=>r.crossing && !r.bridge && !r.layer).flatMap(r=>r.n));
   let sample = firstSample;
   for (const r of roads) {
@@ -339,6 +439,7 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
     }
     deckTops.forEach((top,i)=>{
       const id = n[i];
+      roofLevel.set(id,Math.max(roofLevel.get(id) ?? -Infinity,top));
       clearance.set(id,Math.max(clearance.get(id) ?? 0,top-ground.get(id)));
     });
   }
@@ -484,6 +585,41 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
       p.push(r.p[i]); n.push(r.n[i]);
       y.push(at(i)); lift.push(up[i]>.2 ? up[i] : 0);
     }
+    // 直桥可能只剩相隔几十米的两个顶点。给接入口增加局部断面，
+    // 使路口调平后还能在短距离内恢复原有纵坡。
+    if (r.car) for (let i=p.length-1; i>0; i--) {
+      if ((!lift[i] && !lift[i-1]) || (Math.min(lift[i],lift[i-1])>1.5 && Math.abs(y[i]-y[i-1])<.08)) continue;
+      const landing = !r.bridge && r.kind!==8 && Math.min(lift[i],lift[i-1])<1.5;
+      const left = landing || junctions.has(n[i-1]) || adj.get(n[i-1]).length>2;
+      const right = landing || junctions.has(n[i]) || adj.get(n[i]).length>2;
+      if (!left && !right) continue;
+      const len = distance(p[i-1],p[i]), count = Math.ceil(len/5);
+      const a = p[i-1], b = p[i], dy = y[i]-y[i-1];
+      for (let j=count-1; j>0; j--) {
+        if (!(left && j<=3) && !(right && count-j<=3)) continue;
+        const t = j/count, v = [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+        const h = terrain(...v), level = Math.max(h,y[i-1]+dy*t);
+        p.splice(i,0,v); n.splice(i,0,sample--);
+        y.splice(i,0,level); lift.splice(i,0,level-h);
+      }
+    }
+    // 地势在两个落地点之间略微下凹时，纵坡包络可能多生成一段孤立的小桥。
+    // 没有桥梁、交叉净空或共用路口的短段直接铺地，避免急转角路肩悬空。
+    if (r.car && !r.bridge && !r.layer) for (let i=1; i+1<n.length; i++) {
+      if (!lift[i] || lift[i-1]) continue;
+      let j=i, high=0;
+      while (lift[j]) {
+        if ((adj.get(n[j])?.length ?? 2)!==2 || clearance.has(n[j])) high=Infinity;
+        high = Math.max(high,lift[j++]);
+      }
+      if (j<n.length && high<.45) for (let k=i; k<j; k++) {
+        y[k] = terrain(...p[k]);
+        lift[k] = 0;
+      }
+      i = j;
+    }
+    // 车辆段上盖属于实体楼板。路口调平可以降低设计标高，但不能降到楼板内。
+    if (r.car && n.some(id=>roofLevel.has(id))) r.roof = n.map(id=>roofLevel.get(id));
     r.p = p; r.n = n; r.y = y; r.up = lift;
     r.hi = Math.max(...lift);
     r.flat = r.bridge && !r.hi;

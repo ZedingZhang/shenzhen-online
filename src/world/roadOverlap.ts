@@ -17,13 +17,47 @@ function strips(city: City) {
   for (const r of city.roads) if (r.kind<CAR_KINDS) {
     const p = r.p;
     for (let k=0; k+3<p.length; k+=2) {
-      const pad = extent(r,k/2);
+      // 道路端点以外也有半个车长和街具的占地。精确相交仍按原路宽计算。
+      const pad = extent(r,k/2)+CAR_SIZE.bus[0]+3;
       grid.add([Math.min(p[k],p[k+2])-pad,Math.min(p[k+1],p[k+3])-pad,
         Math.max(p[k],p[k+2])+pad,Math.max(p[k+1],p[k+3])+pad],{r,i:k/2});
     }
   }
   grids.set(city,grid);
   return grid;
+}
+
+/** 车身沿车道平移时扫过的区域。路侧停车可占用本路的停车侧，
+ * 但不能横在转弯、岔路或另一层引道上。hw、hl 和 yaw 与 Solids 的局部轴一致。 */
+export function blocksTraffic(city: City, x: number, y: number, z: number, height: number,
+    hw: number, hl = 0, yaw = 0, parking?: Road) {
+  const ox = Math.sin(yaw), oz = Math.cos(yaw);
+  for (const {r,i} of strips(city).at(x,z)) {
+    const k = i*2, p = r.p, s = r.side!, dx = p[k+2]-p[k], dz = p[k+3]-p[k+1];
+    const px = x-p[k], pz = z-p[k+1], len = Math.sqrt(dx*dx+dz*dz);
+    if (len<.01) continue;
+    const ux = dx/len, uz = dz/len, dot = Math.abs(ox*ux+oz*uz);
+    const curb = parking===r && dot>.94;
+    const [length,width,tall] = CAR_SIZE[r.kind<=K.tertiary ? 'bus' : 'van'];
+    const across = Math.abs(ux*pz-uz*px), along = px*ux+pz*uz;
+    const sin = Math.abs(ox*uz-oz*ux);
+    const side = (hl ? hl*sin+hw*dot : hw)+width+.08;
+    const end = (hl ? hl*dot+hw*sin : hw)+length+.08;
+    // 在折角和渐宽段沿实际的车道偏移量取外包范围。车头和车尾会越过路段端点。
+    const lanes = Math.max(r.oneway ? 1 : 2,r.lanes);
+    // 合法的沿街车位仍须在道路中间留出一辆厢式车的通道。
+    const off = curb ? 0 : (r.w-.8)*.5*(1-1/lanes);
+    const start = Math.abs(ux*s[k]+uz*s[k+1]), finish = Math.abs(ux*s[k+2]+uz*s[k+3]);
+    if (along < -end-start*off || along > len+end+finish*off) continue;
+    const swing = Math.max(Math.abs(ux*s[k+1]-uz*s[k]),Math.abs(ux*s[k+3]-uz*s[k+2]));
+    const extra = r.oneway && lanes===1 && r.shoulder ?
+      Math.max(Math.abs(r.shoulder[k+1]-r.shoulder[k]),Math.abs(r.shoulder[k+3]-r.shoulder[k+2]))/2 : 0;
+    if (across>side+swing*off+extra) continue;
+    const span = r.spans?.[i], t = Math.max(0,Math.min(1,along/len));
+    const floor = span ? span.a[1]+(span.b[1]-span.a[1])*t : city.ground(x,z);
+    if (y+height>=floor-.45 && y<=floor+tall+.35) return true;
+  }
+  return false;
 }
 
 export function neighbors(city: City, r: Road, i: number) {
@@ -60,7 +94,7 @@ export function lowBridgeCuts(city: City, ox: number, oz: number) {
 
 /** 对其他车道的四条边做参数裁剪，然后再取两面等高的部分，保留立交的上下两层。 */
 export function overlaps(city: City, near: Strip[], own: Road | undefined, a: Point, b: Point,
-    mode: 'wall' | 'edge' | 'lane' | 'ground', cuts: Interval[]) {
+    mode: 'wall' | 'rail' | 'edge' | 'lane' | 'ground', cuts: Interval[]) {
   const dx = b[0]-a[0], dz = b[2]-a[2], length = Math.hypot(dx,dz);
   if (length<.01) return;
   let lo = 0, hi = 1;
@@ -91,7 +125,7 @@ export function overlaps(city: City, near: Strip[], own: Road | undefined, a: Po
     const cx = x+s[k]*ar, cz = z+s[k+1]*ar, ex = u+s[k+2]*br, ez = v+s[k+3]*br;
     if (x===u && z===v) continue;
     lo = 0; hi = 1;
-    const turning = mode==='wall' && own && (r.w>own.w || Math.abs((u-x)*dz-(v-z)*dx)>.08*length*Math.hypot(u-x,v-z));
+    const turning = mode==='rail' || mode==='wall' && own && (r.w>own.w || Math.abs((u-x)*dz-(v-z)*dx)>.08*length*Math.hypot(u-x,v-z));
     const nose = (r.kind<=K.tertiary ? CAR_SIZE.bus[0] : CAR_SIZE.van[0])+.4;
     const head = turning && k===0 && !meets(ax,az) && !meets(cx,cz) ? nose : 0;
     const tail = turning && k+4===p.length && !meets(bx,bz) && !meets(ex,ez) ? nose : 0;
@@ -109,13 +143,15 @@ export function overlaps(city: City, near: Strip[], own: Road | undefined, a: Po
       };
       const start = lo, len = hi-lo, d0 = difference(lo), d1 = difference(hi);
       lo = 0; hi = 1;
-      const gap = mode==='ground' ? 1 : mode==='wall' ? 2 : 1.3;
+      // 步道扶手要给车顶留净空，桥上车辆和下层扶手之间仍可上下分离。
+      const gap = mode==='rail' ? (r.kind<=K.tertiary ? CAR_SIZE.bus[2] : CAR_SIZE.van[2])+.3
+        : mode==='ground' ? 1 : mode==='wall' ? 2 : 1.3;
       if (!inside(gap-d0,gap-d1) || !inside(gap+d0,gap+d1)) continue;
       lo = start+lo*len;
       hi = start+hi*len;
     }
     // 外缘恰在交点收口。额外缩短会在小夹角的汇入口成倍放大成缺口。
-    const clear = mode==='lane' ? .08/length : 0;
+    const clear = (mode==='lane' ? .08 : mode==='rail' ? .55 : 0)/length;
     cuts.push([lo-clear,hi+clear]);
   }
 }

@@ -26,6 +26,7 @@ export async function readInitialMapFile(path: string) {
 /** 地表只在主线程缓存，单个任务发给 Worker 的是它自己那几 KB。 */
 export class TileBlocks {
   private data: (Int16Array | undefined)[] = [];
+  private edges = new WeakMap<Uint8Array,number[][]>();
   private pending = new Map<string,Promise<void>>();
   private fallback?: Promise<void>;
   constructor(private grid: Grid, private base = 'map/', private folder = import.meta.env.MAP_FOLDER) {
@@ -46,6 +47,42 @@ export class TileBlocks {
     }
   }
   get(t: number) { return this.data[t]; }
+  /** 按八米宽的带索引轮廓边。直接读瓦片的 1/80 米定点坐标，卸载栅格时一起释放。 */
+  materialMask(t: number, raster: Uint8Array, x: number, z: number) {
+    const units=80, band=8*units;
+    let rows = this.edges.get(raster);
+    if (!rows) {
+      const d = this.data[t];
+      if (!d) return;
+      rows = [];
+      let p=2, k=p+d[1];
+      for (let i=0; i<d[0]; i++) {
+        const c=d[p++], rings=d[p++];
+        for (let r=0; r<rings; r++) {
+          const end=k+2*d[p++];
+          let a=d[end-2], b=d[end-1];
+          for (; k<end; k+=2) {
+            const u=d[k], v=d[k+1];
+            if (b!==v) {
+              const last=Math.floor((Math.max(b,v)-1)/band);
+              for (let j=Math.floor(Math.min(b,v)/band); j<=last; j++) (rows[j] ??= []).push(c,a,b,u,v);
+            }
+            a=u; b=v;
+          }
+        }
+      }
+      this.edges.set(raster,rows);
+    }
+    const px=x*units, pz=z*units, row=rows[Math.floor(pz/band)];
+    if (!row) return;
+    // 不同材质分开计算，同一材质的外环和洞用奇偶规则合并。
+    let mask=0;
+    for (let i=0; i<row.length; i+=5) {
+      const a=row[i+1], b=row[i+2], u=row[i+3], v=row[i+4];
+      if ((b>pz)!==(v>pz) && px<a+(u-a)*(pz-b)/(v-b)) mask ^= 1<<row[i];
+    }
+    return mask;
+  }
   private async read(path: string, area: string) {
     const bytes = await readMapFile(this.base + path, AbortSignal.timeout?.(15000));
     const index = new Uint32Array(bytes,0,this.grid.nx*this.grid.nz+1);

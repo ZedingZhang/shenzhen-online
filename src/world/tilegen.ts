@@ -3,7 +3,7 @@ import { CAR_AXLES, VAN_AXLES, CAR_SIZE, PARKED_STRIDE, parkedType, parkedPose }
 import { ShapeUtils, Vector2 } from 'three';
 import { BRES, BuildingPart, Canopy, CAR_KINDS, CURB, City, K, Style, Surf, WATER_DROP, ZEBRA, inRing, type Building, type Deck, type Road } from './city';
 import { deckHeight, deckPlane, laneCount, laneEdges, lineOffset, type DeckSeg, type Point } from './roadShape';
-import { divider, lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
+import { blocksTraffic, divider, lowBridgeCuts, neighbors, overlaps, visible, type Interval } from './roadOverlap';
 import { clipDeck, cut, railCuts, walkCuts } from './walkways';
 import { clamp, hash2, makeRng } from '../util/math';
 
@@ -56,11 +56,13 @@ function drape(city: City, ox: number, oz: number, flat: boolean, t: number[], e
 function followGrade(city: City,ox: number,oz: number,d: DeckSeg,p: number[],emit: (q: number[])=>void) {
   const floor = d.floor;
   if (!floor) { emit(p); return; }
-  const delta = (x: number,z: number) => {
-    const y = floor(x+ox,z+oz);
-    return (deckPlane(d,x+ox,z+oz) ?? y)-y;
-  };
-  drape(city,ox,oz,false,p,q=>{
+  if (d.grounded) { drape(city,ox,oz,false,p,emit); return; }
+  // 每个地形三角形先按地面裁开，再在坡脚按最大抬升量裁开。轮胎所在的高度与网格严格一致。
+  const split = (q: number[], rise?: (x:number,z:number)=>number) => {
+    const delta = (x: number,z: number) => {
+      const y = floor(x+ox,z+oz);
+      return (deckPlane(d,x+ox,z+oz) ?? y)-y-(rise ? rise(x+ox,z+oz) : 0);
+    };
     const high: number[] = [], low: number[] = [];
     let j = q.length-2, start = delta(q[j],q[j+1]);
     for (let i=0; i<q.length; i+=2) {
@@ -75,9 +77,13 @@ function followGrade(city: City,ox: number,oz: number,d: DeckSeg,p: number[],emi
       start = end;
       j = i;
     }
-    if (high.length>=6) emit(high);
+    if (high.length>=6) {
+      if (!rise && d.rise) split(high,d.rise);
+      else emit(high);
+    }
     if (low.length>=6) emit(low);
-  });
+  };
+  drape(city,ox,oz,false,p,q=>split(q));
 }
 function facesOf(rings: ArrayLike<number>[], ox = 0, oz = 0) {
   const contours = rings.map(r => {
@@ -202,6 +208,7 @@ function fitLights(city: City, lights: number[], ox: number, oz: number, signal:
       if (!lights[i+4] && (ceiling<y+9.2 || city.intersectsDeck(x,y,z,.14,9.2) ||
           city.intersectsDeck(x+1.35*Math.sin(yaw),y+9,z+1.35*Math.cos(yaw),1.42,.46))) lights[i+4] = 1;
     }
+    if (blocksTraffic(city,x,lights[i+1],z,signal ? 6.2 : lights[i+4] ? 3.6 : 9.2,.14)) continue;
     if (n!==i) lights.copyWithin(n,i,i+5);
     n += 5;
   }
@@ -215,6 +222,7 @@ function trimTrees(city: City, trees: number[], roofs: Building[], ox: number, o
   nextTree: for (let i=0; i<trees.length; i+=6) {
     const x=ox+trees[i], y=trees[i+1], z=oz+trees[i+2], scale=trees[i+3], kind=trees[i+5];
     if (city.intersectsDeck(x,y,z,scale*(widths[kind] ?? 1.2),scale*(heights[kind] ?? 1.4))) continue;
+    if (blocksTraffic(city,x,y,z,scale*(kind<4 ? 4.5 : 1.4),scale*([.22,.45,.245,.17][kind] ?? .5))) continue;
     if (kind < 4) for (const b of roofs) {
       const r = scale*widths[kind], [x0,z0,x1,z1] = b.box;
       if (x<x0-r || x>x1+r || z<z0-r || z>z1+r) continue;
@@ -254,6 +262,7 @@ function canopyPosts(city: City, b: Building, ox: number, oz: number,
       // 洗车棚本身就位于车道内，立柱贴外缘布置，留足车辆通行宽度。
       if (city.hasDeck(x,z) || (s===Surf.Road && (!wash || city.nearestRoad(x,z,1.5)))) continue;
       const ground = city.ground(x,z), top = b.canopy!.top(x,z)-Canopy.thickness;
+      if (blocksTraffic(city,x,ground,z,top-ground,.22)) continue;
       const base = s===Surf.Sea ? -1.5 : s === Surf.Water ? ground-WATER_DROP-1.2 : ground;
       const u = x-ox,v = z-oz;
       box(bits,u,v,base-.3,ground+.49,.44,.44,yaw,GREY);
@@ -773,7 +782,7 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
         }
         else if (walls || seg.joined) {
           const cuts: Interval[] = [];
-          overlaps(city,walls ?? neighbors(city,r,k),seg.joined ? undefined : r,p,q,'wall',cuts);
+          if (seg.joined) overlaps(city,walls ?? neighbors(city,r,k),undefined,p,q,'wall',cuts);
           const at = (t: number): Point => {
             const x = p[0]+(q[0]-p[0])*t, z = p[2]+(q[2]-p[2])*t;
             return [x,(seg.joined && deckHeight(seg,x,z)) ?? p[1]+(q[1]-p[1])*t,z];
@@ -783,6 +792,8 @@ export function deckMesh(city: City, ids: number[], ox: number, oz: number): Dec
             quad([u,w,dn(w,th),dn(u,th)],[nx*s,0,nz*s],[run,u[1],run+L,w[1],run+L,w[1]-th,run,u[1]-th],WALL.deck);
           });
           if (!walls) continue;
+          // 侧面只收至沥青边缘，扶手另让出车辆在路口转弯和伸出车头的范围。
+          overlaps(city,walls,r,p,q,'rail',cuts);
           railCuts(city,seg,p,q,cuts);
           visible(cuts,(a,b)=>{
             const u = at(a), w = at(b);
@@ -869,13 +880,14 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   const trees: number[] = [], P: Record<PropKind, number[]> = { lamp: [], bench: [], bin: [], parked: [], bikes: [], light: [], ac: [], planter: [], stop: [] };
   const free = (x: number, z: number, r = 1) => !city.insideBuilding(x, z, r), y = (x: number, z: number) => city.ground(x, z) + CURB, tree = (x: number, z: number, s: number, k: number) => trees.push(x - ox, y(x, z), z - oz, s, rnd() * 6.28, k);
   // 路面栅格有时与楼角相交。检测车头和车尾，车身放不下的车位不生成模型和碰撞盒。
-  const park = (x:number,z:number,lift:number,yaw:number,type:number) => {
+  const park = (x:number,z:number,lift:number,yaw:number,type:number,street?:Road) => {
     const kind = parkedType(type), [hl,hw,tall] = CAR_SIZE[kind], ux = Math.sin(yaw), uz = Math.cos(yaw);
     // 车位所在的整片路面共用一个抬高量，防止靠路沿的车轮误采到人行道或上层桥面。
     const pose = parkedPose(ux,uz,kind === 'van' ? VAN_AXLES : CAR_AXLES,
       (dx,dz) => city.ground(x+dx,z+dz) + lift);
     if (!pose) return;
     const { y:height, pitch, bank } = pose;
+    if (blocksTraffic(city,x,height,z,tall,hw,hl,yaw,street)) return;
     for (let i = -1; i <= 1; i++) {
       const q = {x:x+ux*i*(hl-hw), z:z+uz*i*(hl-hw)};
       if (city.resolve(q,height,hw+.08,tall)) return;
@@ -926,7 +938,7 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
       const kind = [1, 0, 2, 3, 1, 0][Math.floor(hash2(r.name ? r.name.length * 7 + r.name.charCodeAt(0) : r.id, 5) * 6)], gap = kind === 2 ? 8 : 9.5;
       walk(r, gap, 4, (x, z, ux, uz, i, at) => { for (const s of [-1, 1]) { const e = side + 1.35 + (r.kind > 4 ? -0.2 : 0), px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 3) || !(q === Surf.Walk || q === Surf.Median) || !free(px, pz, 1.6)) continue; if (hash2(r.id, i * 2 + s) < 0.12) continue; tree(px, pz, (big ? 0.95 : 0.74) + rnd() * 0.25, q === Surf.Median ? (kind === 1 ? 0 : kind) : kind); } });
       walk(r, big ? 34 : 28, 13, (x, z, ux, uz, i, at) => { for (const s of r.oneway || !big ? [i % 2 && !r.oneway ? -1 : 1] : [-1, 1]) { const e = side + 0.6, px = x - uz * s * e, pz = z + ux * s * e, q = S(px, pz); if (!In(px, pz) || lone(at, 1) || q === Surf.Road || q === Surf.Sea || q === Surf.Water || !free(px, pz, 0.4)) continue; P.lamp.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz * s, -ux * s), 0); if (i % 3 === 1) P.bin.push(px + ux * 1.4 - ox, y(px, pz), pz + uz * 1.4 - oz, Math.atan2(uz * s, -ux * s), 0); } });
-      if (r.kind >= 5) walk(r, 6.4, 5, (x, z, ux, uz, i, at) => { if (r.w < 6 || lone(at, 6) || hash2(r.id, i + 900) > 0.33) return; const s = hash2(r.id, i + 77) < 0.5 || r.oneway ? 1 : -1, e = side - 1.05, px = x - uz * s * e, pz = z + ux * s * e; if (In(px, pz) && S(px, pz) === Surf.Road) park(px,pz,0,Math.atan2(ux*s,uz*s),Math.floor(hash2(i,r.id)*1000)); });
+      if (r.kind >= 5) walk(r, 6.4, 5, (x, z, ux, uz, i, at) => { if (r.w < 6 || lone(at, 6) || hash2(r.id, i + 900) > 0.33) return; const s = hash2(r.id, i + 77) < 0.5 || r.oneway ? 1 : -1, e = side - 1.05, px = x - uz * s * e, pz = z + ux * s * e; if (In(px, pz) && S(px, pz) === Surf.Road) park(px,pz,0,Math.atan2(ux*s,uz*s),Math.floor(hash2(i,r.id)*1000),r); });
       if (r.kind >= 2 && r.kind <= 4 && r.len > 160) { const at = r.len * 0.5; let s = 0; for (let i = 2; i < r.p.length; i += 2) { const dx = r.p[i] - r.p[i - 2], dz = r.p[i + 1] - r.p[i - 1], L = Math.hypot(dx, dz); if (at < s + L) { const t = (at - s) / L, ux = dx / L, uz = dz / L, e = side + 2.1, px = r.p[i - 2] + dx * t - uz * e, pz = r.p[i - 1] + dz * t + ux * e; if (In(px, pz) && S(px, pz) === Surf.Walk && free(px, pz, 2.5) && !r.deck?.[i/2-1]) P.stop.push(px - ox, y(px, pz), pz - oz, Math.atan2(uz, -ux), 0); break; } s += L; } }
       if (r.kind <= 4) lights();
     }
@@ -949,17 +961,29 @@ export function buildTile(city: City, t: number, d = city.tiles.subarray(city.ti
   for (const s of city.stations) for (const [x,z] of s.ent) {
     if (x >= ox-8 && x < x1+8 && z >= oz-8 && z < z1+8) platforms.push({ x:x-ox, z:z-oz, r:4.75 });
   }
+  // 所有摆放点已按固定种子生成。剔除侵入另一条车道的物件不改变后续随机序列。
   const keepClear = (values: number[], step: number, pad: number, station = false) => {
     let n = 0;
     for (let i=0; i<values.length; i+=step) {
       const x = values[i], z = values[i+2];
       if (platforms.some(p => (x-p.x)**2 + (z-p.z)**2 < (p.r+pad)**2)) continue;
+      if (station && blocksTraffic(city,ox+x,values[i+1],oz+z,2.66,2.8,1,values[i+3])) continue;
       if (station) platforms.push({ x,z,r:3.2 });
       if (n !== i) values.copyWithin(n,i,i+step);
       n += step;
     }
     values.length = n;
   };
+  for (const [key,hw,hl] of [['bench',.85,.23],['bin',.46,.23],['bikes',1,.35]] as const) {
+    const values = P[key];
+    let n = 0;
+    for (let i=0; i<values.length; i+=5) {
+      if (blocksTraffic(city,ox+values[i],values[i+1],oz+values[i+2],1,hw,hl,values[i+3])) continue;
+      if (n!==i) values.copyWithin(n,i,i+5);
+      n += 5;
+    }
+    values.length = n;
+  }
   keepClear(P.stop,5,3,true);
   if (platforms.length) {
     keepClear(trees,6,.5);

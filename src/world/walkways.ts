@@ -97,7 +97,7 @@ export function joinWalks(city: City, grid: Cells<DeckSeg>, zebra: number) {
   }
   const near = new Set<DeckSeg>();
   for (const r of roads) {
-    if (r.kind<K.pedestrian || (!r.crossing && !r.n.some((id,i)=>i%2 && entries.has(id)))) continue;
+    if (r.kind<K.pedestrian || (!r.spans && !r.crossing && !r.n.some((id,i)=>i%2 && entries.has(id)))) continue;
     const ground = (i: number): Point => {
       const x = r.p[i*2], z = r.p[i*2+1];
       return [x,city.ground(x,z)+.02,z];
@@ -136,13 +136,40 @@ export function joinWalks(city: City, grid: Cells<DeckSeg>, zebra: number) {
         x *= 2/p.length; z *= 2/p.length;
         const y = deckHeight(d,x,z), t = ((x-a[0])*ux+(z-a[2])*uz)/L;
         if (y===null || Math.abs(y-a[1]-(b[1]-a[1])*t)>(path ? 1.6 : .55)) continue;
-        (d.walks ??= []).push(link);
+        if (!d.walks?.includes(link)) (d.walks ??= []).push(link);
+        // 人行入口正好落在两个桥跨的分界上时，斜接的下一段墙也要给行人留出半径。
+        if (!r.crossing && car.spans) {
+          const k = car.spans.indexOf(d);
+          for (const seg of [car.spans[k-1],car.spans[k+1]]) if (seg && !seg.walks?.includes(link))
+            (seg.walks ??= []).push(link);
+        }
         // 大转角的外缘可能擦到另一幅较低的路面，不能把这幅路的高度带到步道内弯。
         if (path && a[1]+(b[1]-a[1])*t-y>.75 &&
             deckHeight(d,a[0],a[2])===null && deckHeight(d,b[0],b[2])===null) continue;
         joins.push(d);
       }
-      if (path && joins.length) fitApproach(path,joins);
+      if (!path) continue;
+      // 矩形通道只用来认定通行入口。斜接和急弯的实际三角形常多伸进相邻桥跨一角。
+      // 这些碎片也应让出沥青，但不能因此另开一处过街口。
+      for (const d of near) {
+        if (roads[d.road].kind>=K.pedestrian || joins.includes(d) || d.box[0]>box[2] || d.box[1]>box[3] ||
+            d.box[2]<box[0] || d.box[3]<box[1]) continue;
+        const p = clipDeck([path.a0,path.a1,path.b1,path.b0].flatMap(v=>[v[0],v[2]]),d);
+        if (p.length<6) continue;
+        let x=0,z=0;
+        for (let j=0; j<p.length; j+=2) { x+=p[j]; z+=p[j+1]; }
+        x*=2/p.length; z*=2/p.length;
+        const h = deckPlane(path,x,z), y = deckHeight(d,x,z);
+        if (h===null || y===null) continue;
+        const shared = joins.some(o=>o.road===d.road) || r.crossing;
+        if (Math.abs(h-y)>(shared ? 1.55 : .8)) continue;
+        // 已接通的楼梯入口可能同时压在支路的加宽路肩上。仅在入口的同层重叠区连通两个开口。
+        if (!r.crossing && r.kind===K.steps && roads[d.road].kind===K.service &&
+            joins.some(q=>q.walks?.includes(link)) && !d.walks?.includes(link))
+          (d.walks ??= []).push(link);
+        joins.push(d);
+      }
+      if (joins.length) fitApproach(path,joins);
     }
   }
   // 斑马线尽头的丁字接缝也要贴合横向步道。优先贯通长路，避免相互引用。
@@ -191,7 +218,7 @@ function cutLine(p: Point,q: Point,x: number,z: number,dx: number,dz: number,hal
 export function walkCuts(road: DeckSeg, p: Point, q: Point, cuts: [number,number][]) {
   if (!road.walks) return;
   for (const {a,b,half} of road.walks) {
-    const cut = cutLine(p,q,a[0],a[2],b[0]-a[0],b[2]-a[2],half+.2,.7);
+    const cut = cutLine(p,q,a[0],a[2],b[0]-a[0],b[2]-a[2],half+.2,1);
     if (cut) cuts.push(cut);
   }
 }

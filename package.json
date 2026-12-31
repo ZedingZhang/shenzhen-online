@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/game.test.mjs",
+    "check:roads": "node --max-old-space-size=8192 tools/check-roads.mjs",
     "benchmark": "node tools/benchmark.mjs",
     "fetch": "node tools/fetch-osm.mjs",
     "map": "node --max-old-space-size=8192 tools/build-map.mjs"

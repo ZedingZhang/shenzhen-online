@@ -1,8 +1,8 @@
 // 城市数据：加载编译好的地图，提供高度、碰撞、道路、地点查询。主线程和瓦片线程共用。
 import { clamp } from '../util/math';
-import { readInitialMapFile } from './tileBlocks';
+import { readInitialMapFile, TileBlocks } from './tileBlocks';
 import { decodeHeights } from './mapPacking';
-import { K, deckHeight, deckSegment, prepareRoads, type DeckSeg } from './roadShape';
+import { K, deckHeight, deckSegment, fitLanding, prepareRoads, type DeckSeg } from './roadShape';
 import { joinWalks } from './walkways';
 export type { DeckSeg } from './roadShape';
 
@@ -25,7 +25,7 @@ export interface Poi { id: number; kind: string; name: string; x: number; z: num
 export interface Place { name: string; x: number; z: number; /** 0 街区 1 山 2 公园 3 大学 */ kind: number; r: number }
 export interface Deck { road: number; a: number; b: number; water?: number[] }
 type Box = [number, number, number, number];
-interface Json { bounds: Box; tile: number; cell: number; nx: number; nz: number; kinds: string[]; strings: string[]; buildings: [number, number, number, number, number, number, number[][], number?][]; roads: [number, number, number, number, number, number[], number[], number[] | 0][]; nodes: number; decks: [number, number, number, number[]?][]; stations: { name: string; x: number; z: number; ent: [number, number, string][] }[]; lines: [string, string, string[]][]; pois: [string, number, number, number][]; places: [number, number, number, number, number?][]; border: number[]; trees: number[][]; landmarks: Record<string, { c: [number, number]; box: Box; r: number[]; y: number } | null> }
+interface Json { bounds: Box; tile: number; cell: number; nx: number; nz: number; kinds: string[]; strings: string[]; buildings: [number, number, number, number, number, number, number[][], number?][]; roads: [number, number, number, number, number, number[], number[], number[] | 0, number[]?][]; nodes: number; decks: [number, number, number, number[]?][]; stations: { name: string; x: number; z: number; ent: [number, number, string][] }[]; lines: [string, string, string[]][]; pois: [string, number, number, number][]; places: [number, number, number, number, number?][]; border: number[]; trees: number[][]; landmarks: Record<string, { c: [number, number]; box: Box; r: number[]; y: number } | null> }
 
 export type CityFiles = [json: ArrayBuffer, terrain: ArrayBuffer, tiles: ArrayBuffer];
 
@@ -103,6 +103,8 @@ export class City {
   private roofs = new Cells<Building>(48);
   private bGrid = new Cells<number>(48); private dGrid = new Cells<DeckSeg>(48); private rGrid = new Cells<number>(96);
   /** 近处瓦片的 1 米地表类别栅格，由世界模块装入 */ readonly raster = new Map<number, Uint8Array>();
+  private tileBlocks?: TileBlocks;
+  get blocks() { return this.tileBlocks ??= new TileBlocks(this); }
   constructor(j: Json, readonly terrain: Int16Array, readonly tiles: Int16Array, readonly tileIdx: Uint32Array, withPois = true) {
     this.bounds = j.bounds; this.tile = j.tile; this.cell = j.cell; this.nx = j.nx; this.nz = j.nz; this.gw = (j.nx * j.tile) / j.cell + 1; this.gh = (j.nz * j.tile) / j.cell + 1; this.kinds = j.kinds; this.border = j.border; this.treeRows = j.trees; this.landmarks = j.landmarks; this.nodeCount = j.nodes;
     const S = (i: number) => (i < 0 ? '' : j.strings[i]), un = (d: number[]) => { const o = new Float32Array(d.length); let x = 0, z = 0; for (let i = 0; i < d.length; i += 2) { x += d[i]; z += d[i + 1]; o[i] = x / 10; o[i + 1] = z / 10; } return o; };
@@ -129,17 +131,28 @@ export class City {
     const floor = (x: number,z: number)=>this.ground(x,z)+.02;
     for (const d of this.decks) {
       const r = this.roads[d.road], hw = r.w/2+(r.kind<CAR_KINDS ? .45 : .08);
+      const flat = r.kind<CAR_KINDS && !d.water &&
+        r.y?.every((y,i)=>Math.abs(y-this.ground(r.p[i*2],r.p[i*2+1]))<.07);
       r.spans ??= [];
       for (let i=d.a; i<d.b; i++) {
         const seg = deckSegment(this,r,i,hw);
         if (!seg) continue;
-        const {a,b} = seg;
-        if (r.kind<CAR_KINDS && Math.min(a[1]-floor(a[0],a[2]),b[1]-floor(b[0],b[2]))<1.5)
-          seg.floor = floor;
+        if (r.kind<CAR_KINDS) fitLanding(seg,floor,!!flat,i===d.a,i+1===d.b);
         r.spans[i] = seg;
         this.dGrid.add(seg.box,seg);
       }
     }
+    // 路口横坡只存发生变化的点，编号为断面序号 × 2 + 左右侧，修正量为毫米。
+    j.roads.forEach((data,id)=>{
+      const shift = data[8], spans = this.roads[id].spans;
+      if (!shift || !spans) return;
+      for (let i=0; i<shift.length; i+=2) {
+        const k = shift[i]>>1, right = shift[i]&1;
+        const a = spans[k-1], b = spans[k], dy = shift[i+1]/1000;
+        if (a) (right ? a.b1 : a.b0)[1] += dy;
+        if (b) (right ? b.a1 : b.a0)[1] += dy;
+      }
+    });
     joinWalks(this,this.dGrid,ZEBRA);
     this.lines = j.lines.map(([name, color, stops]) => ({ name, color, stops })); this.stations = j.stations.map((s) => ({ ...s, lines: this.lines.map((l, i) => (l.stops.includes(s.name) ? i : -1)).filter((i) => i >= 0) }));
     this.places = j.places.map((p) => ({ name: S(p[0]), x: p[1], z: p[2], kind: p[3], r: p[4] ?? 0 }));
@@ -170,7 +183,18 @@ export class City {
   normal(x: number, z: number, out: [number, number, number] = [0, 1, 0]) { const e = 12, a = this.ground(x - e, z) - this.ground(x + e, z), b = this.ground(x, z - e) - this.ground(x, z + e), l = Math.hypot(a, 2 * e, b); out[0] = a / l; out[1] = (2 * e) / l; out[2] = b / l; return out; }
   tileOf(x: number, z: number) { const i = Math.floor((x - this.bounds[0]) / this.tile), j = Math.floor((z - this.bounds[1]) / this.tile); return i < 0 || j < 0 || i >= this.nx || j >= this.nz ? -1 : j * this.nx + i; }
   /** 脚下的地表类别；瓦片还没加载时按硬地处理 */
-  surface(x: number, z: number): Surf { const t = this.tileOf(x, z), r = this.raster.get(t); if (!r) return Surf.Base; const lx = x - this.bounds[0] - (t % this.nx) * this.tile, lz = z - this.bounds[1] - Math.floor(t / this.nx) * this.tile; return r[Math.min(BRES - 1, Math.floor(lz)) * BRES + Math.min(BRES - 1, Math.floor(lx))]; }
+  surface(x: number, z: number): Surf {
+    const t = this.tileOf(x,z), r = this.raster.get(t);
+    if (!r) return Surf.Base;
+    const u=x-this.bounds[0]-t%this.nx*this.tile, v=z-this.bounds[1]-Math.floor(t/this.nx)*this.tile;
+    const i=Math.min(BRES-1,Math.floor(u)), j=Math.min(BRES-1,Math.floor(v)), k=j*BRES+i, s=r[k];
+    // 在不同材质交界的一米格内，按实际多边形判断车轮是否压上路缘或进入水面。
+    if (i && i+1<BRES && s===r[k-1] && s===r[k+1] && s===r[k-BRES] && s===r[k+BRES] &&
+        s===r[k-BRES-1] && s===r[k-BRES+1] && s===r[k+BRES-1] && s===r[k+BRES+1]) return s;
+    // 命中唯一的地表时才覆盖栅格。量化误差产生的重叠或空隙仍用栅格值。
+    const mask = this.tileIdx.length && this.blocks.materialMask(t,r,u,v);
+    return mask && !(mask&(mask-1)) ? 31-Math.clz32(mask) : s;
+  }
   /** 行人不该走的机动车道。传入脚底高度时，先检查同层的桥面和通行净空。 */
   lane(x: number, z: number, y?: number) {
     if (y!==undefined) {
@@ -259,6 +283,16 @@ export class City {
       if ((x-a[0]-t*dx)**2+(z-a[2]-t*dz)**2 < (d.reach+radius)**2) return true;
     }
     return false;
+  }
+  /** 车流跟随同一层最上面的沥青。路口可能有两块桥板，也可能是地面和引道相接。 */
+  roadHeight(x: number, z: number, y: number): number | null {
+    let top: number | null = null;
+    for (const d of this.dGrid.at(x,z)) {
+      if (this.roads[d.road].kind>=CAR_KINDS) continue;
+      const h = deckHeight(d,x,z);
+      if (h!==null && Math.abs(h-y)<1.2 && (top===null || h>top)) top = h;
+    }
+    return top;
   }
   hasDeck(x: number, z: number) {
     for (const deck of this.dGrid.at(x,z)) if (deckHeight(deck,x,z) !== null) return true;

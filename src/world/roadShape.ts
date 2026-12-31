@@ -32,6 +32,10 @@ export interface DeckSeg {
   reach: number;
   /** 低引道与地面沥青重叠时，轮胎和标线都跟随上表面。 */
   floor?: (x: number,z: number)=>number;
+  /** 全线贴地、下方没有水面的桥跨随地形铺设。 */
+  grounded?: boolean;
+  /** 落地断面在两个网格点之间也必须与地形重合。 */
+  rise?: (x: number,z: number)=>number;
   /** 车行桥上的过街口，供标线、护栏和行人共用。 */
   walks?: WalkLink[];
   /** 步道接入车行桥后，桥面以内共用沥青，外侧按裁剪后的坡面落脚。 */
@@ -99,19 +103,33 @@ function bend(a: Arm, b: Arm, through=true) {
   const [hl,hw] = CAR_SIZE[kind<=K.tertiary ? 'bus' : 'van'];
   const widen = (arm: Arm, other: Arm) => {
     const {r,i,sign,x,z} = arm;
-    if (other.r.kind===K.service || !r.deck?.[sign>0 ? i : i-1]) return;
+    if ((other.r.kind===K.service && r.kind!==K.service) || !r.deck?.[sign>0 ? i : i-1]) return;
     const outside = -Math.sign(x*other.z-z*other.x)*sign;
     const lanes = laneCount(r,1)+laneCount(r,-1);
     const offset = (r.w-.8)*.5*(1-1/lanes);
     const swing = hl*sin+hw*Math.abs(cos)+offset*(through ? 1 : Math.abs(cos));
-    const margin = other.length<hl || (through && r.w!==other.r.w) ? .95 : .35;
+    const margin = other.length<hl*1.6 || (through && r.w!==other.r.w) || (!through && r.kind===K.service) ? .95 : .35;
     // 多车道的外侧车道离转角更近，车头要多一点余量。
-    const extra = Math.min(hl*(lanes>1 ? .62 : .58),swing+margin-(r.w/2+.13));
+    const extra = Math.min(hl*(r.kind===K.service && through ? .85 : lanes>1 ? .62 : .58),swing+margin-(r.w/2+.13));
     // 弯后车尾仍在转，直角弯保持一个车长再按 1:8 收窄。岔口已有横向路面可利用。
     shoulder(arm,outside,extra,through ? hl*(1+sin) : 0);
     if (!through) shoulder(arm,-outside,Math.min(1.65,extra),hl+1);
   };
   widen(a,b); widen(b,a);
+}
+
+/** 落地后的急弯仍需容纳车头。单独算出应补铺的路肩，不给地面路段生成桥梁和护栏。 */
+export function groundShoulders(r: Road) {
+  let surface: Road | undefined;
+  for (let i=1; i*2+2<r.p.length; i++) {
+    if (r.deck?.[i-1] || r.deck?.[i]) continue;
+    const a = arm(r,i,-1), b = arm(r,i,1);
+    if (!a || !b || a.x*b.x+a.z*b.z<-.5) continue;
+    surface ??= {...r,shoulder:undefined,inset:undefined,deck:Uint8Array.from(
+      {length:r.p.length/2-1},(_,k)=>Number(!r.deck?.[k]))};
+    bend({...a,r:surface},{...b,r:surface});
+  }
+  return surface?.shoulder ? surface : undefined;
 }
 
 export function prepareRoads(roads: Road[], cars: number) {
@@ -229,6 +247,17 @@ export function prepareRoads(roads: Road[], cars: number) {
   // 弯后第一小段若比渐变区短，在下一段接着收窄，保持护栏两端同宽。
   for (const [a,b] of seams) for (const sign of [-1,1]) {
     const u = a.sign*sign, v = -b.sign*sign;
+    // 很短的渐变段没有中间断面，端部车道仍然容得下车辆，车尾却会扫到收窄的一侧。
+    // 两边同时加宽，保证接缝处的护栏仍共用一个角点。
+    const narrow = a.r.w<b.r.w ? a : b;
+    const change = Math.abs(a.r.w-b.r.w)/2;
+    if (change && narrow.r.inset?.[narrow.i] && narrow.r.inset[narrow.i]<1) {
+      const hl = CAR_SIZE[Math.min(a.r.kind,b.r.kind)<=K.tertiary ? 'bus' : 'van'][0];
+      const wide = narrow===a ? b : a;
+      const compact = wide.r.len<3*hl && wide.r.inset && wide.r.lanes>1;
+      const extra = Math.min(.8,Math.max(compact ? .2 : 0,change*hl/narrow.r.len-.45));
+      if (extra>0) shoulder(narrow,narrow===a ? u : v,extra,hl);
+    }
     const left = a.r.shoulder?.[a.i*2+Number(u>0)] ?? 0;
     const right = b.r.shoulder?.[b.i*2+Number(v>0)] ?? 0;
     if (left>right) shoulder(b,v,left,0);
@@ -298,5 +327,20 @@ export function deckHeight(d: DeckSeg,x: number,z: number): number | null {
       if (h!==null) return h;
     }
   }
-  return y!==null && d.floor ? Math.max(y,d.floor(x,z)) : y;
+  if (y===null || !d.floor) return y;
+  const floor = d.floor(x,z);
+  if (d.grounded || y<=floor) return floor;
+  return d.rise ? Math.min(y,floor+d.rise(x,z)) : y;
+}
+
+/** 低坡段的断面与真实地形相交，离线接坡和运行时网格采用相同上限。 */
+export function fitLanding(d: DeckSeg, floor: (x:number,z:number)=>number, flat: boolean, start: boolean, end: boolean) {
+  const {a,b} = d, h0 = a[1]-floor(a[0],a[2]), h1 = b[1]-floor(b[0],b[2]);
+  if (Math.min(h0,h1)<1.5) d.floor = floor;
+  if (flat) { d.grounded = true; return; }
+  if (!(start && h0<.01) && !(end && h1<.01)) return;
+  const fromA = start && h0<.01, c = fromA ? a : b, edge = fromA ? d.a0 : d.b0;
+  const dx = edge[2]-c[2], dz = c[0]-edge[0];
+  const rate = Math.max(.22,Math.max(h0,h1)/d.L+.05)/(Math.hypot(dx,dz) || 1);
+  d.rise = (x,z)=>Math.abs((x-c[0])*dx+(z-c[2])*dz)*rate;
 }

@@ -6,9 +6,10 @@
 import fs from 'node:fs';
 import { surfacePolygons } from './surface-polygons.mjs';
 import { gradeRoads, gradeTerrain } from './road-profile.mjs';
+import { fitJunctions, fitShoulders } from './road-junctions.mjs';
 import { spaceWalks } from './walkways.mjs';
 import { assignLanes, taggedLanes } from './road-lanes.mjs';
-import { lineOffset, prepareRoads } from '../src/world/roadShape.ts';
+import { groundShoulders, lineOffset, prepareRoads } from '../src/world/roadShape.ts';
 import { clearStreetFronts, openStreetPassages, sidewalkWidth } from './street-fronts.mjs';
 import { proj, TILE, CELL, X0, Z0, X1, Z1, NX, NZ, GW, GH, readPng, writePng, fillRings, toC, fromC, inter, diff, union, evenOdd, offsetLines, offsetPolys, toPolys, area, centroid, inRing, bbox, simplify, simplifyRing, Grid, hash } from './lib.mjs';
 
@@ -135,7 +136,7 @@ const H = (() => {
   return h;
 })();
 /** 三角化地形上的高度，与运行时一致：每格沿 (0,0)-(1,1) 对角线切开 */
-const hAt = (x, z) => { const u = Math.max(0, Math.min(RW - 1.001, (x - X0) / CELL)), v = Math.max(0, Math.min(RH - 1.001, (z - Z0) / CELL)), i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, o = j * RW + i, h00 = H[o], h10 = H[o + 1], h01 = H[o + RW], h11 = H[o + RW + 1]; return a >= b ? h00 + (h10 - h00) * a + (h11 - h10) * b : h00 + (h01 - h00) * b + (h11 - h01) * a; };
+const hAt = (x, z, data=H) => { const u = Math.max(0, Math.min(RW - 1.001, (x - X0) / CELL)), v = Math.max(0, Math.min(RH - 1.001, (z - Z0) / CELL)), i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j, o = j * RW + i, h00 = data[o], h10 = data[o + 1], h01 = data[o + RW], h11 = data[o + RW + 1]; return a >= b ? h00 + (h10 - h00) * a + (h11 - h10) * b : h00 + (h01 - h00) * b + (h11 - h01) * a; };
 { let m = 0, mi = 0; H.forEach((v, i) => { if (v > m) { m = v; mi = i; } }); log('地形最高', m.toFixed(1), '米，在', gx(mi % RW), gz(Math.floor(mi / RW)), '大南山附近', Math.max(...Array.from({ length: 60 }, (_, k) => hAt(-3200 + (k % 10) * 200, 1800 + Math.floor(k / 10) * 300))).toFixed(1)); }
 
 // ================================================================ 道路
@@ -179,7 +180,7 @@ for (const w of ways) {
 log('道路', roads.length, '车道', assignLanes(roads.filter(r => r.car)));
 // 海岸线独立于内陆水系，整坡时也要锁定海面上的地形格。
 const waterCells = cellMask(f => f.c===C.water);
-fillRings(seaC.map(fromC),X0-CELL/2,Z0-CELL/2,CELL,RW,RH,(i,j)=>{waterCells[j*RW+i]=1;});
+fillRings(seaC.map(fromC),X0-CELL/2,Z0-CELL/2,CELL,RW,RH,(i,j)=>{waterCells[j*RW+i]=2;});
 gradeTerrain(roads,H,waterCells);
 const walkEnds = new Map();
 // 桥与天桥：先找它跨过了什么，给跨越点定净空，再沿路网按最大坡度向两侧放坡
@@ -260,7 +261,7 @@ function bridgeSections() {
     const p = Float32Array.from(r.p.flat(),v=>Math.round(v*10)/10);
     let len = 0;
     for (let k=2;k<p.length;k+=2) len += Math.hypot(p[k]-p[k-2],p[k+1]-p[k-1]);
-    sections.set(r,{kind:r.kind,oneway:r.oneway,lanes:r.lanes,w:Math.round(r.width*10)/10,n:roadNodes.get(r),p,len});
+    sections.set(r,{kind:r.kind,oneway:r.oneway,lanes:r.lanes,ahead:r.ahead,w:Math.round(r.width*10)/10,n:roadNodes.get(r),p,len});
   }
   for (const [r,s] of sections) if (r.bridge || r.hi) {
     s.deck = Uint8Array.from(r.up.slice(1),(_,i)=>Number(elevated(r,i)));
@@ -268,8 +269,11 @@ function bridgeSections() {
   prepareRoads([...sections.values()],CAR);
   return sections;
 }
+fitJunctions(roads,bridgeSections(),hAt);
 const sections = bridgeSections(), landings = new Grid(TILE), rampEnds = new Set();
 spaceWalks(roads,sections,roadNodes,hAt);
+const terrain = Int16Array.from(H,v=>Math.round(v*50));
+fitShoulders(sections,(x,z)=>hAt(x,z,terrain)/50);
 /** 切成贴地段和架空段 */
 const groundLines = [], decks = [];
 for (const r of roads) {
@@ -300,7 +304,10 @@ for (const {r,a,b} of decks) if (r.car) {
     const p = r.p[i], q = r.p[i+1], at = t => [p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
     const t0 = u>end ? (u-end)/(u-v) : 0, t1 = v>end ? (end-u)/(v-u) : 1;
     groundLines.push({r,landing:true,p:[t0 ? at(t0) : p,t1<1 ? at(t1) : q]});
-    if (!s.shoulder?.subarray(2*i,2*i+4).some(w=>w>0)) continue;
+    // 并道渐变和折角会把外侧轮迹带到原始等宽路面以外。
+    if (!s.shoulder?.subarray(2*i,2*i+4).some(w=>w>0) &&
+        Math.hypot(s.side[2*i],s.side[2*i+1])<=1.08 &&
+        Math.hypot(s.side[2*i+2],s.side[2*i+3])<=1.08) continue;
     const point = (side,t) => {
       const start = edge(i,side), finish = edge(i+1,side);
       return start.map((x,k)=>x+(finish[k]-x)*t);
@@ -309,8 +316,38 @@ for (const {r,a,b} of decks) if (r.car) {
     if (area(surface)>.01) landings.add(bbox([surface]),toC(surface));
   }
 }
+// 地面折角的轮迹沿两侧车道的交点转向，原有圆弧路沿有时会切掉外轮下方的沥青。
+// 补铺部分属于地面路，和桥下须保留的水面分开处理。
+const roadTurns = new Grid(TILE);
+for (const s of sections.values()) {
+  const turn = groundShoulders(s), last = s.p.length/2-1;
+  const skew = i => Math.hypot(s.side[2*i],s.side[2*i+1])>1.1;
+  const edge = (i,side) => {
+    const w = lineOffset(turn ?? s,i,side*s.w/2);
+    const x=s.p[2*i], z=s.p[2*i+1];
+    let u=x+s.side[2*i]*w, v=z+s.side[2*i+1]*w;
+    // 斜接处跨过拼接线少许，防止两侧分开量化时留下细缝。
+    if ((i===0 || i===last || s.deck?.[i-1] || s.deck?.[i]) && skew(i)) {
+      const j=i===0 || s.deck?.[i-1] ? i+1 : i-1, dx=x-s.p[2*j], dz=z-s.p[2*j+1], t=.15/(Math.hypot(dx,dz) || 1);
+      u+=dx*t; v+=dz*t;
+    }
+    return [u,v];
+  };
+  for (let i=0; i<last; i++) {
+    if (s.deck?.[i] || !(skew(i) || skew(i+1) || turn?.shoulder.subarray(2*i,2*i+4).some(w=>w>0))) continue;
+    const x=s.p[2*i], z=s.p[2*i+1], dx=s.p[2*i+2]-x, dz=s.p[2*i+3]-z, L=Math.hypot(dx,dz);
+    const add = surface => { if (area(surface)>.01) roadTurns.add(bbox([surface]),toC(surface)); };
+    // 很长的直段只在转角附近补铺，避免把几百米路旁的人行道一同占用。
+    const run = s.kind<=4 ? 32 : 18;
+    if (L>2*run) {
+      const end = (t,w)=>[x+(dx*t-dz*w)/L,z+(dz*t+dx*w)/L], w = s.w/2;
+      add([...edge(i,-1),...end(run,-w),...end(run,w),...edge(i,1)]);
+      add([...end(L-run,-w),...edge(i+1,-1),...edge(i+1,1),...end(L-run,w)]);
+    } else add([...edge(i,-1),...edge(i+1,-1),...edge(i+1,1),...edge(i,1)]);
+  }
+}
+const roadSides = roads.map(r=>sections.get(r)?.side);
 sections.clear();
-log('贴地线段', groundLines.length, '架空段', decks.length);
 
 // ================================================================ 地表互斥分区
 // 路线按瓦片取出后再缓冲，避免全区路面并成一个巨型多边形
@@ -320,6 +357,25 @@ for (const { r, p, landing } of groundLines) {
   const q = toC(simplify(p.flat(), 0.12)), e = r.width / 2 + 5; let run = [q[0]];
   for (let i = 1; i < q.length; i++) { run.push(q[i]); if (i < q.length - 1 && run.length < 8) continue; const b = bbox([fromC(run)]); lineGrid.add([b[0] - e, b[1] - e, b[2] + e, b[3] + e], { r, run, landing }); run = [q[i]]; }
 }
+// 有些步道在原图上标作桥，实际与辅路同高。和地面路网一起裁切，沥青上不再多铺一层砖。
+// 用整幅步道与水域相交测试，跨水的平桥必须保留桥板和护栏。
+const featGrid = new Grid(TILE); for (const f of feats) featGrid.add(f.b, f);
+for (let i=decks.length-1; i>=0; i--) {
+  const {r} = decks[i];
+  if (r.car || !r.flat) continue;
+  const run = toC(r.p.flat()), pavement = offsetLines([run],r.width/2+.08);
+  if (!pavement.length) continue;
+  const box = bbox(pavement.map(fromC));
+  const crosses = [...lineGrid.get(box)].some(s=>s.r.car && !s.landing &&
+    inter(pavement,offsetLines([s.run],s.r.width/2)).length);
+  if (!crosses || inter(pavement,seaC).length ||
+      [...featGrid.get(box)].some(f=>f.c===C.water && inter(pavement,f.paths).length)) continue;
+  r.bridge = r.flat = false;
+  decks.splice(i,1);
+  groundLines.push({r,p:r.p});
+  lineGrid.add(box,{r,run});
+}
+log('贴地线段', groundLines.length, '架空段', decks.length);
 const SIDE = (r) => sidewalkWidth[KINDS[r.kind]] ?? 0;
 function sheetsOf(x0, z0, x1, z1) {
   const M = 24, near = lineGrid.get([x0 - M, z0 - M, x1 + M, z1 + M]), by = {}, put = (k, w, l) => (((by[k] ??= new Map()).get(w) ?? by[k].set(w, []).get(w)).push(l));
@@ -329,11 +385,12 @@ function sheetsOf(x0, z0, x1, z1) {
     else if (r.kind === 15) put('plaza', r.width, run); else put('path', r.width, run);
   }
   const o = {}; for (const k of ['road', 'walk', 'plaza', 'path', 'major', 'verge', 'landing']) o[k] = by[k] ? union([...by[k]].flatMap(([w, ls]) => offsetLines(ls, w / 2))) : [];
+  const turns = roadTurns.get([x0,z0,x1,z1]);
+  if (turns.size) o.road = union([...o.road,...turns]);
   const extra = landings.get([x0,z0,x1,z1]);
   if (extra.size) o.landing = union([...o.landing,...extra]);
   const big = [toC([x0 - M, z0 - M, x1 + M, z0 - M, x1 + M, z1 + M, x0 - M, z1 + M])]; o.median = o.major.length ? diff(offsetPolys(offsetPolys(inter(big, o.major), 7), -7), o.road) : []; return o;
 }
-const featGrid = new Grid(TILE); for (const f of feats) featGrid.add(f.b, f);
 const coverW = (NX * TILE) / 4, coverH = (NZ * TILE) / 4, cover = new Uint8Array(coverW * coverH).fill(C.sea);
 const parts = [], index = new Uint32Array(NX * NZ + 1); let off = 0, npts = 0;
 let seaRow = [];
@@ -343,7 +400,9 @@ for (let tj = 0; tj < NZ; tj++) for (let ti = 0; ti < NX; ti++) {
   const near = [...featGrid.get(bx)].filter((f) => f.b[2] > x0 && f.b[0] < x1 && f.b[3] > z0 && f.b[1] < z1), pick = (k) => sh[k], cls = (c) => near.filter((f) => f.c === c).flatMap((f) => (f.paths.length > 1 || f.paths[0]?.length > 400 ? inter([rect], f.paths) : f.paths)); // 每个要素先按自身洞裁好，避免互相抵消
   if (ti === 0) seaRow = inter([toC([X0, z0, X1, z0, X1, z1, X0, z1])], seaC); const sea = inter([rect], seaRow);
   if (sh.landing.length) {
-    const land = diff(sh.landing,[...sea,...cls(C.water)]);
+    // 水面和路面各自简化轮廓时，岸线可能出现一两厘米宽的路缘碎片。让桥头铺装压住这条缝。
+    const water = [...sea,...cls(C.water)];
+    const land = diff(sh.landing,water.length ? offsetPolys(water,-.04) : water);
     if (land.length) sh.road = union([...sh.road,...land]);
   }
   take(pick('road'), C.road); if (sea.length) { const w = pick('walk'), p = pick('path'); take(diff(w, sea), C.walk); take(p, C.path); take(sea, C.sea); }
@@ -355,8 +414,9 @@ for (let tj = 0; tj < NZ; tj++) for (let ti = 0; ti < NX; ti++) {
   for (const c of [C.wood, C.farm, C.grass, C.industrial, C.residential]) take(cls(c), c); if (rest.length) out.push([C.base, rest]);
   const buf = []; let polyN = 0; const head = [];
   for (const [c, paths] of out) for (const poly of toPolys(paths)) {
-    const rings = poly.map(fromC).map(clean).filter(r=>r.length>=6);
-    if (!rings.length || Math.abs(area(rings[0]))<.6) continue;
+    const rings = poly.map(fromC).map(r=>clean(r,x0,z0)).filter(r=>r.length>=6);
+    // 道路从瓦片顶角斜穿时，一小片三角形也是连续的轮迹。
+    if (!rings.length || Math.abs(area(rings[0]))<(c===C.road ? .005 : .6)) continue;
     for (const rs of surfacePolygons(rings,x0,z0)) {
       fillRings(rs,X0,Z0,4,coverW,coverH,(x,y)=>{cover[y*coverW+x]=c;});
       polyN++;
@@ -370,9 +430,20 @@ for (let tj = 0; tj < NZ; tj++) for (let ti = 0; ti < NX; ti++) {
   }
   const data = new Int16Array(2 + head.length + buf.length); data[0] = polyN; data[1] = head.length; data.set(head, 2); data.set(buf, 2 + head.length); parts.push(Buffer.from(data.buffer)); index[tj * NX + ti] = off / 2; off += data.byteLength; if (ti === 0 && tj % 9 === 0) log('分区', tj, '/', NZ, (off / 1e6).toFixed(1) + 'MB');
 }
-function clean(r) { return simplifyRing(r, 0.025); }
+function clean(r,x0,z0) {
+  const reduced = simplifyRing(r,.025);
+  if (reduced.length===r.length) return reduced;
+  // 两侧街区分别简化。去掉裁切点会把沿界的一条直边拉斜，留下细缝或伸进沥青的路缘。
+  const onEdge = ring => {
+    let n=0;
+    for (let i=0; i<ring.length; i+=2)
+      if (ring[i]===x0 || ring[i]===x0+TILE || ring[i+1]===z0 || ring[i+1]===z0+TILE) n++;
+    return n;
+  };
+  return onEdge(r)===onEdge(reduced) ? reduced : r;
+}
 index[NX * NZ] = off / 2; fs.writeFileSync(new URL('tiles.bin', OUT), Buffer.concat([Buffer.from(index.buffer), ...parts])); log('地表', npts, '点', (off / 1e6).toFixed(1) + 'MB'); writePng(new URL('cover.png', OUT), coverW, coverH, 1, cover);
-{ const t = new Int16Array(H.length); for (let i = 0; i < t.length; i++) t[i] = Math.round(H[i] * 50); fs.writeFileSync(new URL('terrain.bin', OUT), Buffer.from(t.buffer)); }
+fs.writeFileSync(new URL('terrain.bin', OUT), Buffer.from(terrain.buffer));
 const coverAt = (x, z) => { const i = Math.floor((x - X0) / 4), j = Math.floor((z - Z0) / 4); return i < 0 || j < 0 || i >= coverW || j >= coverH ? C.sea : cover[j * coverW + i]; };
 
 // ================================================================ 建筑
@@ -440,7 +511,8 @@ log('地点', pois.length, '区域名', places.length);
 const border = (() => { const r = ringsOf(raw('boundary.json')[0]); let b = r[0]; for (const q of r) if (Math.abs(area(q)) > Math.abs(area(b))) b = q; return simplifyRing(b, 6).map((v) => Math.round(v)); })();
 
 // 路网输出
-const outR = roads.map((r) => { const pts = []; let px = 0, pz = 0; for (const [x, z] of r.p) { const a = Math.round(x * 10), b = Math.round(z * 10); pts.push(a - px, b - pz); px = a; pz = b; } return [r.kind, str(r.name), r.lanes, Math.round(r.width * 10), (r.oneway ? 1 : 0) | (r.crossing ? 2 : 0) | (r.hi || r.flat ? 4 : 0) | (r.sidewalk ? 8 : 0) | (!r.oneway && r.lanes > 1 && r.ahead * 2 !== r.lanes ? r.ahead << 4 : 0), roadNodes.get(r), pts, r.hi || r.flat ? r.y.map((v) => Math.round(v * 10)) : 0]; });
+// 仍以分米为单位。高程多保留一位，避免短弯的内侧车轮在半米内升降整整一分米。
+const outR = roads.map((r) => { const pts = []; let px = 0, pz = 0; for (const [x, z] of r.p) { const a = Math.round(x * 10), b = Math.round(z * 10); pts.push(a - px, b - pz); px = a; pz = b; } return [r.kind, str(r.name), r.lanes, Math.round(r.width * 10), (r.oneway ? 1 : 0) | (r.crossing ? 2 : 0) | (r.hi || r.flat ? 4 : 0) | (r.sidewalk ? 8 : 0) | (!r.oneway && r.lanes > 1 && r.ahead * 2 !== r.lanes ? r.ahead << 4 : 0), roadNodes.get(r), pts, r.hi || r.flat ? r.y.map((v) => Math.round(v * 100)/10) : 0, ...(r.offsets ? [r.offsets] : [])]; });
 const roadIdx = new Map(roads.map((r, i) => [r, i]));
 // 跨河的平桥几乎贴着高程网格，不能用离地高差判断是否需要护栏。
 // 桥面先于地表瓦片生成，把桥下确有水面的区段写入地图。
@@ -461,5 +533,5 @@ const named = (re) => buildingsRaw.filter((b) => re.test(zh(b.t))).map((b) => [z
 const landmarks = Object.fromEntries([[529272473, 'spring'], [264187661, 'eiffel'], [105683429, 'minghua'], [707365790, 'hanking']].map(([id, k]) => { const b = buildingsRaw.find((q) => q.id === id); return [k, b ? { c: centroid(b.r[0]).map(R1), box: b.b.map(R1), r: b.r[0].map(R1), y: R1(hAt(...centroid(b.r[0]))) } : null]; }));
 const json = { v: 1, bounds: [X0, Z0, X1, Z1], tile: TILE, cell: CELL, nx: NX, nz: NZ, kinds: KINDS, strings, buildings: outB, roads: outR, nodes: nid.size, decks: outD, stations, lines: LINES.map(([n, c, s]) => [n, c, s.split(' ').filter((q) => stations.some((t) => t.name === q))]), pois, places, border, trees, landmarks };
 log('退让车行道及人行道的建筑',clearStreetFronts(json));
-log('补足车道净空的建筑',openStreetPassages(json,hAt));
+log('补足车道净空的建筑',openStreetPassages(json,hAt,roadSides));
 fs.writeFileSync(new URL('city.json', OUT), JSON.stringify(json)); log('city.json', (fs.statSync(new URL('city.json', OUT)).size / 1e6).toFixed(1) + 'MB，完成');

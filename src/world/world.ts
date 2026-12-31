@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { Cells, Surf, WATER_DROP, type City, type CityFiles, type Line } from './city';
 import type { DeckOut, Mesh, TileOut } from './tilegen';
 import type { Req } from './worker';
-import { TileBlocks } from './tileBlocks';
+import type { TileBlocks } from './tileBlocks';
 import { bitsMaterial, env, facadeMaterial, groundMaterial, marksMaterial, railMaterial, toGeometry } from './materials';
 import { wearMaterial } from './roadWear';
 import { staticBounds } from './geometry';
@@ -51,7 +51,7 @@ export class World {
   regionsLeft = 0;
   time = 0;
   near = 700;
-  constructor(readonly city: City, private engine: Engine) { this.blocks = new TileBlocks(city); this.sky = new Sky(this.scene, engine.renderer, this.rainCover); this.grass = new Grass(city); this.solids = new Solids(city,this.props.parked.parking); this.scene.add(this.fixed, this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
+  constructor(readonly city: City, private engine: Engine) { this.blocks = city.blocks; this.sky = new Sky(this.scene, engine.renderer, this.rainCover); this.grass = new Grass(city); this.solids = new Solids(city,this.props.parked.parking); this.scene.add(this.fixed, this.grass.mesh, this.props.group, this.trees.group); this.groundDS = this.ground.clone(); this.groundDS.onBeforeCompile = this.ground.onBeforeCompile; this.groundDS.side = THREE.DoubleSide; this.water = null!; this.landmarks = null!; }
 
   async build(step: (label: string, p: number) => Promise<void>, at: { x: number; z: number }, files: CityFiles, cover: Cover) {
     await step('描出深圳湾的岸线', 0.3);

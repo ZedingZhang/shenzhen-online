@@ -36,7 +36,7 @@ function flatCity() {
   return {
     tile: 384, nx: 4, nz: 4, bounds: [-768, -768, 768, 768],
     buildingsIn: () => [], resolve: () => false, heightAt: () => 0, ground: () => 0, surface: () => Surf.Road, lane: () => false,
-    deckAt: () => null, ceilingAt: () => Infinity, ray: () => 1, wet: () => false,
+    deckAt: () => null, roadHeight: () => null, ceilingAt: () => Infinity, ray: () => 1, wet: () => false,
   };
 }
 // 测试场景也用真实的楼边、内外判定和高度筛选。
@@ -1222,8 +1222,19 @@ test('行人不走机动车道，只从斑马线过街，没有斑马线的街�
       city.raster.set(t,tile.raster);
       solids.add(tile,ox,oz);
     }
-    const { crowd, tick } = await streetCrowd(city,solids,undefined,50);
+    const { crowd, nav, tick } = await streetCrowd(city,solids,undefined,50);
     crowd.density = 1;
+    // 华夏路过街点在随机人群的生成范围边缘。安排两人从不同路沿出发，
+    // 保证每次都实际走过斑马线，其余人照常随机选路。
+    if (name==='世界之窗') {
+      const r=city.roads[14102], [a,b]=nav.edgesOf(r.id);
+      assert.ok(r.crossing);
+      for (const dir of [1,-1]) {
+        const p=crowd.list[dir===1 ? 0 : 1], s=a.s1-dir*5, q=nav.pose(r,s,dir,.45,{});
+        Object.assign(p,{on:true,e:dir===1?a:b,dir,t:s,lat:.45,pace:1.4,v:1.4,x:q.x,z:q.z,
+          y:city.heightAt(q.x,q.z,city.ground(q.x,q.z)),yaw:Math.atan2(q.ux,q.uz)});
+      }
+    }
     const roads = new Map();
     for (let i=0; i<40*20; i++) {
       tick(x,z,.05);
@@ -3338,11 +3349,14 @@ test('南头文化街驾驶位车辆压到路沿时，四轮独立贴地，停�
   const { TYRE_RADIUS } = await load('actors/dynamics');
   const city = City.from(...mapFiles(),false), p = actor(false);
   p.w.city=city; p.w.solids=new Solids(city);
-  for (const [type,x,z,yaw] of [
+  // 原来按一米栅格判定为压路缘的位置，四个轮胎实际都在沥青上。
+  // 同一辆车再横移三十厘米，验证压上真实路缘时四轮分别贴合两种材质。
+  for (const [type,cx,z,yaw] of [
     ['sedan',-2187.61747,-1672.815,3.0569272],
     ['van',-2186.898437,-1681.28751,3.0569272],
     ['suv',-2193.3899,-1770.931573,-2.9918668],
-  ]) {
+  ]) for (const dx of [0,.3]) {
+    const x=cx+dx;
     const id=city.tileOf(x,z);
     if (!city.raster.has(id)) city.raster.set(id,buildTile(city,id).raster);
     const r=new Ride('car',type,0xffffff);
@@ -3359,7 +3373,7 @@ test('南头文化街驾驶位车辆压到路沿时，四轮独立贴地，停�
         materials.add(city.surface(q.x,q.z));
         near(q.y,city.heightAt(q.x,q.z,r.pos.y),.003);
       }
-      assert.equal(materials.size,2);
+      assert.deepEqual(materials,new Set(dx ? [Surf.Road,Surf.Walk] : [Surf.Road]));
     };
     check();
     p.mount(r);
@@ -4907,6 +4921,143 @@ test('临海大道、海秀路和春园路加宽桥头接回沥青，后海大�
     const edge = nav.pose(r,124,1,side*(r.w/2+.29),{});
     assert.ok(solids.push(edge,edge.y,.2));
     assert.ok(!solids.push({...q},q.y,1));
+  }
+});
+
+test('主辅路交汇处和引道落地点没有横向台阶，桥头和急弯的车道中心铺满沥青', async () => {
+  const {Nav} = await load('world/nav'), {laneCount,laneEdges,deckHeight} = await load('world/roadShape');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  // 临海大道、广深公路、留仙大道的楼梯曾伸入车道，匝道及支路还有横向的高差。
+  for (const [id,start,end] of [[7306,0,22],[19200,44,64],[22716,298,345],[9373,0,14],
+    [23711,0,19],[24496,418,460],[20658,49,64],[20397,68,82],[20,4,13],
+    [7276,390,401],[9966,34,43],[22872,99,110],[12802,331,339],[7612,355,360]]) {
+    const r = city.roads[id];
+    assert.ok(r.len>start);
+    for (const dir of [1,-1]) for (let lane=0; lane<laneCount(r,dir); lane++) {
+      const [a,b] = laneEdges(r,dir,lane);
+      let last;
+      for (let s=start; s<Math.min(end,r.len); s+=.1) {
+        const {x,y,z} = nav.pose(r,s,dir,(a+b)/2,{});
+        const tile = city.tileOf(x,z);
+        if (!city.raster.has(tile)) city.raster.set(tile,buildTile(city,tile).raster);
+        const raised = Number.isFinite(y), base = raised ? y : city.ground(x,z);
+        const top = city.heightAt(x,z,base);
+        const msg = [r.name,id,dir,lane,s.toFixed(2)].join(' ');
+        if (!raised) assert.equal(city.surface(x,z),Surf.Road,msg);
+        if (last) {
+          const dist = Math.hypot(x-last.x,z-last.z);
+          const margin = !raised && !last.raised ? .028 : .08;
+          assert.ok(Math.abs(top-last.top)<margin+.2*dist,msg);
+        }
+        for (const d of city.dGrid.at(x,z)) {
+          const h = deckHeight(d,x,z);
+          if (h!==null) assert.ok(h-base<.16 || h-base>=3.75,msg);
+        }
+        last = {x,z,top,raised};
+      }
+    }
+  }
+  assert.ok(!city.roads[10046].spans,'贴地步道直接在南山大道辅路边收口');
+  const depot = city.buildings.find(b=>b.part===2 && b.name==='深圳地铁前海车辆段');
+  assert.ok(city.roads[6021].y.every(y=>y>depot.base+depot.h+.1));
+});
+
+test('窄路轮迹按真实边界判定沥青、水面和岸边，车流与玩家在同一层行驶', async () => {
+  const {Nav} = await load('world/nav'), {laneEdges} = await load('world/roadShape');
+  const {Traffic} = await load('world/traffic');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), traffic = new Traffic(city,nav,1);
+  // 斜向路沿和近水的急弯。1 米栅格中心在岸外或路缘上，轮胎仍在沥青上。
+  for (const [x,z] of [[3893.06,556.02],[1330.96,-1277.59],[8008.92,4749.94],
+    [5897.13,-7446.02],[6183.27,-8051.33],[-6209.53,-3454.53],[-1880.93,726.41],[-6527.79,-7552.1]]) {
+    const t = city.tileOf(x,z), tile = buildTile(city,t);
+    city.raster.set(t,tile.raster);
+    const u = x-city.bounds[0]-t%city.nx*city.tile, v = z-city.bounds[1]-Math.floor(t/city.nx)*city.tile;
+    assert.ok(surfacesAt(tile.ground,u,v).some(face=>face.surf===Surf.Road),[x,z].join(' '));
+    assert.equal(city.surface(x,z),Surf.Road);
+    near(city.heightAt(x,z,city.ground(x,z)),city.ground(x,z),.001);
+  }
+  // 岸边和桥头的沥青一直铺到桥板下，不在轮胎下方露出路缘。
+  for (const [x,z] of [[-4159.68823,1271.88379],[-3681.39246,-2315.90052],[2953.69157,-875.73403]]) {
+    const t=city.tileOf(x,z), base=city.ground(x,z);
+    city.raster.set(t,buildTile(city,t).raster);
+    assert.equal(city.surface(x,z),Surf.Road);
+    const top=city.roadHeight(x,z,base);
+    assert.ok(top!==null && Math.abs(top-base)<.03);
+    near(city.heightAt(x,z,base),top,.001);
+  }
+  const x=6157.55, z=-8115.96, t=city.tileOf(x,z);
+  city.raster.set(t,buildTile(city,t).raster);
+  assert.ok(city.wet(x,z));
+  near(city.heightAt(x,z,31.58),city.roadHeight(x,z,31.58),.001);
+  for (const [id,lane,s] of [[17401,2,6.17],[13168,0,4.66],[14800,0,77.98]]) {
+    const r=city.roads[id], [a,b]=laneEdges(r,1,lane), q=nav.pose(r,s,1,(a+b)/2,{});
+    const t=city.tileOf(q.x,q.z), low=Number.isFinite(q.y) ? q.y : city.ground(q.x,q.z);
+    city.raster.set(t,buildTile(city,t).raster);
+    const top=city.heightAt(q.x,q.z,low);
+    near(traffic.yAt(q,q.x,q.z),top,.002);
+    near(traffic.deckY(q.x,q.z,low,NaN),top,.002);
+  }
+});
+
+test('道路跨过街区边界，两侧的渲染三角形都铺到界线且没有路缘重叠', () => {
+  const city=City.from(...mapFiles(),false);
+  for (const [x,z] of [[3335.59,-8704],[-2683.8,512],[-3072,-1968.98],[6528,-1772.47],[-5760,-7568.35]]) {
+    for (const d of [-.001,.001]) {
+      const t=city.tileOf(x+d,z+d), tile=buildTile(city,t);
+      const u=x+d-city.bounds[0]-t%city.nx*city.tile, v=z+d-city.bounds[1]-Math.floor(t/city.nx)*city.tile;
+      assert.deepEqual(new Set(surfacesAt(tile.ground,u,v).map(q=>q.surf)),new Set([Surf.Road]),[x,z,d].join(' '));
+    }
+  }
+});
+
+test('车头和车尾通过匝道、支路和场站入口时不擦防撞墙、建筑或路边设施', async () => {
+  const {Nav} = await load('world/nav'), {deckMesh} = await load('world/tilegen');
+  const {laneEdges} = await load('world/roadShape');
+  const {VehicleBody,VehicleContacts} = await load('world/vehiclePhysics');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city), solids = new Solids(city);
+  const body = new VehicleBody(), walls = new VehicleContacts(), hit = new Contact();
+  solids.addBarriers(deckMesh(city,city.decks.map((_,i)=>i),0,0).barriers);
+  const loaded = new Set();
+  for (const [id,dir,lane,s] of [
+    [7306,-1,0,7.5],[13952,1,0,12.53],[2371,1,0,815.97],[14009,1,0,7.76],
+    [8633,1,0,0],[5659,1,0,0],[5657,1,3,300.5],[8471,1,3,0],
+    [3819,1,0,41.23],[64,-1,0,12.31],[13998,-1,0,176.6],
+    [8094,-1,0,336.5],[16846,1,0,5],[21359,1,0,911],[986,1,0,2.48],[16069,-1,0,17.8],
+  ]) {
+    const r = city.roads[id], [a,b] = laneEdges(r,dir,lane);
+    assert.ok(s<=r.len);
+    const q = nav.pose(r,s,dir,(a+b)/2,{});
+    if (!Number.isFinite(q.y)) q.y = city.ground(q.x,q.z);
+    for (const dx of [-9,9]) for (const dz of [-9,9]) {
+      const t = city.tileOf(q.x+dx,q.z+dz);
+      if (loaded.has(t)) continue;
+      loaded.add(t);
+      solids.add(buildTile(city,t),city.bounds[0]+t%city.nx*city.tile,city.bounds[1]+Math.floor(t/city.nx)*city.tile);
+    }
+    for (const type of ['sedan',r.kind<=4 ? 'bus' : 'van']) {
+      body.set(type,q,Math.atan2(q.ux,q.uz),0);
+      assert.ok(!walls.wallContact(body,city,hit),id+' '+type+' 擦建筑');
+      assert.ok(!solids.vehicleContact(body,hit),id+' '+type+' 擦护栏或路侧设施');
+    }
+  }
+});
+
+test('留仙大道天桥先在路缘齐平再爬升，双层路口用折返梯接通两侧入口', async () => {
+  const {K} = await load('world/city'), {Nav} = await load('world/nav');
+  const city = City.from(...mapFiles(),false), nav = new Nav(city);
+  const entry = city.roads[22710], bridge = city.roads[22708];
+  near(entry.y[0],entry.y[1],.12);
+  near(entry.y[1],bridge.y[0],.01);
+  assert.ok(bridge.y[1]-bridge.y[0]<bridge.len*.2);
+  const stairs = city.roads.find(r=>r.kind===K.steps && r.n[1]===24979 && r.n.at(-1)===24961);
+  assert.ok(stairs && stairs.len>30);
+  near(stairs.y[0],city.roads[14622].y.at(-1),.01);
+  near(stairs.y.at(-1),city.roads[14607].y[5],.01);
+  let last = nav.pose(stairs,0,1,0,{}).y;
+  for (let s=.15; s<stairs.len; s+=.15) {
+    const q = nav.pose(stairs,s,1,0,{});
+    assert.ok(Math.abs(q.y-last)<.12);
+    last = q.y;
   }
 });
 
