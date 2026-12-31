@@ -5981,3 +5981,33 @@ test('多车道末端连续有车掉头时，邻道久候的厢式车也应有�
   }
   assert.ok(through && turned && suv.dir<0 && suv.x>2894,'厢式车和 SUV 都应驶离');
 });
+
+test('学苑大道和乾丰二路两侧车道的公交掉头时，前后角都留在路缘内',async ()=>{
+  const {sim,cam,place,check,nav}=await trafficScene();
+  const {CAR_SIZE}=await load('world/vehicleSize');
+  const {carSpeed}=await load('world/nav');
+  const [hl,hw]=CAR_SIZE.bus,c=sim.cars[0];
+  for (const [id,dir] of [[23254,1],[23254,-1],[21557,1]]) {
+    const edges=nav.edgesOf(id), e=dir>0 ? edges.at(-1) : edges.find(t=>t.s1>30);
+    const s=dir>0 ? e.s1-26 : e.s0+26;
+    for (const lane of [0,1]) for (const [fps,far] of [[20,70],[30,70],[60,0]]) {
+      sim.clear();
+      place(c,'bus',id,s,Math.min(carSpeed(e.r),11),dir,lane);
+      const x=c.x+far,z=c.z;
+      cam.position.set(x,c.y+5,z);
+      let plan;
+      const info=[id,dir,lane,fps].join('/');
+      for (let i=0;i<fps*35 && c.dir===dir;i++) {
+        sim.update(1/fps,i/fps,x,z,cam,[]);
+        check(c);
+        plan ??= c.reversal;
+        if (!plan) continue;
+        const side=(c.x-plan.x)*Math.cos(plan.yaw)-(c.z-plan.z)*Math.sin(plan.yaw)-plan.approach;
+        const span=hl*Math.abs(Math.sin(c.yaw-plan.yaw))+hw*Math.abs(Math.cos(c.yaw-plan.yaw));
+        const edge=Math.abs(side)+span-e.r.w/2;
+        assert.ok(edge<=.001,info+' 公交扫过路缘 '+edge+' 米');
+      }
+      assert.ok(plan && c.dir===-dir,info+' 未完成掉头');
+    }
+  }
+});

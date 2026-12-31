@@ -14,6 +14,7 @@ export interface Reversal {
   yaw: number;
   offset: number;
   approach: number;
+  halfWidth?: number;
   hand: number;
   resume?: { e: Edge; s: number; lane: number; offset: number };
   radius: number;
@@ -68,6 +69,40 @@ export class Turnarounds {
     return type==='bus' ? 6.3 : type==='scooter' ? 1.55 : type==='van' ? 4.1 : 3.5;
   }
 
+  /** 起点可能有横移和偏角。按实际方向计算四角到中线的最远距离，包括每次换挡的端点。 */
+  private fit(plan:Reversal, type:CarType, aim:number, side:number, yaw:number) {
+    const width=plan.halfWidth!;
+    const [hl,hw]=TRAFFIC_SIZE[type];
+    const radius=this.radius(type);
+    let best=Infinity, chosen:number[]|undefined;
+    // 路端首选一把或三把。长车前后角会扫上人行道时才分两次倒车。
+    for (const delta of [0,-.15,.15,-.3,.3,-.45,.45]) {
+      const offset=aim+delta;
+      if (offset<=.25 || offset>=radius) continue;
+      for (let first=0;first<86;first=first ? first+1 : 42) {
+        const lengths=arcs(radius,offset,first);
+        if (!lengths.length) break;
+        let a=yaw-plan.yaw, z=side-plan.approach, span=0;
+        for (const length of lengths) {
+          const angle=Math.abs(length)/radius, n=Math.ceil(angle/.2);
+          const center=z+Math.sign(length)*radius*Math.cos(a);
+          for (let j=1;j<=n;j++) {
+            const at=a+angle*j/n, cos=Math.cos(at);
+            z=center-Math.sign(length)*radius*cos;
+            span=Math.max(span,Math.abs(z)+hl*Math.abs(Math.sin(at))+hw*Math.abs(cos));
+          }
+          a+=angle;
+          if (span>=best) break;
+        }
+        const score=span+Math.abs(delta)*.24;
+        if (score<best) { best=score; chosen=lengths; }
+        if (!first && !delta && span<width-.015) return;
+      }
+      if (best<width-.055) break;
+    }
+    if (chosen) return {radius,hand:1,lengths:chosen};
+  }
+
   private path(type:CarType,x:number,y:number,z:number,yaw:number,offset:number,hand=1) {
     const radius=Math.max(offset,this.radius(type));
     for (const first of offset>=radius ? [0] : [0,54,49,58,45]) {
@@ -80,6 +115,10 @@ export class Turnarounds {
   enter(plan:Reversal, type:CarType, x:number, y:number, z:number, yaw:number) {
     const side=(x-plan.x)*Math.cos(plan.yaw)-(z-plan.z)*Math.sin(plan.yaw);
     const aim=plan.offset-plan.hand*side*.5;
+    if (plan.halfWidth && aim<this.radius(type)) {
+      const narrow=this.fit(plan,type,aim,side,yaw);
+      if (narrow && this.clear(type,x,y,z,yaw,narrow.radius,narrow.lengths,1)) return {...plan,...narrow};
+    }
     for (const delta of [0,-.25,.25,-.5,.5,-.75,.75]) {
       const d=Math.max(.25,aim+delta);
       const path=this.path(type,x,y,z,yaw,d,plan.hand);
@@ -144,7 +183,10 @@ export class Turnarounds {
         e.len<(bus ? 18 : sc ? 6 : van ? 11 : 10)) return;
     const [l,r]=laneEdges(e.r,dir,lane);
     const offset=sc ? e.r.w/2-.9 : (l+r)/2;
-    const d=Math.max(.7,Math.min(offset,e.r.w/2-hw-.2));
+    // 外侧车道的长车提前向内收，车尾外摆量由转弯圆心到外侧后角的距离决定。
+    const halfWidth=e.r.w/2, r0=this.radius(type);
+    const swing=Math.hypot(r0+hw,hl)-r0;
+    const d=Math.max(.7,Math.min(offset,halfWidth-(bus ? swing+.7 : hw+.2)));
     const clearance=Math.hypot(Math.max(d,this.radius(type))+hw,hl)+.1;
     const inset=Math.max(clearance,sc ? d+1 : bus ? 10 : van ? 6.2 : 5.5);
     const end=dir>0 ? e.s1 : e.s0;
@@ -157,8 +199,9 @@ export class Turnarounds {
       const prev=this.nav.pose(e.r,s-dir*Math.min(e.len-back-.05,hl+4),dir,d,{...p});
       if (p.ux*prev.ux+p.uz*prev.uz<.92) continue;
       const {x,z}=p, yaw=Math.atan2(p.ux,p.uz), y=Number.isFinite(p.y) ? p.y : this.city.ground(x,z);
+      // 选址时保留宽弧试转的余量，等车实际到达起点时再根据路宽收紧转向。
       const path=this.path(type,x,y,z,yaw,d);
-      if (path) return {s,x,z,yaw,offset:d,approach:d,...path,leg:0,distance:0,pause:0};
+      if (path) return {s,x,z,yaw,offset:d,approach:d,halfWidth,...path,leg:0,distance:0,pause:0};
     }
   }
 }

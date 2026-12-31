@@ -711,7 +711,8 @@ export class Traffic {
     }
     let back: Reversal | undefined;
     const tgt = c.next?.back?.approach ?? this.laneOff(r,c.lane,sc,c.dir);
-    c.off = damp(c.off,tgt,1.6,dt);
+    // 掉头前在直道上完成横移，留出足够的回正距离。
+    c.off = damp(c.off,tgt,c.next?.back ? 2.8 : 1.6,dt);
     // 转入支路、从宽车道汇入匝道或绕过停靠车辆时，横向距离可能超过前视距离。
     // 目标在道路切线方向也必须位于车身前方，否则车会反复追赶已经驶过的点。
     const leadToTurn=c.next ? this.turnLead(c,c.next) : 0;

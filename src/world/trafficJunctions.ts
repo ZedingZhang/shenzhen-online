@@ -80,13 +80,14 @@ export class TrafficJunctions {
   limit(c:Car,clock:number,signal:number,lead:number,cars:Car[]) {
     if (this.active.has(c) || !c.next || c.bend) return Infinity;
     if (c.next.back) {
-      // 多车道路端有时还接了一条小车能通行的支路。连续掉头会一直占用邻道，
-      // 让已经停在掉头区外的下一辆车稍候，给并排久候的车一个驶离的空档。
+      // 多车道路端有时还接了一条可通行的支路。连续掉头不能一直占用邻道。
+      // 并排等候时，先让去支路或已经等得更久的车驶离。
       const back=c.next.back, left=(back.s-c.hs)*c.dir;
       if (!back.resume && c.v<.35 && left>TRAFFIC_SIZE[c.type][0]+1 && left<18) {
         for (const p of cars) {
           if (!p.on || p.e!==c.e || p.dir!==c.dir || p.lane===c.lane || !p.next ||
-              p.next.back || p.reversal || p.bend || p.red || p.stuck<6 || p.fallen) continue;
+              p.reversal || p.bend || p.red || p.stuck<6 || p.fallen) continue;
+          if (p.next.back && p.stuck<c.stuck+3) continue;
           const delta=(p.hs-c.hs)*c.dir;
           if (delta>-3 && delta<10) return 0;
         }
