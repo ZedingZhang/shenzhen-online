@@ -245,13 +245,12 @@ export class City {
     return false;
   }
   deckAt(x: number, z: number, y: number): DeckSeg | null { let best: DeckSeg | null = null, bd = 1.2; for (const d of this.dGrid.at(x, z)) { const q = deckHeight(d, x, z); if (q !== null && Math.abs(q - y) < bd) { bd = Math.abs(q - y); best = d; } } return best; }
-  /** 桥墩下穿范围内不能有其他桥面，也不能落在地面车道上。 */
+  /** 桥墩下穿范围内不能有其他桥面，也不能占用地面车道和步道。 */
   blocksPier(x: number, z: number, ground: number, top: number, radius: number) {
     if (this.intersectsDeck(x,ground,z,radius,top-ground-1.15)) return true;
     // 最近的中心线通常是当前高架，继续检查其下穿的地面路段。
     for (const id of this.rGrid.near(x-radius,z-radius,x+radius,z+radius)) {
       const r = this.roads[id];
-      if (r.kind>=CAR_KINDS) continue;
       for (let i=0; i+3<r.p.length; i+=2) {
         if (r.deck?.[i/2]) continue;
         const dx = r.p[i+2]-r.p[i], dz = r.p[i+3]-r.p[i+1], px = x-r.p[i], pz = z-r.p[i+1];

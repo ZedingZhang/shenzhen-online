@@ -1245,6 +1245,73 @@ test('行人不走机动车道，只从斑马线过街，没有斑马线的街�
   assert.ok(walked > 8000 && crossed > 20 && turned > 15,`${walked} ${crossed} ${turned}`);
 });
 
+test('地图编译只在有足够接坡距离的地面过街点调整匝道纵坡', async () => {
+  const { gradeRoads } = await import('../tools/road-profile.mjs');
+  const profile = (length,bridge=false) => {
+    const ramp = {kind:11,car:true,width:5,oneway:true,n:[1,2,3],p:[[-length,0],[0,0],[length,0]]};
+    const path = {kind:18,crossing:true,bridge,width:2.6,n:[4,2,5],p:[[0,-10],[0,0],[0,10]]};
+    gradeRoads([ramp,path],new Map([[1,9],[3,9]]),()=>0,[],-1);
+    assert.equal(ramp.y[0],9);
+    assert.equal(ramp.y.at(-1),9);
+    return ramp;
+  };
+  const ramp = profile(100), i = ramp.n.indexOf(2);
+  for (const j of [i-1,i,i+1]) assert.equal(ramp.up[j],0);
+  assert.ok(ramp.p[i-1][0]<=-3 && ramp.p[i+1][0]>=3);
+  // 短引道与架空通道维持原来的 7.5% 纵坡。
+  for (const r of [profile(60),profile(100,true)]) {
+    near(r.y[r.n.indexOf(2)],9-r.p.at(-1)[0]*.075,.001);
+  }
+});
+
+test('大冲深南大道回转匝道在两处斑马线前落地，行人双向过街不穿防撞墙', async () => {
+  const { deckMesh } = await load('world/tilegen');
+  const city = City.from(...mapFiles(),false), solids = new Solids(city);
+  const ramp = city.roads[13169], ids = city.decks.flatMap((d,i)=>d.road===ramp.id ? [i] : []);
+  const { barriers } = deckMesh(city,ids,0,0);
+  assert.ok(barriers.length);
+  solids.addBarriers(barriers);
+  const t = city.tileOf(1910,-1502), tile = buildTile(city,t);
+  const ox = city.bounds[0]+t%city.nx*city.tile, oz = city.bounds[1]+Math.floor(t/city.nx)*city.tile;
+  city.raster.set(t,tile.raster);
+  solids.add(tile,ox,oz);
+  const { crowd,nav,tick } = await streetCrowd(city,solids,undefined,4);
+  // 深南大道的桥墩原本压住了两处过街点之间的步道边缘。
+  assert.ok(city.blocksPier(1908.77,-1461.8,city.ground(1908.77,-1461.8),8.7,1.43));
+  const walkers = [];
+  for (const id of [13234,13235]) {
+    const r = city.roads[id], [a,b] = nav.edgesOf(id);
+    assert.ok(r.crossing && !r.raised);
+    const {x,z} = nav.pose(r,a.s1,1,0,{});
+    assert.equal(city.surface(x,z),Surf.Road);
+    assert.ok(!city.lane(x,z) && city.lane(x-4,z));
+    // 过街范围内是连续的地面沥青，斑马线直接画在上面。
+    let painted = 0;
+    for (let s=a.s1-2; s<=a.s1+2; s+=.1) {
+      const q = nav.pose(r,s,1,0,{});
+      near(city.heightAt(q.x,q.z,city.ground(q.x,q.z)+2),city.ground(q.x,q.z),.001);
+      if (surfacesAt(tile.marks,q.x-ox,q.z-oz).length) painted++;
+    }
+    assert.ok(painted>12 && painted<30);
+    for (const dir of [-1,1]) {
+      const p = crowd.list[walkers.length], e = dir>0 ? a : b, s = a.s1-dir*5;
+      const q = nav.pose(r,s,dir,0,{});
+      assert.equal(city.surface(q.x,q.z),Surf.Path);
+      Object.assign(p,{on:true,e,dir,t:s,pace:1.4,v:1.4,x:q.x,z:q.z,yaw:Math.atan2(q.ux,q.uz),
+        y:city.heightAt(q.x,q.z,city.ground(q.x,q.z))});
+      walkers.push({p,z,dir});
+    }
+  }
+  for (let i=0; i<7*30; i++) {
+    tick(1900,-1477);
+    for (const p of crowd.list) {
+      assert.ok(p.on && !city.lane(p.x,p.z));
+      assert.equal(solids.push({...p},p.y,.29),false);
+    }
+  }
+  for (const {p,z,dir} of walkers) assert.ok((p.z-z)*dir>3.5);
+});
+
 test('行人遇到楼墙会绕行，走不通就掉头，碰撞阻止移动时脚步和速度同时停止', async () => {
   const road = { id:0,kind:16,w:3,p:[0,-40,0,40],n:[0,0,1,1] };
   let width = 2;

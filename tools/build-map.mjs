@@ -261,11 +261,16 @@ function bridgeSections() {
   prepareRoads([...sections.values()],CAR);
   return sections;
 }
-const sections = bridgeSections(), landings = new Grid(TILE);
+const sections = bridgeSections(), landings = new Grid(TILE), rampEnds = new Set();
 // 引道的坡脚也铺沥青。按离地高度截到桥下，避免低矮的一端被 15 厘米高的人行道横穿。
 // 在瓦片分区时扣除水域，水上和岸上共用桥面，但不把桥底的河道填平。
 for (const {r,a,b} of decks) if (r.car) {
   const s = sections.get(r);
+  // 匝道没有随车道生成的人行道。坡脚外第一段若接斑马线，步道铺到路沿为止。
+  if (r.kind>=9 && r.kind<=13) {
+    if (a>0) rampEnds.add(r.n[a-1]);
+    if (b+1<r.n.length) rampEnds.add(r.n[b+1]);
+  }
   const edge = (i,side) => {
     const d = lineOffset(s,i,side*(s.w/2+.45));
     return [s.p[i*2]+s.side[i*2]*d,s.p[i*2+1]+s.side[i*2+1]*d];
@@ -292,6 +297,7 @@ log('贴地线段', groundLines.length, '架空段', decks.length);
 // 路线按瓦片取出后再缓冲，避免全区路面并成一个巨型多边形
 const lineGrid = new Grid(TILE);
 for (const { r, p, landing } of groundLines) {
+  if (!r.car && r.crossing && (r.hi || !r.n.some(id=>rampEnds.has(id)))) continue;
   const q = toC(simplify(p.flat(), 0.12)), e = r.width / 2 + 5; let run = [q[0]];
   for (let i = 1; i < q.length; i++) { run.push(q[i]); if (i < q.length - 1 && run.length < 8) continue; const b = bbox([fromC(run)]); lineGrid.add([b[0] - e, b[1] - e, b[2] + e, b[3] + e], { r, run, landing }); run = [q[i]]; }
 }
@@ -301,7 +307,7 @@ function sheetsOf(x0, z0, x1, z1) {
   for (const { r, run, landing } of near) {
     if (landing) { put('landing', r.width+.9, run); continue; }
     if (r.car) { put('road', r.width, run); const side = SIDE(r); if (side) put('walk', r.width + side * 2, run); if (r.kind <= 3) put('major', r.width, run); if (r.kind <= 1) put('verge', r.width + 22, run); else if (r.kind === 2) put('verge', r.width + 14, run); }
-    else if (r.kind === 15) put('plaza', r.width, run); else if (!r.crossing) put('path', r.width, run);
+    else if (r.kind === 15) put('plaza', r.width, run); else put('path', r.width, run);
   }
   const o = {}; for (const k of ['road', 'walk', 'plaza', 'path', 'major', 'verge', 'landing']) o[k] = by[k] ? union([...by[k]].flatMap(([w, ls]) => offsetLines(ls, w / 2))) : [];
   const extra = landings.get([x0,z0,x1,z1]);

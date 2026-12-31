@@ -216,9 +216,32 @@ function crossingLinks(crossings) {
   return links;
 }
 
+/** 地面过街点两侧各留至少 3 米平地，覆盖斑马线半宽和路肩。
+ * 按高度传播方向记录到坡脚的剩余长度，离开过街点的方向仍用常规纵坡。 */
+function rampLandings({p,n},walks) {
+  if (!n.some(id=>walks.has(id))) return;
+  const forward = [], backward = [];
+  for (let i=0; i<n.length; i++) {
+    if (!walks.has(n[i])) continue;
+    for (const dir of [-1,1]) {
+      const approach = dir<0 ? forward : backward;
+      let end = i;
+      while (p[end+dir] && distance(p[i],p[end])<3) end += dir;
+      let run = 0;
+      for (let j=end+dir; p[j] && !walks.has(n[j]); j+=dir) {
+        const step = distance(p[j],p[j-dir]);
+        run += step;
+        if (run>0) approach[j] = {run,step,end:n[end]};
+      }
+    }
+  }
+  return {forward,backward};
+}
+
 /** 桥梁与普通道路共用接点。沿接坡传播高度时同时消耗离地高度，不能把山坡下的整片街道抬到空中。 */
 export function gradeRoads(roads, clearance, terrain, buildings, firstSample, crossings = []) {
   const roofs = platforms(buildings,terrain), ground = new Map(), adj = new Map();
+  const walks = new Set(roads.filter(r=>r.crossing && !r.bridge && !r.layer).flatMap(r=>r.n));
   let sample = firstSample;
   for (const r of roads) {
     const p = [r.p[0]], n = [r.n[0]];
@@ -238,9 +261,11 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
     r.n = n;
     // 停车场短引道和连接两层的步道可比主干道更陡。限坡过缓会把下层车道一并抬上来。
     const foot = r.kind===16 && !r.bridge && !r.layer && !r.crossing ? .48 : .1;
-    const slope = r.steps ? .52 : !r.car ? foot : r.kind===8 ? .13 : r.kind>=11 && r.kind<=13 ? .075
+    const ramp = r.kind>=11 && r.kind<=13;
+    const slope = r.steps ? .52 : !r.car ? foot : r.kind===8 ? .13 : ramp ? .075
       : r.kind<=1 || r.kind===9 ? .04 : r.kind===2 ? .05 : .055;
     const span = (r.bridge || r.layer>0) && r.kind!==8;
+    const landings = ramp && !span ? rampLandings(r,walks) : undefined;
     const deckTops = [];
     for (let i=0; i<n.length; i++) {
       const id = n[i], [x,z] = p[i];
@@ -258,8 +283,8 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
       }
       if (!i) continue;
       const prev = n[i-1], drop = distance(p[i-1],p[i])*slope;
-      adj.get(prev).push([id,drop,span]);
-      adj.get(id).push([prev,drop,span]);
+      adj.get(prev).push([id,drop,span,landings?.forward[i-1]]);
+      adj.get(id).push([prev,drop,span,landings?.backward[i]]);
     }
     deckTops.forEach((top,i)=>{
       const id = n[i];
@@ -343,7 +368,13 @@ export function gradeRoads(roads, clearance, terrain, buildings, firstSample, cr
         heap[k] = last;
       }
       if (y < height.get(id)) continue;
-      for (const [next,drop,span] of adj.get(id)) {
+      for (const [next,normal,span,landing] of adj.get(id)) {
+        // 常规 7.5% 纵坡来不及落地时，沿剩下的引道均摊高差。需要超过 10.5% 才能落地则保留原坡。
+        let drop = normal;
+        if (landing) {
+          const slope = (y-ground.get(landing.end))/landing.run;
+          if (slope<=.105) drop = Math.max(drop,slope*landing.step);
+        }
         // 普通接坡先按设计坡度落地，只有落差超过一层桥的净空时才限制继续外传。
         const cap = ground.get(next)+Math.max(6.3,y-ground.get(id)-.4*drop);
         const nextY = span ? y-drop : Math.min(y-drop,cap);
